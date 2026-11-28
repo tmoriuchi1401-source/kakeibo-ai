@@ -1087,15 +1087,19 @@ def main():
             tuple(args.source_identity),
         ),ensure_ascii=False,sort_keys=True))
     elif args.cmd=="amazon-gmail-recurring":
+        from .source_diagnostics import SourceDiagnostics
+        diagnostic=SourceDiagnostics()
         try:
             if args.catch_up and args.now:
                 raise RuntimeError("amazon_catchup_clock_override_forbidden")
             from .amazon_money_runtime import money_enabled
             if not money_enabled():raise RuntimeError("amazon_money_migration_required")
+            diagnostic.mark('settings')
             s=Settings(); s.validate(need_gmail=True,need_sheet=True)
             if not args.state_dir or not args.authority_file:
                 raise RuntimeError("amazon_state_and_authority_paths_required")
             repo_root=Path(__file__).resolve().parents[1]
+            diagnostic.mark('state_open')
             state_dir=Path(args.state_dir).resolve()
             state=SqliteRecurringRunState(
                 state_dir / "recurring.sqlite3",repo_root=repo_root,
@@ -1103,6 +1107,7 @@ def main():
             authority=ProtectedAmazonAuthorityProvider(
                 args.authority_file,repo_root=repo_root,
             )
+            diagnostic.mark('clients')
             db=SheetsDB(
                 s.spreadsheet_id,
                 service=read_only_sheets_service() if args.dry_run else None,
@@ -1120,6 +1125,7 @@ def main():
                 expected_event_rows=args.expected_event_rows,
                 expected_header_rows=args.expected_header_rows,
                 **({"catch_up":True} if args.catch_up else {}),
+                diagnostics=diagnostic,
             )
         except Exception as exc:
             result={
@@ -1128,7 +1134,9 @@ def main():
                 "source_timezone":"Asia/Tokyo","fetched":0,"new_event_rows":0,
                 "eligible_purchases":0,"new_header_rows":0,"failure":1,
                 "write_requests":0,"checkpoint_advanced":False,
-                "failure_reason":str(exc),
+                "failure_reason":("amazon_catchup_clock_override_forbidden" if exc.args and
+                    type(exc.args[0]) is str and exc.args[0]=="amazon_catchup_clock_override_forbidden" else "amazon_source_failed"),
+                "diagnostic":diagnostic.report(exc),
             }
         rendered=json.dumps(result,ensure_ascii=False,sort_keys=True)
         print(rendered)

@@ -486,7 +486,11 @@ def run_amazon_recurring(
     expected_event_rows: int | None = None,
     expected_header_rows: int | None = None,
     catch_up: bool = False,
+    diagnostics=None,
 ) -> dict[str, object]:
+    def mark(stage):
+        if diagnostics is not None: diagnostics.mark(stage)
+    mark('authority')
     policy = authority_provider.load()
     if not (policy.valid_from <= now < policy.expires_at):
         raise RuntimeError("amazon_authority_expired_or_not_started")
@@ -498,7 +502,9 @@ def run_amazon_recurring(
                      or policy.max_window_seconds > 72 * 3600 or policy.max_purchases > 3):
         raise RuntimeError("amazon_catchup_authority_invalid")
     boundary = state.successful_window_end() or policy.initial_start
+    mark('window')
     window = build_incremental_amazon_window(policy, state, now, **({"catch_up": True} if catch_up else {}))
+    mark('gmail_collection')
     messages, complete = fetch_bounded_amazon_messages(
         gmail_service, window, policy.max_messages, **({"strict": True} if catch_up else {}),
     )
@@ -508,7 +514,10 @@ def run_amazon_recurring(
             raise RuntimeError("legacy_order_canary_forbidden_in_money_mode")
         if apply_limit is not None and not 1<=apply_limit<=policy.max_purchases:
             raise RuntimeError("amazon_apply_limit_exceeds_authority")
-        result=run_amazon_money_messages(money_writer(db),messages,dry_run=dry_run,
+        mark('money_setup')
+        writer=money_writer(db,**({'diagnostics':diagnostics} if diagnostics is not None else {}))
+        mark('money_processing')
+        result=run_amazon_money_messages(writer,messages,dry_run=dry_run,
             limit=apply_limit or policy.max_purchases,canary_target=approved_reference,
             **({"catch_up": True} if catch_up else {}))
         advance=not dry_run and approved_reference is None
@@ -517,7 +526,9 @@ def run_amazon_recurring(
                  "found":len(messages),"fetched":len(messages),"checkpoint_advanced":advance,**result}
         if catch_up:
             summary["catch_up_pending"] = int(window.end < now.astimezone(JST).replace(microsecond=0))
+        mark('local_checkpoint')
         state.record(summary,advance_checkpoint=advance)
+        mark('checkpoint_readback')
         if catch_up and advance and (state.successful_window_end() != window.end or window.end <= boundary):
             raise RuntimeError("amazon_checkpoint_did_not_advance")
         return summary
