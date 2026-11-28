@@ -238,10 +238,12 @@ class SourceFailure(StateError):
     Counts are a lower bound after a failed/unknown write, never permission to
     replay or clear the durable pending marker.
     """
-    def __init__(self, code, stage='', counts=None, *, failure_class='',failure_site='', bank_diagnostics=None,card_diagnostics=None):
+    def __init__(self, code, stage='', counts=None, *, failure_class='',failure_site='', bank_diagnostics=None,card_diagnostics=None,amazon_diagnostics=None):
         super().__init__(code if isinstance(code, str) and code in SAFE_SOURCE_ERRORS
                          else 'source_execution_failed')
-        self.stage = stage if isinstance(stage, str) and stage in SOURCE_STAGES else ''
+        self.stage = stage if isinstance(stage, str) and stage in (SOURCE_STAGES | {'amazon_source'}) else ''
+        from .source_diagnostics import safe_diagnostic
+        self.amazon_diagnostics = safe_diagnostic(amazon_diagnostics)
         self.failure_class=failure_class if failure_class in FAILURE_CLASSES else ''
         import re
         match=re.fullmatch(r'([a-z_]+\.py):([1-9][0-9]{0,3})',failure_site) if isinstance(failure_site,str) else None
@@ -370,6 +372,7 @@ def execute_serial(runners: Mapping[str, Callable[[], Mapping]], *, history: Map
                                          if key in (COUNT_KEYS | BANK_READ_COUNTS if source == 'bank' else COUNT_KEYS)}
                     outcome.update(error.bank_diagnostics)
                     if source=='auto_expense' and error.card_diagnostics:outcome['diagnostic']=error.card_diagnostics
+                    if source=='amazon' and error.amazon_diagnostics:outcome['diagnostic']=error.amazon_diagnostics
         outcome["duration_seconds"] = round(monotonic() - started, 3)
         outcomes[source] = outcome
     return {"schema": 1, "success": all(item["status"] == "success" or (

@@ -150,8 +150,26 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             **({"amazon_catchup":True} if amazon_catchup else {})), cwd=REPO, env=child_env,
                                 capture_output=True, text=True, encoding="utf-8", timeout=900)
     except subprocess.TimeoutExpired:
+        if source == 'amazon':
+            from .production_run import SourceFailure
+            raise SourceFailure('source_command_timed_out','amazon_source',amazon_diagnostics=dict(
+                stage='child_process',exception_class='TimeoutError',http_status=None,
+                external_writes='unknown' if apply else 'not_started',
+                retry_hint='reconcile_before_retry' if apply else 'read_retry_candidate')) from None
         raise StateError('source_command_timed_out') from None
     if result.returncode != 0:
+        if source == 'amazon':
+            from .production_run import SourceFailure
+            from .source_diagnostics import safe_diagnostic
+            try:
+                failure=json.loads(result.stdout)
+                diagnostic=safe_diagnostic(failure.get('diagnostic')) if isinstance(failure,dict) else {}
+            except (ValueError,TypeError):
+                diagnostic={}
+            if not diagnostic:
+                diagnostic=dict(stage='child_process',exception_class='OtherError',http_status=None,
+                    external_writes='unknown' if apply else 'not_started',retry_hint='reconcile_before_retry' if apply else 'not_classified')
+            raise SourceFailure('source_command_failed','amazon_source',amazon_diagnostics=diagnostic)
         if source == "bank":
             from .production_run import SourceFailure, bank_diagnostic_fields, SAFE_SOURCE_ERRORS
             try:

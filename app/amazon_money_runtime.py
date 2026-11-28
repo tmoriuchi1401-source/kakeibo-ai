@@ -12,12 +12,15 @@ def money_enabled(env=None):
     return value=="confirmed-v1"
 
 
-def money_writer(db,env=None,*,preview_only=False):
+def money_writer(db,env=None,*,preview_only=False,diagnostics=None):
     from .projection_store import store_from_environment
     env=os.environ if env is None else env
     if not money_enabled(env):return None
     store=store_from_environment(db.sid,env,**({"read_only":True} if preview_only else {}))
     if store is None:raise MoneyError("money_projection_binding_required")
+    if diagnostics is not None:
+        store=diagnostics.observe(store,{'write'})
+        db=diagnostics.observe(db,{'append_raw'})
     return _configured_writer(db,store,env)
 
 
