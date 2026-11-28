@@ -17,6 +17,9 @@ failure counters are not proof that no write was attempted.
 The observer delegates the same projection writes and existing `append_raw`
 calls, once, with unchanged arguments. It adds no retry, state transition, writer,
 authority, workflow or schedule. Other sources keep their existing reports.
+The shared parent files participate in the existing reviewed bank-code hash.
+This diagnostic-only version adds one exact reviewed hash; every prior hash and
+all bank evidence/content checks remain required. No wildcard or guard bypass is added.
 
 For the stopped fifth catch-up window, old source stdout/stderr were deliberately
 captured only in memory and replaced with `source_command_failed`. No artifact

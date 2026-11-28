@@ -225,7 +225,7 @@ def integrated(monkeypatch, tmp_path):
     from app.amazon_money_writer import MoneyWriter,MoneyLedger
     from test_projection_refresh import Store
     money_store=Store();money_store.data["money"]=empty_book(cutover_day="2026-09-01",legacy={})
-    monkeypatch.setattr("app.amazon_money_runtime.money_writer",lambda db,*args:MoneyWriter(money_store,MoneyLedger(db)))
+    monkeypatch.setattr("app.amazon_money_runtime.money_writer",lambda db,*args,**kwargs:MoneyWriter(money_store,MoneyLedger(db)))
     metadata["paypay-processed-fixture"] = {"id": "paypay-processed-fixture",
         "mimeType": "application/vnd.google-apps.folder", "parents": [], "capabilities": {"canAddChildren": True}}
     bindings = {}

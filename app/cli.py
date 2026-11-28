@@ -1134,8 +1134,9 @@ def main():
                 "source_timezone":"Asia/Tokyo","fetched":0,"new_event_rows":0,
                 "eligible_purchases":0,"new_header_rows":0,"failure":1,
                 "write_requests":0,"checkpoint_advanced":False,
-                "failure_reason":("amazon_catchup_clock_override_forbidden" if exc.args and
-                    type(exc.args[0]) is str and exc.args[0]=="amazon_catchup_clock_override_forbidden" else "amazon_source_failed"),
+                "failure_reason":(exc.args[0] if exc.args and type(exc.args[0]) is str and
+                    exc.args[0] in {"amazon_catchup_clock_override_forbidden","amazon_money_migration_required"}
+                    else "amazon_source_failed"),
                 "diagnostic":diagnostic.report(exc),
             }
         rendered=json.dumps(result,ensure_ascii=False,sort_keys=True)
