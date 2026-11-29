@@ -1,4 +1,6 @@
 -r requirements.txt
 PyYAML>=6.0
+# Imported directly by test_gemini_error_compat; recent SDKs use httpx2.
+httpx>=0.28
 opencv-python==5.0.0.93
 httpx==0.28.1
