@@ -99,8 +99,9 @@ financial client or native writer is available on its write path.
 
 The purpose label, preview/release signature scopes, confirmation and workflow
 history are distinct from the consumed two-target entry. The original source
-failure and partial-release run remain fixed at attempt1. The old history remains
-exactly the original Preview plus failed release; it is never reset or replayed.
+failure and partial-release run remain fixed at attempt1. The old release history
+allows only that fixed failed release; it is never reset or replayed. Known old
+readonly Previews do not block this case, preserving the existing Preview allowance.
 Any previous parent release/unknown dispatch consumes this new case too. Failed
 Previews do not consume release authority. Complete history is paginated.
 

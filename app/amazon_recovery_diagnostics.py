@@ -223,6 +223,10 @@ CHILD_CODES={
  'financial_range_mismatch':'AR_FINANCIAL_RANGE_MISMATCH',
  'financial_snapshot_too_large':'AR_FINANCIAL_SNAPSHOT_TOO_LARGE',
 }
+LEDGER_CODES={
+ 'ledger_recovery_evidence_required':'AP_LEDGER_RECOVERY_EVIDENCE_REQUIRED',
+ 'ledger_recovery_pending_required':'AP_LEDGER_RECOVERY_PENDING_REQUIRED',
+}
 METADATA_FIELDS=frozenset({'id','parents','trashed','mimeType','version','modifiedTime','size','md5Checksum'})
 
 def require(ok,code='AR_UNSPECIFIED'):
@@ -244,8 +248,9 @@ def failure_summary(error):
     # Never treat arbitrary exception text as a diagnostic code.
     if type(code) is not str or code not in GUARD_CODES:
         from .aupay_card_window_preview import Stop
-        code=CHILD_CODES.get(error.args[0]) if isinstance(error,Stop) and error.args and type(error.args[0]) is str else None
-    result['guard_code']=code if type(code) is str and (code in GUARD_CODES or code in CHILD_CODES.values()) else 'AR_EXTERNAL_FAILURE'
+        mapping=CHILD_CODES if isinstance(error,Stop) else LEDGER_CODES if isinstance(error,StateError) else {}
+        code=mapping.get(error.args[0]) if error.args and type(error.args[0]) is str else None
+    result['guard_code']=code if type(code) is str and (code in GUARD_CODES or code in CHILD_CODES.values() or code in LEDGER_CODES.values()) else 'AR_EXTERNAL_FAILURE'
     context=getattr(error,'recovery_context',None)
     if type(context) is str and context in CONTEXTS:result['guard_context']=context
     fields=getattr(error,'metadata_fields',())

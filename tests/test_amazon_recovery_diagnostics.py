@@ -16,6 +16,11 @@ def test_nested_fixed_codes_are_distinct_without_exception_text(code):
     safe=diag.failure_summary(caught.value)
     assert safe['guard_code']==diag.CHILD_CODES[code] and safe['guard_context']=='financial'
 
+@pytest.mark.parametrize('code',list(diag.LEDGER_CODES))
+def test_existing_parent_reconciliation_api_guards_have_fixed_codes(code):
+    safe=diag.failure_summary(StateError(code))
+    assert safe['guard_code']==diag.LEDGER_CODES[code] and safe['exception_class']=='state_error'
+
 @pytest.mark.parametrize('error',[Stop('private@example.invalid TOKEN HTTP BODY'),StateError('private@example.invalid TOKEN HTTP BODY'),ValueError('private@example.invalid TOKEN HTTP BODY')])
 def test_external_text_and_injected_attributes_are_never_diagnostic_values(error):
     error.recovery_guard_code='TOKEN';error.recovery_context='private@example.invalid';error.metadata_fields=('id','TOKEN','private@example.invalid')

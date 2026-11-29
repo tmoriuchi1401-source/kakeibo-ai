@@ -90,7 +90,8 @@ def boundary(env,head,github,mode,record_hash):
     require(original['id']==base.FAILED_RUN and original['head_sha']==base.FAILED_HEAD and original['run_attempt']==1
         and original['status']=='completed' and original['conclusion']=='failure' and original['path']=='.github/workflows/kakeibo-production.yml', code='AP_BOUNDARY_009')
     old_history=base.history(github)
-    require({r['id'] for r in old_history}=={46209758499,CASE_RUN} and len(old_history)==2, code='AP_BOUNDARY_010')
+    require({46209758499,CASE_RUN}<={r['id'] for r in old_history}
+        and all(r['id']==CASE_RUN or r['display_title'].startswith(f'amazon-pending-{base.FAILED_RUN}-preview-') for r in old_history), code='AP_BOUNDARY_010')
     for status in ('in_progress','queued','waiting','pending','requested'):
         runs=github.get(f'actions/runs?status={status}&per_page=100')
         require(runs['total_count']==len(runs['workflow_runs'])<=100, code='AP_BOUNDARY_011')

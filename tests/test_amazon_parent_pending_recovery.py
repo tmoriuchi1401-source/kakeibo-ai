@@ -120,7 +120,7 @@ def test_expiry_denies_start_but_live_guard_still_applies_after_started_write():
     assert calls==['live','approval','live','live']
 
 class GitHub:
-    def __init__(self,env,mode):self.env,self.mode=env,mode;self.consumed=False;self.competing=False;self.step_skip=False
+    def __init__(self,env,mode):self.env,self.mode=env,mode;self.consumed=False;self.competing=False;self.step_skip=False;self.old_extra=None
     def run(self,rid,mode,**patch):
         return dict(id=rid,head_sha=self.env['GITHUB_SHA'],head_branch='main',run_attempt=1,event='workflow_dispatch',
             status='in_progress' if rid==100 else 'completed',conclusion=None if rid==100 else 'success',path=parent.WORKFLOW,
@@ -135,7 +135,9 @@ class GitHub:
             if self.competing:rows.append(self.run(200,'preview'))
             return dict(total_count=len(rows),workflow_runs=rows)
         if path.startswith('actions/workflows/amazon-pending-recovery.yml/'):
-            return dict(total_count=2,workflow_runs=[{'id':parent.CASE_RUN},{'id':46209758499}])
+            rows=[{'id':parent.CASE_RUN},{'id':46209758499,'display_title':base.title('preview',parent.OLD_RECORD_SHA256)}]
+            if self.old_extra:rows.append(self.old_extra)
+            return dict(total_count=len(rows),workflow_runs=rows)
         if path.startswith('actions/workflows/amazon-parent-pending-recovery.yml/'):
             rows=[self.run(100,self.mode),self.run(99,'preview')]
             if self.consumed:rows.append(self.run(98,'release'))
@@ -171,6 +173,14 @@ def test_new_boundary_does_not_reuse_old_release_authority(partial,mode):
     if mode=='release':
         with pytest.raises(StateError):parent.boundary(env,head,github,mode,env['RECORD_SHA256'])
     with pytest.raises(StateError):base.boundary(env,head,github,mode,env['RECORD_SHA256'])
+
+@pytest.mark.parametrize('old_mode',['preview','release'])
+def test_old_failed_previews_do_not_block_parent_case_but_old_release_replay_does(partial,old_mode):
+    env,head=env_for('release',partial[0]);github=GitHub(env,'release')
+    github.old_extra=dict(id=999,display_title=base.title(old_mode,parent.OLD_RECORD_SHA256),status='completed',conclusion='failure')
+    if old_mode=='preview':parent.boundary(env,head,github,'release',env['RECORD_SHA256'])
+    else:
+        with pytest.raises(StateError):parent.boundary(env,head,github,'release',env['RECORD_SHA256'])
 
 @pytest.mark.parametrize('key,value',[('GITHUB_RUN_ATTEMPT','2'),('GITHUB_ACTOR','other'),('GITHUB_EVENT_NAME','schedule'),
     ('KAKEIBO_CORE_SCHEDULE_ENABLED','true'),('KAKEIBO_CARD_SCHEDULE_ENABLED','false'),('KAKEIBO_BANK_SCHEDULE_ENABLED','false'),
