@@ -52,11 +52,15 @@ def test_standalone_order_diagnostics_cannot_fetch_mail(monkeypatch,capsys,name)
 
 def test_no_order_lifecycle_workflow_remains_active():
     root=Path(__file__).resolve().parents[1]/".github/workflows"
-    assert {p.name for p in root.glob("amazon*.yml")}=={"amazon-daily-import.yml","amazon-pending-recovery.yml"}
+    assert {p.name for p in root.glob("amazon*.yml")}=={"amazon-daily-import.yml","amazon-pending-recovery.yml","amazon-parent-pending-recovery.yml"}
     recovery=(root/"amazon-pending-recovery.yml").read_text()
     assert "workflow_dispatch:" in recovery and "schedule:" not in recovery
     assert "python -B -m app.amazon_pending_recovery" in recovery
     assert "amazon-gmail-recurring" not in recovery and "app.cli" not in recovery
+    parent=(root/"amazon-parent-pending-recovery.yml").read_text()
+    assert 'workflow_dispatch:' in parent and 'schedule:' not in parent
+    assert 'python -B -m app.amazon_parent_pending_recovery' in parent
+    assert 'amazon-gmail-recurring' not in parent and 'app.cli' not in parent
     for path in root.glob("*.yml"):
         text=path.read_text(encoding="utf-8")
         for command in RETIRED:
