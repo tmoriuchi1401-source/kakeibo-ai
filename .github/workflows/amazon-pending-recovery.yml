@@ -1,0 +1,106 @@
+name: Reconcile fixed Amazon pending state
+run-name: amazon-pending-46166522669-${{ inputs.mode }}-${{ inputs.record_sha256 }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preview, release]
+        default: preview
+        required: true
+      expected_sha:
+        description: Exact validated main SHA
+        type: string
+        required: true
+      record_sha256:
+        description: SHA256 of fresh independently reviewed private evidence
+        type: string
+        required: true
+      recovery_capsule:
+        description: Existing-key encrypted and signed evidence; operation-bound, maximum 900 seconds
+        type: string
+        required: true
+      confirm:
+        description: RELEASE_AMAZON_PENDING_46166522669 only after separate release approval
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: kakeibo-production
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  reconcile:
+    if: >-
+      github.repository == 'tmoriuchi1401-source/kakeibo-ai' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.actor == 'tmoriuchi1401-source' &&
+      github.triggering_actor == 'tmoriuchi1401-source' &&
+      github.run_attempt == 1 &&
+      github.sha == inputs.expected_sha &&
+      github.sha == vars.KAKEIBO_VALIDATED_MAIN_SHA &&
+      vars.KAKEIBO_PRODUCTION_ENABLED == 'true' &&
+      vars.KAKEIBO_CORE_SCHEDULE_ENABLED == 'false' &&
+      vars.KAKEIBO_CARD_SCHEDULE_ENABLED == 'true' &&
+      vars.KAKEIBO_BANK_SCHEDULE_ENABLED == 'true' &&
+      vars.KAKEIBO_SCHEDULE_ENABLED == 'false' &&
+      vars.KAKEIBO_LEGACY_DISABLED == 'true' &&
+      vars.CATEGORY_BACKFILL_SHEET_RUNNER_ENABLED == 'false' &&
+      ((inputs.mode == 'preview' && inputs.confirm == '') ||
+       (inputs.mode == 'release' && inputs.confirm == 'RELEASE_AMAZON_PENDING_46166522669'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require normal logging before private evidence
+        if: ${{ runner.debug == '1' }}
+        run: exit 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install existing dependencies
+        run: pip install -r requirements.txt
+      - name: Preview or release only the two bound Amazon pending markers
+        env:
+          MODE: ${{ inputs.mode }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          RECORD_SHA256: ${{ inputs.record_sha256 }}
+          RECOVERY_CAPSULE: ${{ inputs.recovery_capsule }}
+          CONFIRM: ${{ inputs.confirm }}
+          PREVIEW_RECEIPT_PATH: ${{ runner.temp }}/preview-receipt.json
+          GH_TOKEN: ${{ github.token }}
+          KAKEIBO_VALIDATED_MAIN_SHA: ${{ vars.KAKEIBO_VALIDATED_MAIN_SHA }}
+          KAKEIBO_PRODUCTION_ENABLED: ${{ vars.KAKEIBO_PRODUCTION_ENABLED }}
+          KAKEIBO_CORE_SCHEDULE_ENABLED: ${{ vars.KAKEIBO_CORE_SCHEDULE_ENABLED }}
+          KAKEIBO_CARD_SCHEDULE_ENABLED: ${{ vars.KAKEIBO_CARD_SCHEDULE_ENABLED }}
+          KAKEIBO_BANK_SCHEDULE_ENABLED: ${{ vars.KAKEIBO_BANK_SCHEDULE_ENABLED }}
+          KAKEIBO_SCHEDULE_ENABLED: ${{ vars.KAKEIBO_SCHEDULE_ENABLED }}
+          KAKEIBO_LEGACY_DISABLED: ${{ vars.KAKEIBO_LEGACY_DISABLED }}
+          CATEGORY_BACKFILL_SHEET_RUNNER_ENABLED: ${{ vars.CATEGORY_BACKFILL_SHEET_RUNNER_ENABLED }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          KAKEIBO_STATE_FOLDER_ID: ${{ vars.KAKEIBO_STATE_FOLDER_ID }}
+          AMAZON_STATE_FILE_ID: ${{ vars.AMAZON_STATE_FILE_ID }}
+          AUPAY_CARD_STATE_FILE_ID: ${{ vars.AUPAY_CARD_STATE_FILE_ID }}
+          BANK_STATE_FILE_ID: ${{ vars.BANK_STATE_FILE_ID }}
+          KAKEIBO_RUN_LEDGER_FILE_ID: ${{ vars.KAKEIBO_RUN_LEDGER_FILE_ID }}
+          KAKEIBO_PROJECTION_FOLDER_ID: ${{ vars.KAKEIBO_PROJECTION_FOLDER_ID }}
+        run: python -B -m app.amazon_pending_recovery
+      - name: Upload safe Preview receipt
+        if: ${{ success() && inputs.mode == 'preview' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: amazon-preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/preview-receipt.json
+          if-no-files-found: error
+          retention-days: 7
