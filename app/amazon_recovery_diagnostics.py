@@ -221,6 +221,7 @@ CHILD_CODES={
  'financial_sheet_missing':'AR_FINANCIAL_SHEET_MISSING',
  'financial_collection_incomplete':'AR_FINANCIAL_COLLECTION_INCOMPLETE',
  'financial_range_mismatch':'AR_FINANCIAL_RANGE_MISMATCH',
+ 'financial_snapshot_too_large':'AR_FINANCIAL_SNAPSHOT_TOO_LARGE',
 }
 METADATA_FIELDS=frozenset({'id','parents','trashed','mimeType','version','modifiedTime','size','md5Checksum'})
 

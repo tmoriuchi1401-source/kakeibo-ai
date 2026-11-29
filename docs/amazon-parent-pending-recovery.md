@@ -40,6 +40,7 @@ was marked complete, rather than a successful native check followed by parent wr
 | Required financial/control sheets present, no duplicate titles | `Stop(financial_sheet_missing)`; candidate |
 | Financial batchGet spreadsheet ID and response-range count | `Stop(financial_collection_incomplete)`; candidate |
 | Each returned financial range matches its requested sheet | `Stop(financial_range_mismatch)`; candidate |
+| Total serialized financial snapshot <=64 MiB | `Stop(financial_snapshot_too_large)`; candidate |
 | Five protected projection reads and money schema/closed-intent checks | projection/money errors; distinct classifications |
 | Rule reads, ACL reads, GET-only allowlist/deadline/read-failure checks | evidence/API errors; distinct classifications |
 | Repeat all four state reads: same target and stable metadata around media | the same two `Stop` candidates above |
@@ -57,7 +58,7 @@ complete paginated recovery history and no prior release/unknown dispatch.
 The expiry check denies starting effects; after native was attempted the existing
 bounded-completion rule retains live checks without cancelling already-started work.
 
-These facts leave six fixed nested `Stop` reasons as candidates, not one proven
+These facts leave seven fixed nested `Stop` reasons as candidates, not one proven
 historical cause. No per-read response/metadata or individual rejection code was
 saved at that instant. A synthetic metadata-race reproduction produces the same
 old report shape, but does NOT prove that the real failure was a metadata race.
