@@ -17,6 +17,7 @@ from .aupay_card_incremental_recovery import (
     NO_WRITE_RUN, NO_WRITE_SHA, NO_WRITE_CHECKPOINT, verify_no_write_run,
     CATCHUP_NO_WRITE_RUN, CATCHUP_NO_WRITE_CHECKPOINT, CATCHUP_NO_WRITE_EXECUTION, verify_catchup_no_write_state,
 )
+from . import aupay_card_scheduled_no_write as scheduled_no_write
 
 WORKFLOW = "aupay-card-incremental-apply.yml"
 CONFIRM = "APPLY_CHECKPOINT_FRESH_PLAN_ONCE"
@@ -86,7 +87,7 @@ def controls(env, head, github, *, expected_checkpoint=None, reconciliation_stat
     require(all(env.get(k) == v for k, v in FLAGS.items()), "production_flags_mismatch")
     require(github.get("git/ref/heads/main")["object"]["sha"] == head, "main_changed")
     current = int(env["GITHUB_RUN_ID"])
-    require(current != CATCHUP_NO_WRITE_RUN, "previous_dispatch_no_retry")
+    require(current not in {CATCHUP_NO_WRITE_RUN, scheduled_no_write.RUN}, "previous_dispatch_no_retry")
     run = github.get(f"actions/runs/{current}")
     require(run["id"] == current and run["head_sha"] == head and run["run_attempt"] == 1
             and run["event"] == env["GITHUB_EVENT_NAME"]
@@ -119,6 +120,7 @@ def history_controls(github, head, *, checkpoint_value, current=None,
     recovered_failure = False
     no_write_failure = False
     catchup_no_write_failure = False
+    scheduled_no_write_failure = False
     proofs = {}
     coverage = {}
     if reconciliation_state is not None:
@@ -166,6 +168,18 @@ def history_controls(github, head, *, checkpoint_value, current=None,
             seen.add(prior["id"])
             if prior["id"] == current:
                 require(prior["head_sha"] == head and prior["run_attempt"] == 1, "run_identity_mismatch")
+                continue
+            if prior["id"] == scheduled_no_write.RUN:
+                require(cp is None or cp >= datetime.fromisoformat(scheduled_no_write.CHECKPOINT),
+                        "no_write_checkpoint_regression")
+                require(all(prior.get(k) == v for k, v in scheduled_no_write.EXECUTION.items()),
+                        "no_write_run_unproven")
+                scheduled_no_write.verify_run(github)
+                require(defer_reconciliation or reconciliation_state is not None, "no_write_state_required")
+                if reconciliation_state is not None:
+                    scheduled_no_write.verify_state(*reconciliation_state, checkpoint_value,
+                        github=github, coverage=coverage)
+                scheduled_no_write_failure = True
                 continue
             if prior["id"] == FAILED_RUN:
                 require(cp is None or cp >= datetime.fromisoformat(RECOVERED_CHECKPOINT),
@@ -228,6 +242,8 @@ def history_controls(github, head, *, checkpoint_value, current=None,
         require(no_write_failure, "no_write_history_missing")
     if cp is not None and cp >= datetime.fromisoformat(CATCHUP_NO_WRITE_CHECKPOINT):
         require(catchup_no_write_failure, "no_write_history_missing")
+    if cp is not None and cp >= datetime.fromisoformat(scheduled_no_write.CHECKPOINT):
+        require(scheduled_no_write_failure, "no_write_history_missing")
     # True mandates protected native/parent proof before any prepare or writer.
     return recovered_failure
 

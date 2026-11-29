@@ -1,0 +1,80 @@
+"""Fixed reviewed no-write failure; GET-only proof, never replay authority.
+
+The owner's independent before/after audit is recorded in the accompanying
+document. Only this exact failed attempt is recognized, just like the older
+fixed no-write proofs. Nothing is persisted or forgiven by caller input.
+"""
+from datetime import datetime
+import json
+
+from .aupay_card_window_preview import require
+
+RUN = 46239248842
+JOB = 141272094326
+EXECUTION = dict(id=RUN, head_sha="e833638a6f2de266fb78f4755d88877ee14b7eac",
+    head_branch="main", run_attempt=1, status="completed", conclusion="failure",
+    event="schedule", path=".github/workflows/aupay-card-incremental-apply.yml",
+    created_at="2026-11-29T07:42:50Z")
+CHECKPOINT = "2026-11-26T21:43:48+09:00"
+NATIVE_SHA256 = "065e00a9fdc31731776482f6e0037b6e9d78456e4f5e5473123251a1516b3aeb"
+PARENT_SOURCES_SHA256 = "ff679e6ac050a55043e01ef836167aaaed3248acc1282da5d38efd5d92d47862"
+FINANCIAL_SHA256 = "b2d38c1d198771a624cfa8e7169cca9bf8008c60e6bbfc7a9095f876676edd8b"
+DOCUMENTS_SHA256 = "a051adbb8306e951d3776d3961ac0cb6dac282e72f6c13a7dcfb8649a81a8077"
+ANCHOR_SHA256 = "7a1e1f0e0b16d6a2f93a2e556308c9dbc1475946fcb5b6216df64dcd0779fd31"
+
+
+def verify_run(github):
+    run = github.get(f"actions/runs/{RUN}")
+    require(all(run.get(k) == v for k, v in EXECUTION.items()), "no_write_run_unproven")
+    jobs = github.get(f"actions/runs/{RUN}/jobs?per_page=100")
+    require(jobs["total_count"] == len(jobs["jobs"]) == 1, "no_write_jobs_unproven")
+    job = jobs["jobs"][0]
+    require(job["id"] == JOB and job["run_id"] == RUN and job["name"] == "apply"
+            and job["status"] == "completed" and job["conclusion"] == "failure", "no_write_job_unproven")
+    for number, name, conclusion in (
+        (5, "Live main and run guard with job-start validated and flags", "success"),
+        (6, "Install reviewed hash-pinned wheels before Google credentials", "success"),
+        (7, "One checkpoint Apply with protected reviews and exact readback", "failure"),
+    ):
+        steps = [s for s in job["steps"] if s["number"] == number]
+        require(len(steps) == 1 and steps[0]["name"] == name and steps[0]["status"] == "completed"
+                and steps[0]["conclusion"] == conclusion, "no_write_step_unproven")
+
+
+def verify_state(native, parent, checkpoint_value, *, github, coverage=None):
+    from .aupay_card_incremental_recovery import _hash, _rows
+    from .aupay_card_incremental_coverage import PROTOCOL, successful_coverage_proofs
+    from .aupay_card_window_preview import checkpoint
+    cp = datetime.fromisoformat(checkpoint_value)
+    require(cp >= datetime.fromisoformat(CHECKPOINT), "no_write_checkpoint_regression")
+    checkpoint(native, checkpoint_value)  # Keeps every existing lease/journal/UNKNOWN guard.
+    require(all(v["phase"] == "ready" and not v["attempt"] and not v["error"]
+                for v in parent["sources"].values()), "parent_pending")
+    rows = [json.loads(r["summary_json"]) for r in _rows(native, "recurring.sqlite3", "recurring_runs")]
+    require(sum(_hash(r) == ANCHOR_SHA256 for r in rows) == 1, "no_write_coverage_anchor_changed")
+    if checkpoint_value == CHECKPOINT:
+        # Amazon checkpoint/generation and normal bank no-ops are independent
+        # of the immutable card/no-write proof. Other sources remain pinned.
+        require(_hash(native) == NATIVE_SHA256
+                and _hash({k: v for k, v in parent["sources"].items() if k not in {"amazon", "bank"}})
+                    == PARENT_SOURCES_SHA256, "no_write_state_changed")
+        return
+    coverage = successful_coverage_proofs(native, parent, checkpoint_value) if coverage is None else coverage
+    successors = [r for r in rows if r.get("coverage_protocol") == PROTOCOL
+        and r.get("checkpoint_before") == CHECKPOINT and r.get("github_execution", {}).get("id") in coverage
+        and datetime.fromisoformat(r["github_execution"]["created_at"].replace("Z", "+00:00"))
+            > datetime.fromisoformat(EXECUTION["created_at"].replace("Z", "+00:00"))]
+    require(len(successors) == 1, "no_write_followup_unproven")
+    proof = coverage[successors[0]["github_execution"]["id"]]
+    actual = github.get(f"actions/runs/{proof['id']}")
+    require(all(actual.get(k) == v for k, v in proof.items()), "no_write_followup_unproven")
+
+
+def verify_first_financial(checkpoint_value, *, financial, money):
+    """Before the first reservation only; no historical-parent SHA coupling."""
+    from .aupay_card_incremental_recovery import _hash, NO_WRITE_MONEY_KEYS
+    if checkpoint_value == CHECKPOINT:
+        require(_hash({t + "|" + v: rows for (t, v), rows in financial().items()}) == FINANCIAL_SHA256,
+                "no_write_financial_changed")
+        require(_hash({k: money.read(k) for k in NO_WRITE_MONEY_KEYS}) == DOCUMENTS_SHA256,
+                "no_write_money_changed")
