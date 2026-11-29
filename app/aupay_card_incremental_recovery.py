@@ -177,6 +177,8 @@ def verify_no_write_state(native, parent, expected_checkpoint, *, financial, mon
                 "no_write_followup_unproven")
     if datetime.fromisoformat(expected_checkpoint) >= datetime.fromisoformat(CATCHUP_NO_WRITE_CHECKPOINT):
         verify_catchup_no_write_state(native, parent, expected_checkpoint, financial=financial, money=money, receipt_env=receipt_env)
+    from .aupay_card_scheduled_no_write import verify_first_financial
+    verify_first_financial(expected_checkpoint, financial=financial, money=money)
 
 
 def verify_catchup_no_write_state(native, parent, expected_checkpoint, *, financial=None, money=None, receipt_env=None):
