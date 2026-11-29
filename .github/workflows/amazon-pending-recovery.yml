@@ -77,6 +77,7 @@ jobs:
           RECORD_SHA256: ${{ inputs.record_sha256 }}
           RECOVERY_CAPSULE: ${{ inputs.recovery_capsule }}
           CONFIRM: ${{ inputs.confirm }}
+          PREVIEW_RECEIPT_PATH: ${{ runner.temp }}/preview-receipt.json
           GH_TOKEN: ${{ github.token }}
           KAKEIBO_VALIDATED_MAIN_SHA: ${{ vars.KAKEIBO_VALIDATED_MAIN_SHA }}
           KAKEIBO_PRODUCTION_ENABLED: ${{ vars.KAKEIBO_PRODUCTION_ENABLED }}
@@ -95,3 +96,11 @@ jobs:
           KAKEIBO_RUN_LEDGER_FILE_ID: ${{ vars.KAKEIBO_RUN_LEDGER_FILE_ID }}
           KAKEIBO_PROJECTION_FOLDER_ID: ${{ vars.KAKEIBO_PROJECTION_FOLDER_ID }}
         run: python -B -m app.amazon_pending_recovery
+      - name: Upload safe Preview receipt
+        if: ${{ success() && inputs.mode == 'preview' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: amazon-preview-${{ github.run_id }}
+          path: ${{ runner.temp }}/preview-receipt.json
+          if-no-files-found: error
+          retention-days: 7

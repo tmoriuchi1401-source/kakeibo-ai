@@ -12,6 +12,7 @@ import re
 import sqlite3
 import subprocess
 import time
+import zipfile
 from contextlib import redirect_stdout, redirect_stderr
 
 from .drive_run_state import DurableState, DriveStateTransport, StateBinding, StateError, validate
@@ -27,12 +28,20 @@ FAILED_RUN = 46166522669
 FAILED_HEAD = 'ecd6995d7b8f58cce54573726e3678ac41bf7db6'
 CHECKPOINT = '2026-11-16T01:40:06+09:00'
 AUDITED_RECORD_SHA256 = '9ea4bcbbfe1e499026cceb654d75a4483e33ed5cd5589715217153521a7709d2'
+AMAZON_NATIVE_SHA256 = '49daedd441029297668198e7217f2c09e70a54c4f40031a0b50211ba25ee0614'
+AMAZON_PARENT_SHA256 = '337a4387290da642f58d31cf24b55d1902eaac1c3438ab95ff1f15e2e83e2ae7'
 LABEL = b'kakeibo-amazon-pending-state-v1'
 CONFIRM = 'RELEASE_AMAZON_PENDING_46166522669'
 SOURCES = ('amazon_gmail', 'production_run', 'au_pay_card_gmail', 'bank_pdf_drive')
 TARGETS = SOURCES[:2]
 DOCUMENTS = ('money', 'money-reviews', 'money-migration', 'money-notices', 'journal')
 PROTECTION = {'financial', 'documents', 'rules', 'acl', 'peers'}
+PROCESS_STEP = 'Preview or release only the two bound Amazon pending markers'
+RECEIPT_STEP = 'Upload safe Preview receipt'
+NORMAL = {'aupay_card':('au_pay_card_gmail','.github/workflows/aupay-card-incremental-apply.yml','apply',
+                       'One checkpoint Apply with protected reviews and exact readback'),
+          'bank':('bank_pdf_drive','.github/workflows/kakeibo-production.yml','production',
+                  'Execute sources and dependent accounting serially')}
 
 
 def sha(raw): return hashlib.sha256(raw).hexdigest()
@@ -41,13 +50,12 @@ def require(ok):
     if not ok: raise StateError('amazon_pending_recovery_guard_failed')
 
 
-def validate_record(record):
-    require(type(record) is dict and set(record) == {'schema', 'failed_run', 'checkpoint', 'bindings',
-            'projection_folder_id', 'before', 'proofs', 'protection'})
-    require(digest(record) == AUDITED_RECORD_SHA256 and type(record['schema']) is int and record['schema'] == 1
-            and type(record['failed_run']) is int and record['failed_run'] == FAILED_RUN
-            and record['checkpoint'] == CHECKPOINT and set(record['bindings']) == set(SOURCES)
-            and set(record['before']) == set(TARGETS) and set(record['proofs']) == set(SOURCES)
+def fingerprint(record):
+    return {key:record[key] for key in ('before','proofs','protection')}
+
+
+def validate_snapshot(record):
+    require(set(record['before']) == set(TARGETS) and set(record['proofs']) == set(SOURCES)
             and set(record['protection']) == PROTECTION)
     for value in [*record['before'].values(), *record['protection'].values()]:
         require(type(value) is str and re.fullmatch('[0-9a-f]{64}', value))
@@ -55,6 +63,24 @@ def validate_record(record):
         require(type(proof) is dict and set(proof) == {'sha256','metadata_digest'}
                 and all(type(v) is str and re.fullmatch('[0-9a-f]{64}',v) for v in proof.values()))
         if source in TARGETS: require(proof['sha256'] == record['before'][source])
+    require(record['protection']['peers'] == digest({s:record['proofs'][s]['sha256'] for s in SOURCES[2:]}))
+
+
+def validate_record(record):
+    require(type(record) is dict and set(record) == {'schema', 'failed_run', 'checkpoint', 'bindings',
+            'projection_folder_id', 'before', 'proofs', 'protection', 'anchor', 'audits', 'scheduled_observations'})
+    require(type(record['schema']) is int and record['schema'] == 2
+            and type(record['failed_run']) is int and record['failed_run'] == FAILED_RUN
+            and record['checkpoint'] == CHECKPOINT)
+    anchor = record['anchor']
+    require(type(anchor) is dict and set(anchor) == {'schema', 'failed_run', 'checkpoint', 'bindings',
+            'projection_folder_id', 'before', 'proofs', 'protection'})
+    require(digest(anchor) == AUDITED_RECORD_SHA256 and anchor['schema'] == 1
+            and record['bindings'] == anchor['bindings'] and record['projection_folder_id'] == anchor['projection_folder_id']
+            and anchor['failed_run'] == FAILED_RUN and anchor['checkpoint'] == CHECKPOINT
+            and record['before']['amazon_gmail'] == anchor['before']['amazon_gmail'] == AMAZON_NATIVE_SHA256
+            and set(record['bindings']) == set(SOURCES))
+    validate_snapshot(record); validate_snapshot(anchor)
     bindings = record['bindings']
     for value in bindings.values():
         require(type(value) is dict and set(value) == {'spreadsheet_id', 'folder_id', 'file_id'}
@@ -64,9 +90,143 @@ def validate_record(record):
             and not ({v['file_id'] for v in bindings.values()} & {bindings[TARGETS[0]]['folder_id'], bindings[TARGETS[0]]['spreadsheet_id']})
             and type(record['projection_folder_id']) is str
             and re.fullmatch('[A-Za-z0-9_-]{10,150}', record['projection_folder_id']))
+    require(type(record['audits']) is list and type(record['scheduled_observations']) is list)
+    previous = fingerprint(anchor); used = set()
+    for audit in record['audits']:
+        require(type(audit) is dict and set(audit) == {'source','run_id','job_id','before','after','parent_before',
+                'parent_after','independent_readback','business_delta_verified','protected_history_preserved',
+                'unexplained_changes','evidence_sha256'})
+        require(audit['source'] in NORMAL and type(audit['run_id']) is int and audit['run_id'] not in used
+            and type(audit['job_id']) is int and audit['independent_readback'] is True
+            and audit['business_delta_verified'] is True and audit['protected_history_preserved'] is True
+            and audit['unexplained_changes'] is False and re.fullmatch('[0-9a-f]{64}',audit['evidence_sha256']))
+        used.add(audit['run_id']); require(audit['before'] == previous)
+        validate_snapshot(audit['before']); validate_snapshot(audit['after'])
+        native_source = NORMAL[audit['source']][0]
+        for source in SOURCES:
+            if source not in {native_source,'production_run'}:
+                require(audit['before']['proofs'][source] == audit['after']['proofs'][source])
+        for key in ('rules','acl'):require(audit['before']['protection'][key] == audit['after']['protection'][key])
+        pb,pa = audit['parent_before'],audit['parent_after']
+        binding = StateBinding('production_run',**record['bindings']['production_run'])
+        validate_ledger(encode(pb),binding);validate_ledger(encode(pa),binding)
+        require(digest(pb) == audit['before']['before']['production_run']
+            and digest(pa) == audit['after']['before']['production_run']
+            and digest(pb['sources']['amazon']) == digest(pa['sources']['amazon']) == AMAZON_PARENT_SHA256
+            and pa['generation'] == pb['generation']+2
+            and all(pa[k] == pb[k] for k in ('schema','binding'))
+            and all(pa['sources'][s] == pb['sources'][s] for s in pb['sources'] if s != audit['source']))
+        for parent in (pb,pa):
+            state = parent['sources'][audit['source']]
+            require(state['phase']=='ready' and not state['attempt'] and not state['error'] and not state['counts'].get('failure',0))
+        previous = audit['after']
+    require(previous == fingerprint(record))
+    for audit in record['scheduled_observations']:
+        require(set(audit) == {'source','run_id','job_id','snapshot','independent_readback','write_zero_verified','evidence_sha256'}
+            and audit['source'] in NORMAL and type(audit['run_id']) is int and type(audit['job_id']) is int
+            and audit['run_id'] not in used and audit['snapshot'] == fingerprint(record)
+            and audit['independent_readback'] is True and audit['write_zero_verified'] is True
+            and re.fullmatch('[0-9a-f]{64}',audit['evidence_sha256']))
+        used.add(audit['run_id'])
 
 
 def title(mode, record_hash): return f'amazon-pending-{FAILED_RUN}-{mode}-{record_hash}'
+
+
+def history(github):
+    result=[];page=1;total=None
+    while total is None or len(result)<total:
+        data=github.get(f'actions/workflows/amazon-pending-recovery.yml/runs?per_page=100&page={page}')
+        if total is None:total=data['total_count']
+        require(type(total) is int and 0<=total<=10000 and data['total_count']==total)
+        rows=data['workflow_runs'];require(rows or len(result)==total)
+        result.extend(rows);require(len(result)<=total and len({r['id'] for r in result})==len(result));page+=1
+    return result
+
+
+def successful_job(github,run_id,job_id,name,steps):
+    data=github.get(f'actions/runs/{run_id}/jobs?per_page=100')
+    require(data['total_count']==len(data['jobs'])<=100)
+    selected=[j for j in data['jobs'] if j['id']==job_id and j['name']==name]
+    require(len(selected)==1);job=selected[0]
+    require(job['status']=='completed' and job['conclusion']=='success' and job['runner_group_name']=='GitHub Actions'
+        and job['labels'] in (['ubuntu-latest'],['ubuntu-24.04']))
+    for name in steps:
+        found=[s for s in job['steps'] if s['name']==name]
+        require(len(found)==1 and found[0]['status']=='completed' and found[0]['conclusion']=='success')
+    return job
+
+
+def scheduled_evidence(record,github,head):
+    for audit in [*record['audits'],*record['scheduled_observations']]:
+        native,path,job_name,step=NORMAL[audit['source']]
+        run=github.get(f"actions/runs/{audit['run_id']}")
+        require(run['id']==audit['run_id'] and run['event']=='schedule' and run['head_branch']=='main'
+            and run['path']==path and run['run_attempt']==1 and run['status']=='completed'
+            and run['actor']['login']==run['triggering_actor']['login']==REPO.split('/')[0])
+        if run['head_sha']!=head:
+            ancestry=github.get(f"compare/{run['head_sha']}...{head}")
+            require(ancestry['status'] in {'ahead','identical'} and ancestry['merge_base_commit']['sha']==run['head_sha'])
+        if audit in record['audits']:
+            require(run['conclusion']=='success')
+            successful_job(github,audit['run_id'],audit['job_id'],job_name,[step])
+        else:
+            # A failed/skipped scheduled run is observation only, never authority
+            # to explain a changed snapshot or to label it normal.
+            require(run['conclusion'] in {'failure','skipped','cancelled'})
+            jobs=github.get(f"actions/runs/{audit['run_id']}/jobs?per_page=100")
+            require(jobs['total_count']==len(jobs['jobs'])<=100
+                and any(j['id']==audit['job_id'] and j['name']==job_name and j['status']=='completed' for j in jobs['jobs']))
+
+
+class ArtifactGitHub(GitHub):
+    def artifact_bytes(self,artifact_id):
+        import requests
+        from urllib.parse import urlsplit
+        from urllib.error import HTTPError
+        url=f'https://api.github.com/repos/{REPO}/actions/artifacts/{int(artifact_id)}/zip'
+        response=requests.get(url,headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json'},
+                              timeout=30,allow_redirects=False,stream=True)
+        if response.status_code==302:
+            location=response.headers.get('Location','');response.close();parsed=urlsplit(location)
+            require(parsed.scheme=='https' and parsed.hostname and not parsed.username and not parsed.password)
+            # The signed download URL receives NO GitHub token/cookie.
+            response=requests.get(location,timeout=30,allow_redirects=False,stream=True)
+        try:
+            if response.status_code!=200:raise HTTPError('https://api.github.com',response.status_code,'artifact_read_failed',None,None)
+            data=bytearray()
+            for block in response.iter_content(16384):
+                data.extend(block);require(len(data)<=131072)
+            return bytes(data)
+        finally:response.close()
+
+
+def preview_evidence(att,record,env,github):
+    rid=int(att['preview_run_id']);previous=github.get(f'actions/runs/{rid}')
+    require(previous['status']=='completed' and previous['conclusion']=='success' and previous['run_attempt']==1
+        and previous['event']=='workflow_dispatch' and previous['head_sha']==env['GITHUB_SHA']
+        and previous['head_branch']=='main' and previous['path']==WORKFLOW
+        and previous['display_title']==title('preview',digest(record))
+        and previous['actor']['login']==previous['triggering_actor']['login']==REPO.split('/')[0]
+        and int(previous['id'])!=int(env['GITHUB_RUN_ID']))
+    successful_job(github,rid,int(att['preview_job_id']),'reconcile',[PROCESS_STEP,RECEIPT_STEP])
+    data=github.get(f'actions/runs/{rid}/artifacts?per_page=100')
+    require(data['total_count']==len(data['artifacts'])<=100)
+    selected=[a for a in data['artifacts'] if a['name']==f'amazon-preview-{rid}']
+    require(len(selected)==1);artifact=selected[0]
+    require(not artifact['expired'] and 0<artifact['size_in_bytes']<=65536
+        and artifact['workflow_run']['id']==rid and artifact['workflow_run']['head_sha']==env['GITHUB_SHA'])
+    raw=github.artifact_bytes(artifact['id']);require(sha(raw)==att['preview_artifact_sha256'])
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        require(archive.namelist()==['preview-receipt.json'] and archive.infolist()[0].file_size<=16384)
+        payload=archive.read('preview-receipt.json');receipt=json.loads(payload);require(payload==encode(receipt))
+    expected=dict(schema=1,case_run_id=FAILED_RUN,run_id=rid,head_sha=env['GITHUB_SHA'],record_sha256=digest(record),
+        success=True,stage='complete',mode='preview',state_write_requests=0,financial_write_calls=0,
+        independent_readback=True,before_snapshot_sha256=digest(fingerprint(record)),
+        after_snapshot_sha256=digest(fingerprint(record)),amazon_gmail='not_attempted',production_run='not_attempted')
+    require(encode(receipt)==encode(expected) and digest(receipt)==att['preview_receipt_sha256']
+        and att['preview_independent_readback'] is True
+        and att['preview_independent_snapshot_sha256']==digest(fingerprint(record)))
 
 
 def boundary(env, head, github, mode, record_hash):
@@ -99,12 +259,10 @@ def boundary(env, head, github, mode, record_hash):
         require(runs['total_count'] == len(runs['workflow_runs']) <= 100
                 and all(r['id'] == rid for r in runs['workflow_runs']))
     if mode == 'release':
-        runs = github.get('actions/workflows/amazon-pending-recovery.yml/runs?per_page=100')
-        require(runs['total_count'] == len(runs['workflow_runs']) <= 100 and any(r['id'] == rid for r in runs['workflow_runs']))
+        runs = history(github)
+        require(any(r['id'] == rid for r in runs))
         # Any previous release/unknown dispatch consumes this fixed case, even if it crashed before writing.
-        require(all(r['id'] == rid or (r['display_title'].startswith(f'amazon-pending-{FAILED_RUN}-preview-')
-                    and r['status'] == 'completed' and r['conclusion'] == 'success' and r['run_attempt'] == 1
-                    and r['head_branch'] == 'main') for r in runs['workflow_runs']))
+        require(all(r['id'] == rid or r['display_title'].startswith(f'amazon-pending-{FAILED_RUN}-preview-') for r in runs))
 
 
 def approval(att, record, env, mode, now, github):
@@ -115,13 +273,7 @@ def approval(att, record, env, mode, now, github):
         and att['financial_write_authority'] is False and att['state_release_authorized'] is (mode == 'release')
         and att['record_sha256'] == env['RECORD_SHA256'] == digest(record))
     if mode == 'release':
-        previous = github.get(f"actions/runs/{int(att['preview_run_id'])}")
-        require(previous['status'] == 'completed' and previous['conclusion'] == 'success' and previous['run_attempt'] == 1
-            and previous['event'] == 'workflow_dispatch' and previous['head_sha'] == env['GITHUB_SHA']
-            and previous['head_branch'] == 'main' and previous['path'] == WORKFLOW
-            and previous['display_title'] == title('preview', digest(record))
-            and previous['actor']['login'] == previous['triggering_actor']['login'] == REPO.split('/')[0]
-            and int(previous['id']) != int(env['GITHUB_RUN_ID']))
+        preview_evidence(att,record,env,github)
 
 
 class Memory:
@@ -143,8 +295,10 @@ def proposed(record, raws, bindings):
     validate_record(record)
     native = validate(raws['amazon_gmail'], bindings['amazon_gmail'])
     parent = validate_ledger(raws['production_run'], bindings['production_run'])
-    require(native['generation'] == 159 and native['phase'] == 'pending' and bool(native['attempt'])
-        and parent['generation'] == 1447 and parent['sources']['amazon']['phase'] == 'pending'
+    require(sha(raws['amazon_gmail']) == AMAZON_NATIVE_SHA256
+        and native['generation'] == 159 and native['phase'] == 'pending' and bool(native['attempt'])
+        and parent['generation'] >= 1447 and digest(parent['sources']['amazon']) == AMAZON_PARENT_SHA256
+        and parent['sources']['amazon']['phase'] == 'pending'
         and bool(parent['sources']['amazon']['attempt']) and parent['sources']['amazon']['error'] == 'source_execution_failed'
         and all(v['phase'] == 'ready' and not v['attempt'] and not v['error'] for k,v in parent['sources'].items() if k != 'amazon'))
     with sqlite3.connect(':memory:') as db:
@@ -163,7 +317,7 @@ def proposed(record, raws, bindings):
         else: ProductionLedger(memory, bindings[source]).release_after_reconciliation('amazon', **arguments)
         result[source] = memory.raw
     expected_native = deepcopy(native); expected_native.update(generation=160, phase='ready', attempt='')
-    expected_parent = deepcopy(parent); expected_parent['generation'] = 1448
+    expected_parent = deepcopy(parent); expected_parent['generation'] += 1
     expected_parent['sources']['amazon'].update(phase='ready', attempt='', error='')
     require(json.loads(result['amazon_gmail']) == expected_native and json.loads(result['production_run']) == expected_parent)
     return result
@@ -187,6 +341,7 @@ def recover(record, bindings, readonly, observe, guard, *, mode='preview', write
         require(all(snap['raws'][s] == expected[s] for s in TARGETS))
         require(all(snap['proofs'][s] == proofs[s] for s in SOURCES if s != changed))
         if changed: proofs[changed] = snap['proofs'][changed]
+        return digest(dict(before={s:sha(snap['raws'][s]) for s in TARGETS},proofs=snap['proofs'],protection=snap['protection']))
     guard(); recheck()
     if mode == 'release':
         require(writer_factory is not None)
@@ -203,9 +358,10 @@ def recover(record, bindings, readonly, observe, guard, *, mode='preview', write
             require(readonly[source].read() == after[source])
             expected[source] = after[source]; recheck(changed=source)
             report[source] = 'ready_verified'
-    guard(); recheck()
+    guard(); final_fingerprint = recheck()
     report.update(success=True, stage='complete', mode=mode, checkpoint_unchanged=True,
-                  protected_content_unchanged=True, state_write_requests=2 if mode == 'release' else 0)
+                  protected_content_unchanged=True, state_write_requests=2 if mode == 'release' else 0,
+                  independent_readback=True,before_snapshot_sha256=digest(fingerprint(record)),after_snapshot_sha256=final_fingerprint)
     return report
 
 
@@ -247,7 +403,7 @@ def run(env, report):
     head = subprocess.check_output(['git','rev-parse','HEAD'], cwd=root, text=True).strip()
     tree = subprocess.check_output(['git','rev-parse','HEAD^{tree}'], cwd=root, text=True).strip()
     mode, record_hash = env.get('MODE','preview'), env.get('RECORD_SHA256','')
-    github = GitHub(env); guard = lambda: boundary(env, head, github, mode, record_hash)
+    github = ArtifactGitHub(env); guard = lambda: boundary(env, head, github, mode, record_hash)
     report['stage'] = 'execution_boundary'; guard()
     info = json.loads(env['GOOGLE_SERVICE_ACCOUNT_JSON'])
     key = serialization.load_pem_private_key(info['private_key'].encode(), password=None)
@@ -255,6 +411,7 @@ def run(env, report):
     record, att = decode_capsule(env['RECOVERY_CAPSULE'], key, tree, now, label=LABEL,
         scope='amazon_pending_state_'+mode, max_ttl=900, record_validator=validate_record)
     approval(att, record, env, mode, now, github)
+    scheduled_evidence(record,github,head)
     signed_guard = authorization_guard(guard,
         lambda: approval(att, record, env, mode, datetime.now(timezone.utc), github), report)
     decoded, _ = decode_environment(env)
@@ -273,6 +430,14 @@ def run(env, report):
         service = build('drive','v3',credentials=credentials(['https://www.googleapis.com/auth/drive']),cache_discovery=False)
         return DriveStateTransport(service,bindings[source])
     recover(record,bindings,readonly,observe,signed_guard,mode=mode,writer_factory=writer,report=report)
+    if mode == 'preview':
+        receipt=dict(schema=1,case_run_id=FAILED_RUN,run_id=int(env['GITHUB_RUN_ID']),head_sha=head,
+            record_sha256=digest(record),**{k:report[k] for k in ('success','stage','mode','state_write_requests',
+            'financial_write_calls','independent_readback','before_snapshot_sha256','after_snapshot_sha256','amazon_gmail','production_run')})
+        require(receipt['before_snapshot_sha256']==receipt['after_snapshot_sha256'])
+        destination=Path(env['PREVIEW_RECEIPT_PATH']).resolve()
+        require(destination.parent==Path(env['RUNNER_TEMP']).resolve() and destination.name=='preview-receipt.json')
+        with destination.open('xb') as output:output.write(encode(receipt))
 
 
 def main():

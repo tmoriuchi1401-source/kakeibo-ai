@@ -5,6 +5,8 @@ import base64
 import json
 import os
 import zlib
+import zipfile
+import io
 from pathlib import Path
 
 import pytest
@@ -43,8 +45,11 @@ def case(tmp_path,monkeypatch):
         if controls['mutate_at'] == controls['observations']:controls['changed']=True
         raws = {s:t.read() for s,t in transports.items()}
         proofs = {s:dict(sha256=recovery.sha(raw),metadata_digest=recovery.digest([s,transports[s].writes])) for s,raw in raws.items()}
-        for s in recovery.SOURCES[2:]:proofs[s]=dict(sha256=recovery.digest(s),metadata_digest=recovery.digest([s,'meta']))
-        return dict(raws=raws,proofs=proofs,protection={k:recovery.digest([k,controls['changed']]) for k in recovery.PROTECTION})
+        for s in recovery.SOURCES[2:]:proofs[s]=controls.get('peer_proofs',{}).get(s,dict(sha256=recovery.digest(s),metadata_digest=recovery.digest([s,'meta'])))
+        protection={k:recovery.digest([k,controls['changed']]) for k in recovery.PROTECTION}
+        protection.update(controls.get('protection_overrides',{}))
+        protection['peers']=recovery.digest({s:proofs[s]['sha256'] for s in recovery.SOURCES[2:]})
+        return dict(raws=raws,proofs=proofs,protection=protection)
     initial = observe()
     record=dict(schema=1,failed_run=recovery.FAILED_RUN,checkpoint=recovery.CHECKPOINT,
         bindings={s:dict(spreadsheet_id=b.spreadsheet_id,folder_id=b.folder_id,file_id=b.file_id) for s,b in bindings.items()},
@@ -52,9 +57,52 @@ def case(tmp_path,monkeypatch):
         proofs=initial['proofs'],protection=initial['protection'])
     # Synthetic authority only; the production module pins the private audited record.
     monkeypatch.setattr(recovery,'AUDITED_RECORD_SHA256',recovery.digest(record))
+    monkeypatch.setattr(recovery,'AMAZON_NATIVE_SHA256',recovery.sha(native))
+    monkeypatch.setattr(recovery,'AMAZON_PARENT_SHA256',recovery.digest(parent['sources']['amazon']))
+    anchor=deepcopy(record);record.update(schema=2,anchor=anchor,audits=[],scheduled_observations=[])
     factories=[]
     def writer(source):factories.append(source);return transports[source]
     return record,bindings,transports,observe,writer,factories,controls
+
+
+def normal_delta(case,source,run_id):
+    record,_,transports,observe,_,_,controls=case
+    before=recovery.fingerprint(deepcopy(record));pb=json.loads(transports['production_run'].raw)
+    pa=deepcopy(pb);pa['generation']+=2
+    pa['sources'][source].update(counts={'found':1,'written':1,'failure':0},last_success='2026-11-29T01:00:00+00:00')
+    transports['production_run'].raw=recovery.encode(pa);transports['production_run'].writes+=2
+    native=recovery.NORMAL[source][0]
+    controls.setdefault('peer_proofs',{})[native]=dict(sha256=recovery.digest([source,run_id,'native']),metadata_digest=recovery.digest([run_id,'metadata']))
+    controls['protection_overrides']={k:recovery.digest([source,run_id,k]) for k in ('financial','documents')}
+    snap=observe();after=dict(before={s:recovery.sha(snap['raws'][s]) for s in recovery.TARGETS},proofs=snap['proofs'],protection=snap['protection'])
+    audit=dict(source=source,run_id=run_id,job_id=run_id+1000,before=before,after=after,parent_before=pb,parent_after=pa,
+        independent_readback=True,business_delta_verified=True,protected_history_preserved=True,unexplained_changes=False,
+        evidence_sha256=recovery.digest([run_id,'independently verified business delta']))
+    record['audits'].append(audit);record.update(after)
+    return audit
+
+
+def test_normal_card_bank_updates_accept_latest_signed_baseline_and_preserve_parent(case):
+    normal_delta(case,'aupay_card',501);normal_delta(case,'bank',502)
+    before=json.loads(case[2]['production_run'].read());assert before['generation']==1451
+    result=invoke(case,'release');after=json.loads(case[2]['production_run'].read())
+    expected=deepcopy(before);expected['generation']+=1;expected['sources']['amazon'].update(phase='ready',attempt='',error='')
+    assert result['success'] and after==expected and after['generation']==1452
+    assert all(after['sources'][s]==before['sources'][s] for s in before['sources'] if s!='amazon')
+
+
+@pytest.mark.parametrize('change',['gap','unknown_source','amazon','other_parent','rules','acl','unexplained','unaudited'])
+def test_unknown_changes_cannot_be_excused_by_a_normal_run(case,change):
+    audit=normal_delta(case,'aupay_card',501)
+    if change=='gap':audit['before']['before']['production_run']='f'*64
+    elif change=='unknown_source':audit['source']='auto_expense'
+    elif change=='amazon':audit['parent_after']['sources']['amazon']['counts']['found']+=1
+    elif change=='other_parent':audit['parent_after']['sources']['bank']['counts']['found']=999
+    elif change in ('rules','acl'):audit['after']['protection'][change]='f'*64
+    elif change=='unexplained':audit['unexplained_changes']=True
+    else:case[0]['audits']=[]
+    with pytest.raises(StateError):invoke(case,'release')
+    assert not case[5]
 
 
 def test_arbitrary_new_record_is_rejected_even_with_same_failed_run_and_generation(case):
@@ -166,9 +214,145 @@ class GitHub:
             runs=[self.run(100,self.mode),self.run(99,'preview')]
             if self.previous_release:runs.append(self.run(98,'release'))
             return dict(total_count=len(runs),workflow_runs=runs)
+        if '/jobs?' in path:
+            rid=int(path.split('/')[2])
+            job=dict(id=990,name='reconcile',status='completed',conclusion='success',runner_group_name='GitHub Actions',labels=['ubuntu-latest'],
+                steps=[dict(name=n,status='completed',conclusion='success') for n in (recovery.PROCESS_STEP,recovery.RECEIPT_STEP)])
+            return dict(total_count=1,jobs=[job])
+        if '/artifacts?' in path:
+            return dict(total_count=1,artifacts=[dict(id=991,name='amazon-preview-99',expired=False,size_in_bytes=len(self.archive),
+                workflow_run=dict(id=99,head_sha=self.env['GITHUB_SHA']))])
         if path.startswith('actions/runs/'):
             rid=int(path.rsplit('/',1)[1]);return self.run(rid,self.mode if rid==100 else 'preview')
         raise AssertionError(path)
+    def artifact_bytes(self,artifact_id):return self.archive
+
+
+def preview_receipt(record,env):
+    return dict(schema=1,case_run_id=recovery.FAILED_RUN,run_id=99,head_sha=env['GITHUB_SHA'],record_sha256=recovery.digest(record),
+        success=True,stage='complete',mode='preview',state_write_requests=0,financial_write_calls=0,independent_readback=True,
+        before_snapshot_sha256=recovery.digest(recovery.fingerprint(record)),after_snapshot_sha256=recovery.digest(recovery.fingerprint(record)),
+        amazon_gmail='not_attempted',production_run='not_attempted')
+
+
+def preview_proof(record,env,github,att,receipt=None):
+    receipt=preview_receipt(record,env) if receipt is None else receipt
+    data=io.BytesIO()
+    with zipfile.ZipFile(data,'w') as archive:archive.writestr('preview-receipt.json',recovery.encode(receipt))
+    github.archive=data.getvalue()
+    att.update(preview_job_id=990,preview_artifact_sha256=recovery.sha(github.archive),preview_receipt_sha256=recovery.digest(receipt),
+        preview_independent_readback=True,preview_independent_snapshot_sha256=recovery.digest(recovery.fingerprint(record)))
+
+
+@pytest.mark.parametrize('failure',['job_skip','step_skip','step_missing','artifact_skip','write','readback','snapshot','independent','bool_count','numeric_success'])
+def test_workflow_success_alone_is_not_preview_evidence(case,failure):
+    record=case[0];env,_=environment('release',recovery.digest(record));github=GitHub(env,'release')
+    now=datetime.now(timezone.utc);att=dict(observed_at=now.isoformat(),approval={'expires_at':(now+timedelta(minutes=5)).isoformat()},
+        main_sha=env['GITHUB_SHA'],operation='release',financial_write_authority=False,state_release_authorized=True,
+        record_sha256=recovery.digest(record),preview_run_id=99)
+    receipt=preview_receipt(record,env)
+    if failure=='write':receipt['state_write_requests']=1
+    elif failure=='bool_count':receipt['state_write_requests']=False
+    elif failure=='numeric_success':receipt['success']=1
+    elif failure=='readback':receipt['independent_readback']=False
+    elif failure=='snapshot':receipt['after_snapshot_sha256']='f'*64
+    preview_proof(record,env,github,att,receipt)
+    if failure=='independent':att['preview_independent_readback']=False
+    original=github.get
+    def get(path):
+        value=original(path)
+        if '/jobs?' in path:
+            job=value['jobs'][0]
+            if failure=='job_skip':job['conclusion']='skipped'
+            elif failure=='step_skip':job['steps'][0]['conclusion']='skipped'
+            elif failure=='step_missing':job['steps']=job['steps'][1:]
+            elif failure=='artifact_skip':job['steps'][1]['conclusion']='skipped'
+        return value
+    github.get=get
+    with pytest.raises(StateError):recovery.approval(att,record,env,'release',now,github)
+
+
+def test_many_failed_previews_do_not_consume_release_but_old_release_on_later_page_does():
+    env,head=environment('release','a'*64);github=GitHub(env,'release')
+    rows=[github.run(100,'release')]+[dict(github.run(i,'preview'),conclusion='failure',run_attempt=2) for i in range(200,330)]
+    original=github.get
+    def get(path):
+        if path.startswith('actions/workflows/'):
+            page=int(path.rsplit('page=',1)[1]);return dict(total_count=len(rows),workflow_runs=rows[(page-1)*100:page*100])
+        return original(path)
+    github.get=get
+    recovery.boundary(env,head,github,'release',env['RECORD_SHA256'])
+    rows.append(github.run(99,'release'))
+    with pytest.raises(StateError):recovery.boundary(env,head,github,'release',env['RECORD_SHA256'])
+
+
+def test_late_target_change_is_rejected_by_existing_compare_before_write(case):
+    target=case[2]['amazon_gmail'];original=target.read;calls=[]
+    def writer(source):
+        if source=='amazon_gmail':
+            def read():
+                calls.append(1)
+                if len(calls)==2:target.raw=target.raw+b' '
+                return original()
+            target.read=read
+        return target
+    record,bindings,transports,observe,_,_,_=case
+    with pytest.raises(StateError):
+        recovery.recover(record,bindings,transports,observe,lambda:None,mode='release',writer_factory=writer)
+    assert target.writes==0 and case[2]['production_run'].writes==0
+
+
+@pytest.mark.parametrize('change',[None,'skip','wrong_step','manual','wrong_path','unrelated_head'])
+def test_normal_delta_requires_actual_scheduled_job_step_and_main_lineage(case,change):
+    normal_delta(case,'aupay_card',501)
+    env,head=environment('preview',recovery.digest(case[0]));github=GitHub(env,'preview')
+    def get(path):
+        if path=='actions/runs/501':
+            run=github.run(501,'preview');run.update(event='schedule',path=recovery.NORMAL['aupay_card'][1])
+            if change=='manual':run['event']='workflow_dispatch'
+            if change=='wrong_path':run['path']='unknown.yml'
+            if change=='unrelated_head':run['head_sha']='f'*40
+            return run
+        if '/jobs?' in path:
+            job=dict(id=1501,name='apply',status='completed',conclusion='success',runner_group_name='GitHub Actions',labels=['ubuntu-24.04'],
+                steps=[dict(name=recovery.NORMAL['aupay_card'][3],status='completed',conclusion='skipped' if change=='skip' else 'success')])
+            if change=='wrong_step':job['steps'][0]['name']='Checkout only'
+            return dict(total_count=1,jobs=[job])
+        if path.startswith('compare/'):return dict(status='diverged',merge_base_commit={'sha':'a'*40})
+        raise AssertionError(path)
+    if change is None:recovery.scheduled_evidence(case[0],type('Reader',(),{'get':staticmethod(get)})(),head)
+    else:
+        with pytest.raises(StateError):recovery.scheduled_evidence(case[0],type('Reader',(),{'get':staticmethod(get)})(),head)
+
+
+def test_failed_scheduled_zero_effect_is_observation_not_delta_authority(case):
+    record=case[0];audit=dict(source='aupay_card',run_id=501,job_id=1501,snapshot=recovery.fingerprint(deepcopy(record)),
+        independent_readback=True,write_zero_verified=True,evidence_sha256=recovery.digest('zero-effect audit'))
+    record['scheduled_observations'].append(audit)
+    recovery.validate_record(record)
+    env,head=environment('preview',recovery.digest(record));github=GitHub(env,'preview')
+    def get(path):
+        if path=='actions/runs/501':
+            run=github.run(501,'preview');run.update(event='schedule',path=recovery.NORMAL['aupay_card'][1],conclusion='failure');return run
+        if '/jobs?' in path:return dict(total_count=1,jobs=[dict(id=1501,name='apply',status='completed',conclusion='failure')])
+        raise AssertionError(path)
+    recovery.scheduled_evidence(record,type('Reader',(),{'get':staticmethod(get)})(),head)
+    record['protection']['financial']='e'*64
+    with pytest.raises(StateError):recovery.validate_record(record)
+
+
+def test_artifact_download_does_not_forward_github_token_to_signed_url(monkeypatch):
+    class Response:
+        def __init__(self,status,location=None):self.status_code=status;self.headers={'Location':location} if location else {}
+        def close(self):pass
+        def iter_content(self,size):yield b'zip-bytes'
+    calls=[]
+    def get(url,**kwargs):
+        calls.append((url,kwargs));return Response(302,'https://example.invalid/signed') if len(calls)==1 else Response(200)
+    monkeypatch.setattr('requests.get',get)
+    reader=recovery.ArtifactGitHub({'GH_TOKEN':'synthetic-token'})
+    assert reader.artifact_bytes(10)==b'zip-bytes'
+    assert calls[0][1]['headers']['Authorization']=='Bearer synthetic-token' and 'headers' not in calls[1][1]
 
 
 @pytest.mark.parametrize('mode',['preview','release'])
@@ -196,6 +380,7 @@ def test_preview_approval_cannot_release_and_expired_or_future_evidence_denied(c
     att=dict(observed_at=now.isoformat(),approval={'expires_at':(now+timedelta(minutes=5)).isoformat()},
         main_sha=env['GITHUB_SHA'],operation='release',financial_write_authority=False,state_release_authorized=True,
         record_sha256=recovery.digest(record),preview_run_id=99)
+    preview_proof(record,env,github,att)
     recovery.approval(att,record,env,'release',now,github)
     for patch in [dict(state_release_authorized=False),dict(operation='preview'),dict(financial_write_authority=True),
                   dict(observed_at=(now+timedelta(seconds=1)).isoformat()),dict(observed_at=(now-timedelta(seconds=901)).isoformat()),
@@ -261,9 +446,11 @@ def signed(case,mode):
 
 
 @pytest.mark.parametrize('mode',['preview','release'])
-def test_real_entry_capsule_and_existing_api_with_memory_google_transports(case,monkeypatch,mode):
+def test_real_entry_capsule_and_existing_api_with_memory_google_transports(case,monkeypatch,tmp_path,mode):
     from app.private_state_bindings import wrap
     env,head,tree,key,att=signed(case,mode)
+    github=GitHub(env,mode);preview_proof(case[0],env,github,att)
+    env.update(RUNNER_TEMP=str(tmp_path),PREVIEW_RECEIPT_PATH=str(tmp_path/'preview-receipt.json'))
     env['RECOVERY_CAPSULE']=capsule(case[0],att,key)
     env['KAKEIBO_PROJECTION_FOLDER_ID']=wrap('KAKEIBO_PROJECTION_FOLDER_ID',case[0]['projection_folder_id'],json.loads(env['GOOGLE_SERVICE_ACCOUNT_JSON'])['private_key'])
     decoded=dict(env,KAKEIBO_STATE_FOLDER_ID=case[1]['amazon_gmail'].folder_id)
@@ -271,7 +458,7 @@ def test_real_entry_capsule_and_existing_api_with_memory_google_transports(case,
                         ('au_pay_card_gmail','AUPAY_CARD_STATE_FILE_ID'),('bank_pdf_drive','BANK_STATE_FILE_ID')]:
         decoded[name]=case[1][source].file_id
     monkeypatch.setattr(recovery.subprocess,'check_output',lambda command,**kw:(tree if 'HEAD^{tree}' in command else head)+'\n')
-    monkeypatch.setattr(recovery,'GitHub',lambda environment:GitHub(environment,mode))
+    monkeypatch.setattr(recovery,'ArtifactGitHub',lambda environment:github)
     monkeypatch.setattr('app.private_state_bindings.decode_environment',lambda environment:(decoded,''))
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:object())
     monkeypatch.setattr('app.google_clients.read_only_sheets_service',lambda:object())
