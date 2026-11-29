@@ -67,8 +67,9 @@ def case(tmp_path,monkeypatch):
 
 def normal_delta(case,source,run_id):
     record,_,transports,observe,_,_,controls=case
-    before=recovery.fingerprint(deepcopy(record));pb=json.loads(transports['production_run'].raw)
-    pa=deepcopy(pb);pa['generation']+=2
+    before=recovery.fingerprint(deepcopy(record['anchor']));current=json.loads(transports['production_run'].raw)
+    pb=deepcopy(record['audits'][0]['parent_before']) if record['audits'] else current
+    pa=deepcopy(current);pa['generation']+=2
     pa['sources'][source].update(counts={'found':1,'written':1,'failure':0},last_success='2026-11-29T01:00:00+00:00')
     transports['production_run'].raw=recovery.encode(pa);transports['production_run'].writes+=2
     native=recovery.NORMAL[source][0]
@@ -79,6 +80,8 @@ def normal_delta(case,source,run_id):
         independent_readback=True,business_delta_verified=True,protected_history_preserved=True,unexplained_changes=False,
         evidence_sha256=recovery.digest([run_id,'independently verified business delta']))
     record['audits'].append(audit);record.update(after)
+    for item in record['audits']:
+        item['after']=deepcopy(after);item['parent_after']=deepcopy(pa)
     return audit
 
 
@@ -89,6 +92,15 @@ def test_normal_card_bank_updates_accept_latest_signed_baseline_and_preserve_par
     expected=deepcopy(before);expected['generation']+=1;expected['sources']['amazon'].update(phase='ready',attempt='',error='')
     assert result['success'] and after==expected and after['generation']==1452
     assert all(after['sources'][s]==before['sources'][s] for s in before['sources'] if s!='amazon')
+
+
+def test_multiple_unattended_runs_need_only_anchor_and_latest_independent_snapshots(case):
+    for source,rid in [('aupay_card',501),('bank',502),('aupay_card',503)]:normal_delta(case,source,rid)
+    assert len({recovery.digest(a['before']) for a in case[0]['audits']})==1
+    assert len({recovery.digest(a['after']) for a in case[0]['audits']})==1
+    assert invoke(case)['success'] and not case[5]
+    case[0]['audits'].pop() # An unexplained normal-looking parent generation cannot pass.
+    with pytest.raises(StateError):invoke(case)
 
 
 @pytest.mark.parametrize('change',['gap','unknown_source','amazon','other_parent','rules','acl','unexplained','unaudited'])

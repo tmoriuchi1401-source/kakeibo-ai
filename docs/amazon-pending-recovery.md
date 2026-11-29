@@ -45,21 +45,25 @@ Amazon parent-source subtree are separately pinned. The complete current record
 is no longer pinned to the first observation: it is signed afresh and frozen for
 that execution. Normal card/bank runs therefore do not require a code change.
 
-Changed state must be explained by an ordered independent audit trail from the
-anchor to the latest snapshot. Each transition binds before/after state/protection
-fingerprints, actual parent before/after bodies, source, run/job IDs and a private
+Changed state must be explained by an independently audited, bounded set of normal
+scheduled runs from the anchor to the latest snapshot. Each run's audit binds the
+same anchor/latest state/protection fingerprints, actual parent before/after bodies, source, run/job IDs and a private
 business-audit evidence hash. It must attest exact business-delta verification,
 protected-history preservation and no unexplained changes. The code checks real
 scheduled owner/main/attempt1 run and processing-job/step success, main ancestry,
-normal parent begin/complete generation+2, and preservation of every other parent
-source. Only that source's native/metadata and normal financial/document effects
-may differ; Amazon, rules, ACLs and the other peer remain fixed. The operator uses
+normal parent begin/complete generation+2 per audited run, and preservation of every unaudited parent
+source. Only audited sources' native/metadata and normal financial/document effects
+may differ; Amazon, rules, ACLs and unaudited peers remain fixed. The operator uses
 existing card/bank planners/readback/history/alias evidence to audit actual rows,
 amounts and protected holds; workflow success alone is never business proof.
+No intermediate Drive payload/metadata snapshots are required for unattended runs;
+the known anchor, latest independent readback and complete verified run inventory
+must account for the whole difference. Every run has a distinct ID, and missing or
+duplicate runs cannot explain the parent generation change.
 
 A failed/skipped/cancelled scheduled run can be recorded only as a separately
 audited zero-effect observation with an unchanged snapshot. It never explains a
-delta. Missing audit links, unknown changes or new pending/unknown money intents
+delta. Missing run evidence, unknown changes or new pending/unknown money intents
 deny recovery. These signed audits are reviewed evidence, not an automatic rule
 that declares arbitrary changes normal. During the recovery itself all current
 hashes and metadata are frozen and independently rechecked; later normal updates

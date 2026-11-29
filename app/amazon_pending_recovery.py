@@ -91,7 +91,7 @@ def validate_record(record):
             and type(record['projection_folder_id']) is str
             and re.fullmatch('[A-Za-z0-9_-]{10,150}', record['projection_folder_id']))
     require(type(record['audits']) is list and type(record['scheduled_observations']) is list)
-    previous = fingerprint(anchor); used = set()
+    used = set(); changed_sources = set()
     for audit in record['audits']:
         require(type(audit) is dict and set(audit) == {'source','run_id','job_id','before','after','parent_before',
                 'parent_after','independent_readback','business_delta_verified','protected_history_preserved',
@@ -100,27 +100,32 @@ def validate_record(record):
             and type(audit['job_id']) is int and audit['independent_readback'] is True
             and audit['business_delta_verified'] is True and audit['protected_history_preserved'] is True
             and audit['unexplained_changes'] is False and re.fullmatch('[0-9a-f]{64}',audit['evidence_sha256']))
-        used.add(audit['run_id']); require(audit['before'] == previous)
-        validate_snapshot(audit['before']); validate_snapshot(audit['after'])
-        native_source = NORMAL[audit['source']][0]
+        used.add(audit['run_id']); changed_sources.add(audit['source'])
+        require(audit['before'] == fingerprint(anchor) and audit['after'] == fingerprint(record))
+    if record['audits']:
+        # Audit the bounded set of real scheduled runs against the known anchor
+        # and latest independently read snapshot. Do not require unavailable
+        # intermediate Drive payloads/metadata for each unattended normal run.
+        pb=record['audits'][0]['parent_before'];pa=record['audits'][0]['parent_after']
+        require(all(a['parent_before']==pb and a['parent_after']==pa for a in record['audits']))
+        native_sources={NORMAL[s][0] for s in changed_sources}
         for source in SOURCES:
-            if source not in {native_source,'production_run'}:
-                require(audit['before']['proofs'][source] == audit['after']['proofs'][source])
-        for key in ('rules','acl'):require(audit['before']['protection'][key] == audit['after']['protection'][key])
-        pb,pa = audit['parent_before'],audit['parent_after']
+            if source not in native_sources | {'production_run'}:
+                require(anchor['proofs'][source] == record['proofs'][source])
+        for key in ('rules','acl'):require(anchor['protection'][key] == record['protection'][key])
         binding = StateBinding('production_run',**record['bindings']['production_run'])
         validate_ledger(encode(pb),binding);validate_ledger(encode(pa),binding)
-        require(digest(pb) == audit['before']['before']['production_run']
-            and digest(pa) == audit['after']['before']['production_run']
+        require(digest(pb) == anchor['before']['production_run']
+            and digest(pa) == record['before']['production_run']
             and digest(pb['sources']['amazon']) == digest(pa['sources']['amazon']) == AMAZON_PARENT_SHA256
-            and pa['generation'] == pb['generation']+2
+            and pa['generation'] == pb['generation']+2*len(record['audits'])
             and all(pa[k] == pb[k] for k in ('schema','binding'))
-            and all(pa['sources'][s] == pb['sources'][s] for s in pb['sources'] if s != audit['source']))
+            and all(pa['sources'][s] == pb['sources'][s] for s in pb['sources'] if s not in changed_sources))
         for parent in (pb,pa):
-            state = parent['sources'][audit['source']]
-            require(state['phase']=='ready' and not state['attempt'] and not state['error'] and not state['counts'].get('failure',0))
-        previous = audit['after']
-    require(previous == fingerprint(record))
+            for source in changed_sources:
+                state = parent['sources'][source]
+                require(state['phase']=='ready' and not state['attempt'] and not state['error'] and not state['counts'].get('failure',0))
+    else:require(fingerprint(anchor) == fingerprint(record))
     for audit in record['scheduled_observations']:
         require(set(audit) == {'source','run_id','job_id','snapshot','independent_readback','write_zero_verified','evidence_sha256'}
             and audit['source'] in NORMAL and type(audit['run_id']) is int and type(audit['job_id']) is int
