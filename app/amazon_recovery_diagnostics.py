@@ -227,13 +227,13 @@ METADATA_FIELDS=frozenset({'id','parents','trashed','mimeType','version','modifi
 def require(ok,code='AR_UNSPECIFIED'):
     if not ok:
         error=StateError('amazon_pending_recovery_guard_failed')
-        error.recovery_guard_code=code if code in GUARD_CODES else 'AR_UNSPECIFIED'
+        error.recovery_guard_code=code if type(code) is str and code in GUARD_CODES else 'AR_UNSPECIFIED'
         raise error
 
 def checked(context,operation):
     try:return operation()
     except Exception as error:
-        if not getattr(error,'recovery_context',None) and context in CONTEXTS:
+        if not getattr(error,'recovery_context',None) and type(context) is str and context in CONTEXTS:
             error.recovery_context=context
         raise
 
@@ -241,12 +241,12 @@ def failure_summary(error):
     result=exception_summary(error)
     code=getattr(error,'recovery_guard_code',None)
     # Never treat arbitrary exception text as a diagnostic code.
-    if code not in GUARD_CODES:
+    if type(code) is not str or code not in GUARD_CODES:
         from .aupay_card_window_preview import Stop
         code=CHILD_CODES.get(error.args[0]) if isinstance(error,Stop) and error.args and type(error.args[0]) is str else None
-    result['guard_code']=code if code in GUARD_CODES or code in CHILD_CODES.values() else 'AR_EXTERNAL_FAILURE'
+    result['guard_code']=code if type(code) is str and (code in GUARD_CODES or code in CHILD_CODES.values()) else 'AR_EXTERNAL_FAILURE'
     context=getattr(error,'recovery_context',None)
-    if context in CONTEXTS:result['guard_context']=context
+    if type(context) is str and context in CONTEXTS:result['guard_context']=context
     fields=getattr(error,'metadata_fields',())
     if type(fields) in (tuple,list,set,frozenset):
         selected=sorted(k for k in fields if type(k) is str and k in METADATA_FIELDS)

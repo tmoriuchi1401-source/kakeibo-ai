@@ -27,6 +27,13 @@ def test_unknown_require_code_is_redacted():
     with pytest.raises(StateError) as caught:diag.require(False,code='SECRET')
     assert diag.failure_summary(caught.value)['guard_code']=='AR_UNSPECIFIED'
 
+@pytest.mark.parametrize('value',[['SECRET'],{'private@example.invalid':'TOKEN'}])
+def test_malformed_external_diagnostic_attributes_cannot_break_safe_error_output(value):
+    error=ValueError('HTTP BODY SECRET');error.recovery_guard_code=value;error.recovery_context=value
+    safe=diag.failure_summary(error)
+    assert safe['guard_code']=='AR_EXTERNAL_FAILURE' and 'guard_context' not in safe
+    assert 'SECRET' not in json.dumps(safe) and 'private@' not in json.dumps(safe)
+
 def test_acl_permission_order_is_still_a_rejection_not_canonicalized():
     a={'permissions':[{'id':'synthetic-a'},{'id':'synthetic-b'}]};b={'permissions':list(reversed(a['permissions']))}
     actual={k:base.digest(k) for k in base.PROTECTION};expected=deepcopy(actual)
