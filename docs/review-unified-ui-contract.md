@@ -19,8 +19,13 @@
 
 `Purposes.gs`のupgrade plan/request builderは右側14列の追加・初期値・表示設定だけを作る。
 既存行順・入力を含む最初の98列のdigestと独立readbackを要求する。
-計画作成はread-onlyで、Googleへ適用するentryや自動列追加は接続していない。
-対象Script/book・受付停止・全量退避を確定する前に本番へ適用しない。
+計画作成はread-only。別途承認後だけ呼ぶ管理用`receiptReviewUpgradeUnified`を追加した。
+既存ScriptLock内でbackend/登録OFF・STOPなし・処理中/UNKNOWN受付なしを確認し、
+既存catalog/request/UIの対応と第一98列の入力・数式・書式・入力規則・注記・保護を固定する。
+同じbookへの列追加を1回実行し、RESTによる独立読戻しで元98列と履歴の完全保持を確認する。
+実行中markerを先にSTOPへ保存し、応答不明・競合・読戻し差異ではSTOPを残して再送しない。
+自分の操作が完全検証された場合だけそのmarkerを終了し、登録はOFFのまま保持する。
+対象Script/book・受付停止・全量退避を確定する前に本番へ適用しない。現時点は合成検証のみ。
 
 ## 同じowner、異なるnative目的
 
