@@ -27,6 +27,102 @@ TABLES = {'receipt_rows': 'レシート', 'import_rows': '取込データ',
           'expense_rows': '支出明細', 'review_rows': '要確認'}
 
 
+def check_manual_evidence(proof):
+    """Validate old ledger binding without claiming historical AI recovery."""
+    import re
+    try:
+        if set(proof)!={'evidence','evidence_digest','before'} or proof['evidence_digest']!=digest(proof['evidence']):raise ValueError()
+        e,b=proof['evidence'],proof['before']
+        if (set(b)!=set(TABLES) or len(b['receipt_rows'])!=1 or len(b['import_rows'])!=1
+                or len(b['review_rows'])!=1 or b['expense_rows'] or e.get('analysis') is not None or e['candidate_rows']
+                or literal_rows(e['import_rows'],12)!=literal_rows(b['import_rows'],12)
+                or literal_rows([e['review_row']],22)!=literal_rows(b['review_rows'],22)):raise ValueError()
+        r,i,v=b['receipt_rows'][0],b['import_rows'][0],b['review_rows'][0]
+        current=e['current_source'];sid=i[3]
+        classification=current['classification']
+        if classification=='sensitive_unknown':classification='unknown'
+        source={k:current[k] for k in ('source_id','version','sha256','mime_type')}
+        source['classification']=classification
+        if (set(current)!={'source_id','version','sha256','mime_type','classification','transaction_kind'}
+                or current['transaction_kind']!='purchase' or source['source_id']!=sid
+                or classification not in {'normal','medical','unknown'}
+                or not re.fullmatch('[A-Za-z0-9_-]{10,150}',sid)
+                or not re.fullmatch('[1-9][0-9]*',source['version'])
+                or not re.fullmatch('[a-f0-9]{64}',source['sha256'])
+                or source['mime_type'] not in {'image/png','image/jpeg','image/heic','image/heif'}
+                or len(i)!=12 or i[0]!='receipt:'+sid or i[2]!='receipt' or i[9] not in ('',None)
+                or not re.fullmatch('[a-f0-9]{64}',i[10]) or not is_reviewable_status(str(i[8]))
+                or len(r)!=9 or r[0]!='R-'+sid or _date(r[1])!=_date(i[4]) or r[2]!=i[5]
+                or _money(r[3])!=_money(i[6]) or r[4]!=i[7]
+                or len(v)<17 or v[0]!=i[0] or v[3]!='receipt' or _date(v[2])!=_date(i[4])
+                or v[4]!=i[5] or _money(v[5])!=_money(i[6]) or not is_reviewable_status(str(v[8]))
+                or any(found!=sid for found in re.findall(r'https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)',str(v[6])))):
+            raise ValueError()
+        return source
+    except (KeyError,ValueError,TypeError,IndexError,AttributeError):
+        raise StateError('manual_legacy_evidence_invalid') from None
+
+
+def manual_plan(entry, inputs, db, readers):
+    """Reuse item allocation/receipt validation and native confirmation planner."""
+    import json
+    from dataclasses import replace
+    from .receipt_item_correction_plan import preview_item_corrections
+    from .receipt_sheet_cells import operations_from_cells
+    from .reconciliation import parse_import_rows
+    from .receipt_confirmation import medical_categories
+    from .receipt_validation import validate_receipt_result
+    proof=json.loads(entry['native_snapshot_json'])
+    if check_manual_evidence(proof)!=entry['source']:raise StateError('manual_legacy_evidence_invalid')
+    kind=inputs['kind']
+    if kind not in {'一般（非医療）','医療'} or entry['source']['classification']=='medical' and kind!='医療':
+        raise ValueError('manual_privacy_judgment_required')
+    if inputs['tax_mode'] not in {'税込','税別','不明'}:raise ValueError('manual_tax_mode_invalid')
+    old=proof['before']['import_rows'][0]
+    modified=deepcopy(old);modified[4:8]=[inputs['date'],inputs['merchant'],inputs['amount'],inputs['payment']]
+    tx=replace(parse_import_rows([modified])[0],status='要確認')
+    categories=db.categories()
+    allowed=set(map(tuple,categories)) & {tuple(c.split('｜')) for c in entry['categories']}
+    if kind=='医療':allowed &= set(map(tuple,medical_categories(categories)))
+    cells=[]
+    for n in range(8):
+        name,qty,amount,major,minor,item_kind,target,mode,_=inputs['items'][n*9:n*9+9]
+        if item_kind not in {'商品','外税','値引き'} or mode not in {'採用','除外'} or target not in {'','指定なし',*[f'商品{k}' for k in range(1,9)]}:
+            raise ValueError('manual_item_controls_invalid')
+        if mode=='除外':continue  # Retained in frozen input; no invented original/remove operation.
+        if name==qty==amount=='':
+            if major or minor or item_kind!='商品' or target not in {'','指定なし'}:raise ValueError('manual_empty_item_invalid')
+            continue
+        cells.append(dict(_item_id='new:'+digest([entry['case_id'],n])[:24],_binding=digest([entry['case_id'],entry['source']]),
+            name=name,quantity=qty,amount=amount,category=[major,minor],kind={'商品':'product','外税':'tax','値引き':'discount'}[item_kind],
+            target=target,mode=mode,confirmed=True,slot=n+1))
+    # Resolve the existing 商品N dropdown by original UI slot, including gaps/exclusions.
+    slot_positions={c['slot']:n+1 for n,c in enumerate(cells)}
+    for cell in cells:
+        target=cell['target']
+        if target not in {'','指定なし'}:
+            wanted=int(target[2:]);match=slot_positions.get(wanted)
+            if match is None:raise ValueError('manual_adjustment_target_invalid')
+            cell['target']=match
+        else:cell['target']=''
+        cell.pop('slot')
+    operations=operations_from_cells(dict(case_id=entry['case_id'],source=entry['source'],items=cells),[],allowed)
+    plan=preview_item_corrections(tx,[],operations,allowed,total_confirmed=True,general_review=True,manual_entry=True)
+    if plan['issues'] or inputs['tax_mode']=='税込' and any(i['kind']=='tax' for i in plan['items']):
+        raise ValueError('manual_item_validation_required')
+    from .models import ReceiptItem
+    parsed=ReceiptResult(date=inputs['date'],merchant=inputs['merchant'],total=inputs['amount'],payment_method=inputs['payment'],
+        items=[ReceiptItem(name=i['name'],quantity=i['quantity'],amount=i['amount'],major_category=i['category'][0],minor_category=i['category'][1]) for i in plan['items']])
+    if not validate_receipt_result(parsed,allowed)[0]:raise ValueError('manual_receipt_validation_required')
+    service=planner(ConfirmationView(db,readers));current=target_snapshot(service.tables(),entry['source']['source_id'])
+    if current!=proof['before']:raise StateError('review_purpose_native_snapshot_changed')
+    native=service._plan(dict(kind='medical' if kind=='医療' else 'normal',source=entry['source'],before=current),parsed,'',
+        protected_review_rows=current['review_rows'],manual_legacy_evidence=proof if kind=='医療' else None)
+    return dict(state='検証済み・未記帳',issues=[],posting_authority=False,financial_write_count=0,
+        parsed=parsed.model_dump(),native_plan=native,manual_kind=kind,manual_snapshot_digest=digest(inputs),
+        historical_analysis_hash=old[10],evidence_digest=proof['evidence_digest'])
+
+
 def literal_rows(rows, width):
     # Google range reads and connector snapshots encode blank cells differently.
     # Preserve the raw evidence separately; normalize only blank comparison.

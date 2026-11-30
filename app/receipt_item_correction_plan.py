@@ -91,7 +91,7 @@ def _original_rows(tx, indexed_rows):
 
 def preview_item_corrections(tx, indexed_rows, operations, categories, *,
                              approved_product_rules=(), total_confirmed=False,
-                             general_review=False):
+                             general_review=False, manual_entry=False):
     """Build a NON-POSTING item-level preview from the exact rejected snapshot.
 
     Operations: edit {item_id, changes, evidence}; remove {item_id,evidence};
@@ -106,7 +106,14 @@ def preview_item_corrections(tx, indexed_rows, operations, categories, *,
         raise ValueError("correction_operations_invalid")
     approved_product_rules = tuple(approved_product_rules)
     valid_categories = set(map(tuple, categories))
-    original, original_total = _original_rows(tx, indexed_rows)
+    if manual_entry:
+        if not general_review or indexed_rows:
+            raise ValueError('manual_entry_candidate_scope_invalid')
+        # The caller binds the current original and historical ledger separately.
+        # No saved candidate or historical analysis digest is manufactured here.
+        original, original_total = [], 0
+    else:
+        original, original_total = _original_rows(tx, indexed_rows)
     # Bind the stored rejected candidate sum to the import decision itself.
     recorded = re.findall(
         r"(?:^|;\s*)明細合計([0-9]{1,12})≠レシート合計([0-9]{1,12})(?=;|$)",

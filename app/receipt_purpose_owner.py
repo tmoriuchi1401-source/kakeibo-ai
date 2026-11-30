@@ -42,8 +42,9 @@ def check_request(value, rid=None):
 
 
 class NativePurposeServices:
-    def __init__(self, *, medical=None, corrections=None, money=None, pdf=None, legacy_reader=None, factories=None):
+    def __init__(self, *, medical=None, corrections=None, money=None, pdf=None, legacy=None, legacy_reader=None, factories=None):
         self.medical,self.corrections,self.money,self.pdf,self.legacy_reader=medical,corrections,money,pdf,legacy_reader
+        self.legacy=legacy
         self._factories,self._loaded=factories or {},set()
 
     def _get(self,name):
@@ -67,7 +68,22 @@ class NativePurposeServices:
     def observe(self, entry):
         p.check_case(entry)
         kind,key=entry['kind'],entry['native_ref']['key']
-        if kind=='medical':
+        if kind=='legacy_manual':
+            from .receipt_legacy_posting import check_manual_evidence,planner,ConfirmationView
+            from .receipt_reimport_production import target_snapshot
+            proof=json.loads(entry['native_snapshot_json'])
+            if check_manual_evidence(proof)!=entry['source'] or key!=proof['before']['import_rows'][0][0]:
+                raise StateError('manual_legacy_evidence_invalid')
+            service=self._get('legacy')
+            if service is None:raise StateError('review_purpose_native_connection_unavailable')
+            if service['owner_check'](entry['source']) is not True:
+                raise StateError('review_purpose_native_unknown_no_retry')
+            metadata=service['verify'](entry['source'])
+            if metadata.get('version')!=entry['source']['version']:
+                raise StateError('review_purpose_native_source_changed')
+            if target_snapshot(planner(ConfirmationView(service['db'],service['readers'])).tables(),entry['source']['source_id'])!=proof['before']:
+                raise StateError('review_purpose_native_snapshot_changed')
+        elif kind=='medical':
             service=self._medical_current()
             old=service.items.get(key)
             if old and old.get('status')=='pending' and not entry['hold_reason']:
@@ -91,6 +107,10 @@ class NativePurposeServices:
 
     def validate(self, snapshot, entry):
         self.observe(entry)
+        if entry['kind']=='legacy_manual':
+            from .receipt_legacy_posting import manual_plan
+            inputs=p.validate_snapshot(snapshot,entry);service=self._get('legacy')
+            return manual_plan(entry,inputs,service['db'],service['readers'])
         if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current())
         if entry['kind']=='correction': return p.validate_correction(snapshot,entry,self._get('corrections'))
         if entry['kind']=='money': return p.validate_money(snapshot,entry,self._get('money'))
@@ -175,7 +195,19 @@ def open_services(settings, store, verify, env):
             cached['projection']=store_from_environment(settings.spreadsheet_id,env,read_only=True)
         if cached['projection'] is None:raise StateError('review_purpose_native_connection_unavailable')
         return cached['projection']
-    factories={'medical':lambda:ReceiptConfirmation(store,db(),verify)}
+    def legacy():
+        from .receipt_hosted_writer import LedgerReader
+        from .receipt_reimport_production import ReimportStore
+        def owner_check(source):
+            fresh=ReimportStore(store.transport,store.expected_digest,store.spreadsheet_id).value
+            sid=source['source_id']
+            others=list(fresh.get('confirmation_items',{}).values())+fresh.get('manifest',{}).get('sources',[])
+            others+=list(fresh.get('receipt_hosted_v1',{}).get('records',{}).values())
+            return sid not in fresh.get('records',{}) and not any(
+                r.get('source',r).get('source_id')==sid or r.get('source',r).get('sha256')==source['sha256'] for r in others)
+        return dict(db=db(),readers=LedgerReader(db()),owner_check=owner_check,
+            verify=lambda source:verify(source,settings.receipt_drive_folder_id))
+    factories={'medical':lambda:ReceiptConfirmation(store,db(),verify),'legacy':legacy}
     if money_enabled(env):factories['money']=lambda:MoneyReviews(money_writer(db(),env,preview_only=True))
     mode=env.get('KAKEIBO_DAILY_CORRECTIONS_MODE','')
     if mode not in {'','fixed-id-v1'}:raise StateError('review_purpose_correction_mode_invalid')
@@ -206,6 +238,8 @@ def stage(runtime, entry):
             for r in state['records'].values()):
         raise StateError('review_purpose_native_owner_conflict')
     runtime.writer.authority.check()
+    if entry['kind']=='legacy_manual' and (runtime.pdf_owner_check is None or runtime.pdf_owner_check(entry['source']) is not True):
+        raise StateError('review_purpose_native_unknown_no_retry')
     runtime.purpose_services.observe(entry)
     if runtime.review.status().get('ui_width')!=112: raise StateError('review_purpose_upgrade_required')
     request=dict(schema=SCHEMA,state='started',phase='intake',kind=entry['kind'],purpose=entry['purpose'],
@@ -239,6 +273,8 @@ def register(runtime, rid, state, frozen):
         raise StateError('review_purpose_claim_unknown')
     from .amazon_money import MoneyError
     try:
+        if entry['kind']=='legacy_manual' and (runtime.pdf_owner_check is None or runtime.pdf_owner_check(entry['source']) is not True):
+            raise StateError('review_purpose_native_unknown_no_retry')
         validation=runtime.purpose_services.validate(snapshot,entry)
         runtime.purpose_services.observe(entry)
         result=dict(state=validation['state'],issues=validation['issues'])
@@ -249,7 +285,7 @@ def register(runtime, rid, state, frozen):
             publish_unknown(runtime,rid,entry,row,claimed)
             raise  # Unknown native state/transport never becomes a definite zero-write result.
         # Static codes only. No native private error text or patient inputs.
-        code=('native_snapshot_changed' if str(error)=='review_purpose_native_snapshot_changed' else
+        code=('native_snapshot_changed' if str(error) in {'review_purpose_native_snapshot_changed','review_purpose_native_source_changed'} else
               'native_connection_unavailable' if str(error) in {'review_purpose_native_connection_unavailable','review_purpose_native_validator_required'}
               else 'native_validation_required')
         result=dict(state='保留',issues=[code])

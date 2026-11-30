@@ -38,6 +38,21 @@ native key / snapshot / purposeを固定し、行番号や新しいreceipt風ID�
 | PDF | 既存RegistryStoreのpage/Unitを一意参照。Drive版とnative認証接続が未確認なので保留。構造を金融権限へ昇格させない |
 | 未対応旧receipt | 移行preflightの原本参照・判断・候補有無・履歴をrawのまま表示専用保持。AI再解析や候補の推測なし |
 
+2026-12-01の本人承認により、候補未回収でも原本・旧行の対応が確認されたものは
+`prepare_manual`で完全手入力の下書きを作れる。既存の商品8枠は空欄で開始し、
+右側の既存日付・店舗・実支払額・支払方法・種別を使う。旧値は未検証の旧解析値と
+明示し、訂正後の値と混同しない。DGは「種類・privacy判断」に一般化する。
+旧解析hash・本人判断・候補探索・全旧行はimmutable native snapshotへ保持し、
+新しい登録snapshotと分離する。完全手入力の一般/医療はいずれもAIを呼ばない。
+原本対応不明・既存所有権・pending/UNKNOWN・恒久フェンスは従来の表示専用を維持する。
+
+手入力の登録は同じcatalog/request/ScriptLockを共用し、backendで原本bytes/version、
+旧行・本人判断・現在カテゴリを再読取する。商品別の合計・税/値引き配賦は既存の
+item validator、会計計画はReceiptConfirmationを再利用する。医療は現在の医療カテゴリに
+限定し、既知医療の一般化を拒否する。登録/claim/結果不明は既存の再送禁止フェンスを保持。
+金融applyは未接続・OFFで、結果は同じ行に「検証済み・未記帳」または保留を返す。
+専用シート・Driveファイル・登録経路は追加しない。本番配備/実移行は未実施。
+
 新しいpurpose ownerは既存Google receipt-ownerのrequestsに参照と状態だけを保存する。
 nativeの会計/原本所有権は元の各native状態に残し、別ストア・新サーバー・認証基盤を作らない。
 設置前と登録前後にnative正本を読み、Medicalはキャッシュされたstoreを再利用せず再読取りする。

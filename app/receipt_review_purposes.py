@@ -21,9 +21,10 @@ FIELDS = ('purpose', 'date', 'merchant', 'amount', 'category', 'payment', 'exist
           'before', 'item', 'action', 'pages', 'partition', 'kind', 'reason')
 HEADERS = ('処理目的', '日付', '店舗・施設', '実支払額・変更後金額', 'カテゴリ', '支払方法',
            '既存取引ID', '変更前・比較対象', '商品名・補足の修正', '対応の選択', 'PDF対象ページ',
-           'PDF区切り・結合', 'PDF種類・privacy判断', '保留・対象外理由')
+           'PDF区切り・結合', '種類・privacy判断', '保留・対象外理由')
 COLUMNS = {name: 98 + n for n, name in enumerate(FIELDS)}
 KINDS = {
+    'legacy_manual': ('原本手入力', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','payment','kind')),
     'medical': ('医療', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','category','payment')),
     'pdf_structure': ('PDF構造', 'STRUCTURE_REVIEW', 'pdf_registry', ('partition',)),
     'pdf_metadata': ('PDF種類', 'METADATA_REVIEW', 'pdf_registry', ('action','kind')),
@@ -115,6 +116,11 @@ def check_case(entry):
             if not notice_url and not held_url: raise ValueError()
         if entry['kind'] in {'medical','pdf_structure','pdf_metadata','pdf_accounting'} and source is None and not entry['hold_reason']:
             raise ValueError()
+        if entry['kind']=='legacy_manual':
+            from .receipt_legacy_posting import check_manual_evidence
+            proof=json.loads(entry['native_snapshot_json'])
+            if check_manual_evidence(proof)!=source or ref['key']!=proof['before']['import_rows'][0][0]:
+                raise ValueError()
         if entry['baseline_digest'] != digest({k:v for k,v in entry.items() if k not in {'request_id','baseline_digest'}}):
             raise ValueError()
         if len(json.dumps(entry,ensure_ascii=True)) > 40000:
@@ -157,6 +163,10 @@ def make_row(entry):
                 entry['display']['existing_id'],entry['display']['before'],entry['draft'].get('item',''),
                 entry['draft'].get('action',''),entry['display']['pages'],entry['draft'].get('partition',''),
                 entry['draft'].get('kind',''),hold_label(entry['hold_reason'])]
+    if entry['kind']=='legacy_manual':
+        for i in range(8):row[9+i*9:18+i*9]=['','','','','','商品','指定なし','採用',False]
+        row[3:6]=[entry['draft']['amount'],0,entry['draft']['amount']]
+        row[96]='不明'
     return row
 
 
@@ -167,12 +177,15 @@ def snapshot_from_row(row, entry):
     expected = make_row(entry)
     editable = KINDS[entry['kind']][3]
     inputs_at = {COLUMNS[name] for name in editable} | {7}
+    if entry['kind']=='legacy_manual':inputs_at |= set(range(9,81)) | {96}
     if (type(row) is not list or len(row) != WIDTH or row[8] != 'register:'+entry['request_id']
-            or any(row[n] != expected[n] for n in range(WIDTH) if n not in inputs_at | {6,8})
-            or any(not literal(row[n]) for n in inputs_at)):
+            or any(row[n] != expected[n] for n in range(WIDTH) if n not in inputs_at | ({4,5,6,8} if entry['kind']=='legacy_manual' else {6,8}))
+            or any(not (literal(row[n]) or entry['kind']=='legacy_manual' and n in range(17,81,9) and type(row[n]) is bool) for n in inputs_at)):
         raise StateError('review_purpose_row_binding_invalid')
     inputs = {name: json_number(row[COLUMNS[name]]) for name in editable}
     inputs['note'] = row[7]
+    if entry['kind']=='legacy_manual':
+        inputs.update(items=[json_number(v) for v in row[9:81]],tax_mode=row[96])
     return dict(schema=SCHEMA,case_id=entry['case_id'],source=deepcopy(entry['source']),
                 purpose=entry['purpose'],native_ref=deepcopy(entry['native_ref']),baseline_digest=entry['baseline_digest'],
                 input_version=digest(inputs),inputs=inputs)
@@ -183,10 +196,14 @@ def validate_snapshot(snapshot, entry):
     check_case(entry)
     expected = {'schema','case_id','source','purpose','native_ref','baseline_digest','input_version','inputs'}
     names = set(KINDS[entry['kind']][3]) | {'note'}
+    manual=entry['kind']=='legacy_manual'
+    if manual:names |= {'items','tax_mode'}
     if (set(snapshot) != expected or entry['hold_reason']
             or any(snapshot.get(k) != entry[k] for k in ('schema','case_id','source','purpose','native_ref','baseline_digest'))
             or type(snapshot.get('inputs')) is not dict or set(snapshot['inputs']) != names
-            or any(not literal(v) for v in snapshot['inputs'].values())
+            or any(not literal(v) for k,v in snapshot['inputs'].items() if not (manual and k=='items'))
+            or manual and (type(snapshot['inputs']['items']) is not list or len(snapshot['inputs']['items'])!=72
+                or any(not (literal(v) or n%9==8 and type(v) is bool) for n,v in enumerate(snapshot['inputs']['items'])))
             or snapshot['input_version'] != digest(snapshot['inputs'])):
         raise StateError('review_purpose_snapshot_invalid')
     return deepcopy(snapshot['inputs'])

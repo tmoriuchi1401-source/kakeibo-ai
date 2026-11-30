@@ -338,7 +338,7 @@ class ReceiptConfirmation:
             items=[ReceiptItem(name='医療費（本人確認）',amount=int(amount),major_category=category[0],minor_category=category[1])])
 
     def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None,
-              protected_review_rows=None):
+              protected_review_rows=None,manual_legacy_evidence=None):
         if item['kind']=='medical' and automatic:
             raise ValueError('医療費は原本を確認して完全手入力してください')
         source=item['source'];sid=source['source_id'];rid='R-'+sid;iid='receipt:'+sid
@@ -346,9 +346,15 @@ class ReceiptConfirmation:
                for r in self.store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
             raise ValueError('統合確認の対象を旧経路から再処理しません')
         tables=self.tables();before=target_snapshot(tables,sid)
+        if manual_legacy_evidence is not None:
+            from .receipt_legacy_posting import check_manual_evidence
+            if (item['kind']!='medical' or automatic or linked
+                    or check_manual_evidence(manual_legacy_evidence)!=source
+                    or before!=manual_legacy_evidence['before']):
+                raise ValueError('原本手入力の旧医療取込との対応を確認してください')
         if item['kind']=='normal' and digest(before)!=digest(item['before']):
             raise ValueError('既存行・照合・判断が変更されたため再確認が必要です')
-        if item['kind']=='medical' and any(before.values()):
+        if item['kind']=='medical' and any(before.values()) and manual_legacy_evidence is None:
             raise ValueError('既存取込または支出があるため同一性を再確認してください')
         if any(len(r)>9 and r[0]!=iid and r[9] for r in before['import_rows']):
             raise ValueError('照合済み支払いを保護しています。既存値維持を選ぶか照合を確認してください')

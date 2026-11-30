@@ -4,8 +4,9 @@ const PURPOSE_FIELDS=['purpose','date','merchant','amount','category','payment',
   'item','action','pages','partition','kind','reason'];
 const PURPOSE_HEADERS=['処理目的','日付','店舗・施設','実支払額・変更後金額','カテゴリ','支払方法',
   '既存取引ID','変更前・比較対象','商品名・補足の修正','対応の選択','PDF対象ページ',
-  'PDF区切り・結合','PDF種類・privacy判断','保留・対象外理由'];
+  'PDF区切り・結合','種類・privacy判断','保留・対象外理由'];
 const PURPOSE_KINDS={medical:['医療','ACCOUNTING_POST','receipt_confirmation',['date','merchant','amount','category','payment']],
+  legacy_manual:['原本手入力','ACCOUNTING_POST','receipt_confirmation',['date','merchant','amount','payment','kind']],
   pdf_structure:['PDF構造','STRUCTURE_REVIEW','pdf_registry',['partition']],
   pdf_metadata:['PDF種類','METADATA_REVIEW','pdf_registry',['action','kind']],
   pdf_accounting:['PDF明細','ACCOUNTING_POST','pdf_registry',['date','merchant','amount','category','payment','item']],
@@ -79,16 +80,23 @@ function purposeReviewRow_(e) {
   row.splice(81,15,...purposeReviewMachine_(e));
   const values={...e.draft,...e.display,purpose:e.purpose,reason:purposeHoldLabel_(e.hold_reason)};
   row.splice(98,14,...PURPOSE_FIELDS.map(f=>values[f]??''));
+  if(e.kind==='legacy_manual') {
+    for(let i=0;i<8;i++)row.splice(9+9*i,9,'','','','','','商品','指定なし','採用',false);
+    row.splice(3,3,e.draft.amount,0,e.draft.amount);row[96]='不明';
+  }
   return row;
 }
 function purposeReviewSnapshot_(row,e) {
   purposeReviewCase_(e);
   if(e.hold_reason)throw Error('review_purpose_display_only_hold');
   const expected=purposeReviewRow_(e),editable=PURPOSE_KINDS[e.kind][3],columns=[7,...editable.map(f=>98+PURPOSE_FIELDS.indexOf(f))];
+  const manual=e.kind==='legacy_manual';
+  if(manual)columns.push(...Array.from({length:72},(_,i)=>9+i),96);
   if(row.length!==112 || row[8]!=='register:'+e.request_id ||
-     row.some((v,n)=>!columns.includes(n) && ![6,8].includes(n) && receiptCanonical_(v)!==receiptCanonical_(expected[n])) ||
-     columns.some(n=>!purposeLiteral_(row[n])))throw Error('review_purpose_row_binding_invalid');
+     row.some((v,n)=>!columns.includes(n) && !(manual?[4,5,6,8]:[6,8]).includes(n) && receiptCanonical_(v)!==receiptCanonical_(expected[n])) ||
+     columns.some(n=>!purposeLiteral_(row[n]) && !(manual && n>=17 && n<=80 && n%9===8 && typeof row[n]==='boolean')))throw Error('review_purpose_row_binding_invalid');
   const inputs=Object.fromEntries(editable.map(f=>[f,row[98+PURPOSE_FIELDS.indexOf(f)]]));inputs.note=row[7];
+  if(manual){inputs.items=row.slice(9,81);inputs.tax_mode=row[96];}
   return {schema:e.schema,case_id:e.case_id,source:e.source,purpose:e.purpose,native_ref:e.native_ref,
     baseline_digest:e.baseline_digest,input_version:receiptSheetsHash_(receiptCanonical_(inputs)),inputs};
 }
@@ -112,9 +120,13 @@ function purposeCaseConflict_(a,b) {
   return !native || native.purpose==='ACCOUNTING_POST';
 }
 function purposeSnapshotBinding_(s,e) {
+  const manual=e.kind==='legacy_manual';
   if(!purposeKeys_(s,['schema','case_id','source','purpose','native_ref','baseline_digest','input_version','inputs']) ||
      ['schema','case_id','source','purpose','native_ref','baseline_digest'].some(k=>receiptCanonical_(s[k])!==receiptCanonical_(e[k])) ||
-     !purposeKeys_(s.inputs,[...PURPOSE_KINDS[e.kind][3],'note']) || !Object.values(s.inputs).every(purposeLiteral_) ||
+     !purposeKeys_(s.inputs,[...PURPOSE_KINDS[e.kind][3],'note',...(manual?['items','tax_mode']:[])]) ||
+     !Object.entries(s.inputs).filter(([k])=>!(manual && k==='items')).every(([,v])=>purposeLiteral_(v)) ||
+     manual && (!Array.isArray(s.inputs.items) || s.inputs.items.length!==72 ||
+       s.inputs.items.some((v,n)=>!purposeLiteral_(v) && !(n%9===8 && typeof v==='boolean'))) ||
      s.input_version!==receiptSheetsHash_(receiptCanonical_(s.inputs)) || e.hold_reason)
     throw Error('review_purpose_snapshot_invalid');
 }
@@ -173,6 +185,22 @@ function purposeReviewDecorate_(ss,number,e) {
   };
   if(PURPOSE_KINDS[e.kind][3].includes('category'))dropdown(103,e.categories);
   if(PURPOSE_KINDS[e.kind][3].includes('action'))dropdown(108,e.choices);
+  if(e.kind==='legacy_manual') {
+    dropdown(111,['一般（非医療）','医療','判断不可']);
+    sheet.getRange(number,4).setNote('旧解析の総額。原本と比較し、右側の実支払額を修正してください。');
+    sheet.getRange(number,100,1,3).setNote('旧解析値を初期表示。原本から日付・店舗・実支払額を確認・訂正してください。');
+    for(let i=0;i<8;i++) {
+      const start=10+i*9,categories=e.categories.map(c=>c.split('｜'));
+      dropdown(start+3,[...new Set(categories.map(c=>c[0]))]);dropdown(start+4,[...new Set(categories.map(c=>c[1]))]);
+      dropdown(start+5,['商品','外税','値引き']);dropdown(start+6,['指定なし',...Array.from({length:8},(_,j)=>'商品'+(j+1))]);
+      dropdown(start+7,['採用','除外']);
+    }
+    dropdown(97,['税込','税別','不明']);
+    const at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())';
+    sheet.getRange(number,5).setFormula('='+Array.from({length:8},(_,i)=>
+      'IF(AND('+at(10+i*9)+'<>"",'+at(17+i*9)+'="採用"),'+at(12+i*9)+',0)').join('+'));
+    sheet.getRange(number,6).setFormula('='+at(102)+'-'+at(5));
+  }
   sheet.getRange(number,7).setFormula(purposeReviewResultFormula_(e));
   SpreadsheetApp.flush();
 }

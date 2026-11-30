@@ -299,9 +299,13 @@ def test_upgrade_plan_appends_only_approved_fields_and_preserves_first98_and_his
 
 
 @pytest.mark.parametrize('kind',list(p.KINDS))
-def test_native_result_formula_keeps_same_case_source_purpose_and_balanced_syntax(kind):
+def test_native_result_formula_keeps_same_case_source_purpose_and_balanced_syntax(kind,monkeypatch):
     from test_receipt_hosted_connection import script
-    entry = case(kind,hold_reason='LEGACY_UNMAPPED_HOLD') if kind in {'hold','medical','pdf_structure','pdf_metadata','pdf_accounting'} else case(kind)
+    if kind=='legacy_manual':
+        from test_receipt_purpose_owner import manual_rig
+        entry=manual_rig(monkeypatch)[7]
+    else:
+        entry = case(kind,hold_reason='LEGACY_UNMAPPED_HOLD') if kind in {'hold','medical','pdf_structure','pdf_metadata','pdf_accounting'} else case(kind)
     result=script([dict(action='purpose_formula',entry=entry)])
     assert result['errors'] == []
     formula=result['outputs'][0]

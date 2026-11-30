@@ -51,6 +51,148 @@ def register(port, entry, values=None):
     return entry['request_id']
 
 
+def manual_rig(monkeypatch, classification='unknown'):
+    from test_receipt_legacy_posting import setup_legacy
+    from app import receipt_legacy_posting as legacy
+    from app.receipt_review_migration import prepare_manual
+    from app.receipt_reimport_production import target_snapshot
+    runtime,transport,ai,_,db,args,parent,case=setup_legacy(monkeypatch,apply=False,installed=False)
+    case=deepcopy(case);case.update(state='hold',reasons=['saved_item_candidates_missing','saved_analysis_and_source_binding_missing'],entry=None,row=None)
+    case['evidence']['analysis']=None;case['evidence']['candidate_rows']=[]
+    case['evidence']['current_source']['classification']=classification
+    case['evidence']['current_source']['sha256']=sha256(RAW).hexdigest()
+    case['evidence_digest']=p.digest(case['evidence'])
+    before=target_snapshot(legacy.planner(legacy.ConfirmationView(db,db)).tables(),case['evidence']['current_source']['source_id'])
+    db.categories=lambda:[['食費','食品'],['医療・保険','病院']]
+    entry=prepare_manual(case,before,db.categories(),ownership=[])
+    port=ScriptReview(http_ports=True);port.state['ui_width']=112
+    service=dict(db=db,readers=db,verify=Mock(side_effect=lambda source:dict(version=source['version'])),owner_check=Mock(return_value=True))
+    services=NativePurposeServices(legacy=service)
+    runtime.review=port;runtime.legacy_migration=True;runtime.purpose_services=services;runtime.pdf_owner_check=lambda _:True
+    args.update(review=port,legacy_migration=True,purpose_services=services,pdf_owner_check=runtime.pdf_owner_check)
+    return runtime,transport,ai,port,db,args,parent,entry,service,case
+
+
+def manual_register(port,entry,*,kind='一般（非医療）',category=('食費','食品')):
+    row=port.state['ui'][0]
+    row[9:18]=['Product A',1.5,500,*category,'商品','指定なし','採用',False]
+    row[18:27]=['Product B',1,868,*category,'商品','指定なし','採用',False]
+    return register(port,entry,dict(kind=kind,date='2026-01-03',merchant='Owner corrected shop',amount=1368,payment='現金'))
+
+
+@pytest.mark.parametrize('classification,kind,category',[
+    ('normal','一般（非医療）',('食費','食品')),('unknown','一般（非医療）',('食費','食品')),
+    ('sensitive_unknown','医療',('医療・保険','病院')),('medical','医療',('医療・保険','病院'))])
+def test_missing_candidates_blank_manual_one_registration_uses_native_plan_without_ai_or_finance(monkeypatch,classification,kind,category):
+    from app.receipt_legacy_posting import manual_plan
+    runtime,transport,ai,port,db,args,_,entry,_,case=manual_rig(monkeypatch,classification)
+    initial=deepcopy(db.rows);evidence=deepcopy(case['evidence'])
+    assert all(p.make_row(entry)[9+n*9:14+n*9]==['']*5 for n in range(8))
+    runtime.stage_native(entry)
+    rid=manual_register(port,entry,kind=kind,category=category)
+    frozen=deepcopy(port.read(rid));snapshot=json.loads(frozen['row'][5])
+    validation=manual_plan(entry,p.validate_snapshot(snapshot,entry),db,db)
+    assert validation['historical_analysis_hash']==case['evidence']['import_rows'][0][10]
+    assert validation['manual_snapshot_digest']!=validation['historical_analysis_hash']
+    assert validation['parsed']['date']=='2026-01-03' and validation['parsed']['merchant']=='Owner corrected shop'
+    expenses=[r for title,r in validation['native_plan'] if title=='支出明細']
+    assert [r[3:5] for r in expenses]==[['Product A',500],['Product B',868]]
+    result=restored(runtime,transport,args).register(rid)
+    assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0
+    assert json.loads(port.read(rid)['row'][8])==result and port.read(rid)['row'][:7]==frozen['row'][:7]
+    assert db.rows==initial and db.calls==ai.analyze_receipt.call_count==0 and case['evidence']==evidence
+    assert json.loads(entry['native_snapshot_json'])['evidence']==evidence
+    with pytest.raises(StateError):restored(runtime,transport,args).register(rid)
+
+
+@pytest.mark.parametrize('change',['blank','total','category','quantity','adjustment','unknown_kind','medical_to_general','medical_category'])
+def test_manual_invalid_input_preserves_draft_and_history_without_posting(monkeypatch,change):
+    classification='medical' if change=='medical_to_general' else 'unknown'
+    runtime,transport,ai,port,db,args,_,entry,_,_=manual_rig(monkeypatch,classification)
+    before=deepcopy(db.rows);runtime.stage_native(entry)
+    row=port.state['ui'][0]
+    if change=='blank':rid=register(port,entry,dict(kind='一般（非医療）'))
+    else:
+        # Edit before freezing the single registration event.
+        row[9:18]=['Product A',1,500,'食費','食品','商品','指定なし','採用',False]
+        row[18:27]=['Product B',1,868,'食費','食品','商品','指定なし','採用',False]
+        if change=='total':row[20]=867
+        if change=='category':row[12]='不存在'
+        if change=='quantity':row[10]=0
+        if change=='adjustment':row[9]='差額調整'
+        rid=register(port,entry,dict(kind='判断不可' if change=='unknown_kind' else '医療' if change=='medical_category' else '一般（非医療）'))
+    frozen=deepcopy(port.read(rid)['row'][:7]);live=deepcopy(port.state['ui'][0][9:81])
+    result=runtime.register(rid)
+    assert result['state']=='保留' and result['financial_write_count']==0
+    assert port.read(rid)['row'][:7]==frozen and port.state['ui'][0][9:81]==live
+    assert len(port.state['cases'])==3 and port.state['ui'][0][8].startswith('ready:')
+    assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['revision','old_judgment','old_import','owner_unknown','pdf_unknown','state_unknown'])
+def test_manual_fresh_original_ledger_and_unknown_fences_are_independent(monkeypatch,change):
+    runtime,transport,ai,port,db,args,_,entry,service,_=manual_rig(monkeypatch)
+    runtime.stage_native(entry);rid=manual_register(port,entry);before=deepcopy(db.rows)
+    if change=='revision':service['verify'].side_effect=lambda _:dict(version='8')
+    if change=='old_judgment':db.rows['要確認'][1][11]='保留'
+    if change=='old_import':db.rows['取込データ'][1][10]='b'*64
+    if change=='owner_unknown':service['owner_check'].return_value=False
+    if change=='pdf_unknown':runtime.pdf_owner_check=lambda _:False
+    if change=='state_unknown':service['owner_check'].side_effect=StateError('synthetic_state_unknown')
+    if change in {'owner_unknown','pdf_unknown','state_unknown'}:
+        with pytest.raises(StateError):runtime.register(rid)
+        assert json.loads(port.read(rid)['row'][8])['financial_write_count'] is None
+        with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
+    else:
+        result=runtime.register(rid)
+        assert result['state']=='保留' and result['financial_write_count']==0 and len(port.state['cases'])==2
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_manual_actual_script_decoder_matches_python_and_rejects_cross_case_edit(monkeypatch):
+    from test_receipt_hosted_connection import script
+    runtime,_,_,port,_,_,_,entry,_,_=manual_rig(monkeypatch)
+    runtime.stage_native(entry);rid=manual_register(port,entry)
+    snapshot=json.loads(port.read(rid)['row'][5]);row=deepcopy(port.state['ui'][0])
+    actual=script([dict(action='snapshot',row=row,entry=entry)])
+    assert actual['errors']==[] and actual['outputs'][0]==snapshot==p.snapshot_from_row(row,entry)
+    row[81]='wrong-case'
+    assert script([dict(action='snapshot',row=row,entry=entry)])['errors']==['review_purpose_row_binding_invalid']
+
+
+def test_manual_exclusions_gaps_external_tax_and_discount_use_existing_item_allocation(monkeypatch):
+    from app.receipt_legacy_posting import manual_plan
+    runtime,_,ai,port,db,_,_,entry,_,_=manual_rig(monkeypatch)
+    runtime.stage_native(entry);row=port.state['ui'][0]
+    row[9:18]=['Product A',1,1200,'食費','食品','商品','指定なし','採用',False]
+    row[18:27]=['Excluded draft',1,999,'食費','食品','商品','指定なし','除外',False]
+    row[27:36]=['外税',1,200,'食費','食品','外税','商品1','採用',False]
+    row[36:45]=['値引き',1,-32,'食費','食品','値引き','商品1','採用',False]
+    rid=register(port,entry,dict(kind='一般（非医療）'))
+    inputs=p.validate_snapshot(json.loads(port.read(rid)['row'][5]),entry)
+    plan=manual_plan(entry,inputs,db,db)
+    assert [i['amount'] for i in plan['parsed']['items']]==[1200,200,-32]
+    assert 'Excluded draft' in inputs['items'] and len(inputs['items'])==72
+    assert runtime.register(rid)['state']=='検証済み・未記帳' and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['candidate','analysis','wrong_source','missing_version','ledger_expense','owner','judgment','permanent_hold'])
+def test_manual_preparation_never_remints_ambiguous_evidence_or_existing_ownership(monkeypatch,change):
+    from app.receipt_review_migration import prepare_manual
+    runtime,_,_,_,db,_,_,entry,_,case=manual_rig(monkeypatch)
+    proof=json.loads(entry['native_snapshot_json']);before=proof['before'];ownership=[]
+    if change=='candidate':case['evidence']['candidate_rows']=[['still exists']]
+    if change=='analysis':case['evidence']['analysis']={'parsed':{}}
+    if change=='wrong_source':case['evidence']['current_source']['source_id']='another-source'
+    if change=='missing_version':case['evidence']['current_source']['version']=''
+    if change=='ledger_expense':before['expense_rows']=[['existing-expense']]
+    if change=='owner':ownership=[dict(source=entry['source'],state='UNKNOWN')]
+    if change=='judgment':before['review_rows'][0][11]='保留'
+    if change=='permanent_hold':case['reasons'].append('permanent_fence')
+    case['evidence_digest']=p.digest(case['evidence'])
+    with pytest.raises((StateError,ValueError)):prepare_manual(case,before,db.categories(),ownership=ownership)
+
+
 @pytest.mark.parametrize('kind',['correction','medical','money'])
 def test_native_one_registration_reuses_existing_owner_validator_and_same_result_without_writes(monkeypatch,kind):
     runtime,transport,ai,port,accounting,args,_,entry,service,before=rig(monkeypatch,kind)

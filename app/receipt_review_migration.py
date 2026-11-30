@@ -25,6 +25,37 @@ FIELDS = {'schema', 'review_rows', 'import_rows', 'candidate_rows', 'analyses',
           'total_confirmations', 'expected_review_ids'}
 
 
+def prepare_manual(case, before, categories, *, ownership):
+    """Owner-approved blank manual draft; never reconstruct a missing analysis.
+
+    The exact old evidence and current native rows remain separate from the new
+    input snapshot. No UI/Drive/state mutation or financial permission is issued.
+    """
+    from . import receipt_review_purposes as p
+    from .receipt_legacy_posting import check_manual_evidence
+    allowed={'saved_item_candidates_missing','saved_analysis_and_source_binding_missing',
+             'current_original_identity_unverified'}
+    if (case.get('state')!='hold' or not set(case.get('reasons',[])) <= allowed
+            or not {'saved_item_candidates_missing','saved_analysis_and_source_binding_missing'} <= set(case['reasons'])
+            or case.get('evidence_digest')!=digest(case.get('evidence'))):
+        raise ValueError('manual_legacy_evidence_not_eligible')
+    evidence=deepcopy(case['evidence'])
+    proof=dict(evidence=evidence,evidence_digest=digest(evidence),before=deepcopy(before))
+    source=check_manual_evidence(proof)
+    if type(ownership) is not list or any(not isinstance(r,dict) or
+            r.get('source',r).get('source_id')==source['source_id'] or
+            r.get('source',r).get('sha256')==source['sha256'] for r in ownership):
+        raise ValueError('manual_legacy_owner_conflict_or_unknown')
+    if not categories or any(len(c)!=2 or any(type(v) is not str or not v for v in c) for c in categories):
+        raise ValueError('manual_legacy_categories_required')
+    imported=evidence['import_rows'][0]
+    return p.make_case('legacy_manual',imported[0],proof,source=source,
+        categories=['｜'.join(c) for c in categories],
+        display=dict(existing_id=imported[0],before='保存候補未回収・旧解析値（原本で要確認） / '+str(evidence['review_row'][11]),pages=''),
+        draft=dict(date=_date(imported[4]) or '',merchant=imported[5],amount=imported[6],payment=imported[7],
+                   kind='医療' if source['classification']=='medical' else '',note=evidence['review_row'][15]))
+
+
 def draft_row(entry, evidence):
     """Rebuild only the unregistered draft, preserving bound owner evidence."""
     row = make_row(entry)
