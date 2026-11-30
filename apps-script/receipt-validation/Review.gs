@@ -301,7 +301,7 @@ function receiptReviewSourceAtRegistration_(source,c) {
     let m;
     try {m=JSON.parse(get(root+'?fields=id,version,mimeType,trashed,parents,owners(emailAddress)').getContentText());}
     catch(_) {throw Error('review_source_unknown');}
-    if(m.id!==id || m.trashed!==false || m.mimeType!==source.mime_type ||
+    if(m.id!==id || m.trashed!==false || m.mimeType!==source.mime_type || m.version!==source.version ||
        receiptCanonical_(m.parents)!==receiptCanonical_([c.folder_id]) ||
        receiptCanonical_((m.owners || []).map(x=>x.emailAddress))!==receiptCanonical_([c.owner_email]) ||
        !/^[1-9][0-9]*$/.test(m.version || ''))throw Error('review_source_mismatch');

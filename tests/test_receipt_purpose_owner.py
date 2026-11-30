@@ -160,6 +160,19 @@ def test_manual_actual_script_decoder_matches_python_and_rejects_cross_case_edit
     assert script([dict(action='snapshot',row=row,entry=entry)])['errors']==['review_purpose_row_binding_invalid']
 
 
+def test_manual_registration_rejects_stable_but_new_original_version_before_snapshot_write(monkeypatch):
+    from test_receipt_hosted_connection import script
+    runtime,_,ai,port,db,_,_,entry,_,_=manual_rig(monkeypatch)
+    runtime.stage_native(entry)
+    row=port.state['ui'][0];row[8]='register:'+entry['request_id']
+    before=deepcopy(port.state)
+    response=script([dict(action='register',request_id=entry['request_id'])],**port.state,
+                    drive_current_version='8',drive_bytes=list(RAW),http_ports=True)
+    assert response['errors']==['review_source_mismatch'] and response['writes']==0
+    assert response['requests']==before['requests'] and response['ui']==before['ui']
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
 def test_manual_exclusions_gaps_external_tax_and_discount_use_existing_item_allocation(monkeypatch):
     from app.receipt_legacy_posting import manual_plan
     runtime,_,ai,port,db,_,_,entry,_,_=manual_rig(monkeypatch)
