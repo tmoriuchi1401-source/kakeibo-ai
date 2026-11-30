@@ -60,7 +60,7 @@ def review_items(store):
         for identity,item in read_notices(store)["notices"].items() if item["state"] in {"open","held"}]
 
 
-def prepare_review(inbox,request_id,payload,form_digest):
+def prepare_review(inbox,request_id,payload,form_digest,*,preview=False):
     value=read_notices(inbox.store)["notices"].get(payload["money_id"])
     if not value or value["state"] not in {"open","held"}:raise MoneyError("money_review_target_invalid")
     if payload["action"] not in {"hold","acknowledge"} or payload["related_id"] or payload["expense_ids"]:
@@ -68,6 +68,7 @@ def prepare_review(inbox,request_id,payload,form_digest):
     before=inbox.store.read("money-reviews");after=inbox.read();now=now_jst_string()
     item={**payload,"snapshot":digest(value),"resolution":{"request_id":request_id,"action":payload["action"]},
         "state":"queued","error":"","created_at":now,"updated_at":now,"form_digest":form_digest}
+    if preview:return {**deepcopy(item),"state":"preview_only"}
     after["requests"][request_id]=item
     replace_document(inbox.store,"money-reviews",before,after)
     return deepcopy(item)

@@ -1,0 +1,272 @@
+"""Same Google owner + actual Script receiver, synthetic native subsystems."""
+from copy import deepcopy
+from hashlib import sha256
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from app.drive_run_state import StateError
+from app.receipt_hosted import KEY
+from app.receipt_purpose_owner import NativePurposeServices, make_pdf_case
+from app import receipt_review_purposes as p
+from test_receipt_hosted_connection import native, ScriptReview
+from test_receipt_hosted import restored, RAW, SID
+
+
+def rig(monkeypatch, kind='correction'):
+    runtime,transport,ai,_,accounting,args,parent=native(monkeypatch,apply=False)
+    port=ScriptReview(http_ports=True);port.state['ui_width']=112
+    if kind=='correction':
+        from test_daily_corrections import setup
+        store,reader,_,db,service=setup()
+        entry=p.make_correction_case(service,'a')
+        services=NativePurposeServices(corrections=service)
+        before=lambda:deepcopy((store.data,reader.rows,db.calls))
+    elif kind=='medical':
+        from app.receipt_confirmation import ReceiptConfirmation
+        from test_receipt_confirmation import DB
+        db=DB();service=ReceiptConfirmation(runtime.owner.store,db,Mock())
+        source=dict(source_id=SID,version='1',sha256=sha256(RAW).hexdigest(),mime_type='image/png')
+        service.observe_medical(source,'synthetic-folder')
+        entry=p.make_medical_case(service,next(iter(service.items)))
+        services=NativePurposeServices(medical=service)
+        before=lambda:deepcopy((service.items,db.rows,db.writes))
+    else:
+        from test_amazon_money_review import exception
+        store,db,_,record,service=exception()
+        entry=p.make_money_case(service,record.money_id,{'保留':dict(action='hold',related_id='',expense_ids=[])})
+        services=NativePurposeServices(money=service)
+        before=lambda:deepcopy((store.data,db.rows,db.calls))
+    runtime.review=port;runtime.legacy_migration=True;runtime.purpose_services=services
+    args.update(review=port,legacy_migration=True,purpose_services=services)
+    return runtime,transport,ai,port,accounting,args,parent,entry,service,before
+
+
+def register(port, entry, values=None):
+    row=next(r for r in port.state['ui'] if r[0]==entry['case_id'])
+    row[8]='register:'+entry['request_id']
+    for name,value in (values or {}).items():row[p.COLUMNS[name]]=value
+    port.call(dict(action='register',request_id=entry['request_id']))
+    return entry['request_id']
+
+
+@pytest.mark.parametrize('kind',['correction','medical','money'])
+def test_native_one_registration_reuses_existing_owner_validator_and_same_result_without_writes(monkeypatch,kind):
+    runtime,transport,ai,port,accounting,args,_,entry,service,before=rig(monkeypatch,kind)
+    initial=before()
+    runtime.stage_native(entry)
+    staged=restored(runtime,transport,args).owner.read()['requests'][entry['request_id']]
+    assert staged['state']=='draft' and staged['native_ref']==entry['native_ref']
+    values=({'amount':120} if kind=='correction' else {'action':'保留'} if kind=='money' else
+        dict(date='2026-01-02',merchant='Synthetic clinic',amount=100,category='医療・保険｜病院',payment='現金'))
+    rid=register(port,entry,values)
+    result=restored(runtime,transport,args).register(rid)
+    assert result['state']=='検証済み・未記帳' and result['purpose']==entry['purpose'] and result['financial_write_count']==0
+    assert json.loads(port.read(rid)['row'][8])==result
+    assert before()==initial and accounting.calls==ai.analyze_receipt.call_count==0
+    final=restored(runtime,transport,args)
+    assert final.owner.read()['requests'][rid]['state']=='complete'
+    with pytest.raises(StateError,match='registration_binding'):final.register(rid)
+    assert accounting.calls==0
+
+
+@pytest.mark.parametrize('operation',['intake','claim','finish'])
+def test_unknown_native_transport_keeps_google_fence_and_never_retries(monkeypatch,operation):
+    runtime,transport,ai,port,accounting,args,_,entry,_,before=rig(monkeypatch)
+    initial=before()
+    original=getattr(port,operation)
+    def lost(*a,**kw):
+        original(*a,**kw)
+        raise TimeoutError('synthetic lost response')
+    if operation=='intake':
+        setattr(port,operation,lost)
+        with pytest.raises(TimeoutError):runtime.stage_native(entry)
+    else:
+        runtime.stage_native(entry);rid=register(port,entry,dict(amount=120))
+        setattr(port,operation,lost)
+        with pytest.raises(TimeoutError):runtime.register(rid)
+    with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
+    assert before()==initial and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+def test_native_schema_upgrade_denial_precedes_google_reservation(monkeypatch):
+    runtime,_,_,port,_,_,_,entry,_,_=rig(monkeypatch)
+    port.state['ui_width']=98
+    before=deepcopy(runtime.owner.store.value)
+    with pytest.raises(StateError,match='upgrade_required'):runtime.stage_native(entry)
+    assert runtime.owner.store.value==before and port.calls==['status']
+
+
+def test_unknown_native_state_is_not_relabelled_as_zero_write_completion(monkeypatch):
+    runtime,transport,_,port,_,args,_,entry,service,_=rig(monkeypatch)
+    runtime.stage_native(entry);rid=register(port,entry,dict(amount=120))
+    service.store.read=Mock(side_effect=StateError('native_transport_unknown'))
+    with pytest.raises(StateError,match='native_transport_unknown'):runtime.register(rid)
+    displayed=port.read(rid)['row']
+    assert displayed[7]=='結果不明・照合待ち' and json.loads(displayed[8])['financial_write_count'] is None
+    with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
+
+
+def test_medical_native_owner_blocks_general_ai_reownership(monkeypatch):
+    runtime,_,ai,_,_,_,_,entry,_,_=rig(monkeypatch,'medical')
+    runtime.stage_native(entry)
+    with pytest.raises(StateError,match='historical_owner_conflict'):runtime.process_bytes(RAW,'image/png',SID)
+    assert ai.analyze_receipt.call_count==0
+
+
+def test_pdf_native_projection_keeps_page_and_unit_but_does_not_fabricate_drive_version_or_authority():
+    from test_pdf_intake_runner import rig
+    runner,key,uid,db=rig('unknown')
+    before=deepcopy(runner.store.load())
+    page=make_pdf_case(runner.store,'pdf_metadata',key)
+    unit=make_pdf_case(runner.store,'pdf_accounting',uid)
+    grouping=make_pdf_case(runner.store,'pdf_structure',before['pages'][key]['page']['source']['source_file_id'])
+    assert all(e['source'] is None and e['hold_reason'] and p.make_row(e)[8]=='' for e in (page,unit,grouping))
+    assert json.loads(unit['native_snapshot_json'])['unit_id']==uid
+    assert 'complete_page_inventory_required' in grouping['hold_reason']
+    assert runner.store.load()==before and db.writes==[]
+
+
+def test_native_validation_rejection_keeps_draft_history_and_rearms_only_next_nonce(monkeypatch):
+    runtime,transport,_,port,_,args,_,entry,_,before=rig(monkeypatch,'medical')
+    initial=before();runtime.stage_native(entry)
+    rid=register(port,entry,dict(merchant='Partly entered clinic'))
+    frozen=port.read(rid)['row'][:7]
+    result=runtime.register(rid)
+    assert result['state']=='保留' and result['financial_write_count']==0
+    replacement=json.loads(port.state['cases'][-1][4])
+    assert replacement['request_id']!=rid and replacement['native_ref']==entry['native_ref']
+    assert port.state['ui'][0][100]=='Partly entered clinic' and port.read(rid)['row'][:7]==frozen
+    old_result=deepcopy(port.read(rid))
+    second=register(port,replacement,dict(date='2026-01-02',amount=100,category='医療・保険｜病院',payment='現金'))
+    assert restored(runtime,transport,args).register(second)['state']=='検証済み・未記帳'
+    assert port.read(rid)==old_result and before()==initial
+
+
+def test_medical_observation_reads_google_again_instead_of_using_old_service_cache(monkeypatch):
+    runtime,transport,_,port,_,args,_,entry,service,_=rig(monkeypatch,'medical')
+    runtime.stage_native(entry)
+    fresh=restored(runtime,transport,args)
+    value=deepcopy(fresh.owner.store.value)
+    value['confirmation_items'][entry['native_ref']['key']]['inputs'][-1]='Concurrent native note'
+    fresh.owner.store.save(value)
+    # service still holds its original cached ReimportStore.
+    assert service.items[entry['native_ref']['key']]['inputs'][-1]==''
+    rid=register(port,entry,dict(date='2026-01-02',merchant='Synthetic clinic',amount=100,category='医療・保険｜病院'))
+    result=restored(runtime,transport,args).register(rid)
+    assert result['issues']==['native_snapshot_changed'] and port.calls.count('rearm')==0
+    assert fresh.owner.store.value['confirmation_items'][entry['native_ref']['key']]['inputs'][-1]=='Concurrent native note'
+
+
+def test_lost_native_rearm_reply_does_not_clear_started_fence_or_repeat_intake(monkeypatch):
+    runtime,transport,_,port,_,args,_,entry,_,_=rig(monkeypatch,'medical')
+    runtime.stage_native(entry);rid=register(port,entry)
+    rearm=port.rearm
+    def lost(*a,**kw):rearm(*a,**kw);raise TimeoutError('synthetic rearm response loss')
+    port.rearm=lost
+    with pytest.raises(TimeoutError):runtime.register(rid)
+    assert port.calls.count('rearm')==1 and port.calls.count('intake')==1
+    with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
+
+
+def test_unmapped_legacy_hold_keeps_raw_evidence_and_never_becomes_registration(monkeypatch):
+    from app.receipt_purpose_owner import make_legacy_hold
+    from app.receipt_review_migration import prepare
+    from test_receipt_review_migration import fixture
+    value=fixture();value.update(analyses={},current_sources={},candidate_rows=[])
+    case=prepare(value)['cases'][0]
+    entry=make_legacy_hold(case)
+    assert entry['source'] is None and json.loads(entry['native_snapshot_json'])==case['evidence']
+    runtime,_,ai,port,accounting,_,_,_,_,_=rig(monkeypatch)
+    runtime.purpose_services=NativePurposeServices(legacy_reader=lambda key:deepcopy(case['evidence']))
+    assert runtime.stage_native(entry)['status']=='held'
+    assert port.state['ui'][0][7]==case['evidence']['review_row'][15]
+    assert port.state['ui'][0][8]=='' and port.state['ui'][0][111].startswith('LEGACY_UNMAPPED_HOLD')
+    before=deepcopy(runtime.owner.store.value)
+    with pytest.raises(StateError,match='display_only_hold'):register(port,entry)
+    assert runtime.owner.store.value==before and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+def test_legacy_original_reference_mismatch_is_not_hidden_by_hold_projection():
+    from app.receipt_purpose_owner import make_legacy_hold
+    from app.receipt_review_migration import prepare
+    from test_receipt_review_migration import fixture
+    value=fixture();value.update(analyses={},current_sources={},candidate_rows=[])
+    value['review_rows'][0][6]='https://drive.google.com/file/d/another-original-source/view'
+    case=prepare(value)['cases'][0]
+    with pytest.raises(StateError,match='original_reference_mismatch'):make_legacy_hold(case)
+
+
+def test_ordinary_and_native_share_same_tab_without_transferring_inputs_or_requests(monkeypatch):
+    runtime,transport,ai,port,accounting,args,_,native_entry,_,_=rig(monkeypatch)
+    runtime.stage_native(native_entry)
+    ai.analyze_receipt.return_value.items[0].amount=80
+    assert runtime.process_bytes(RAW,'image/png',SID)['status']=='needs_review'
+    normal_entry=json.loads(port.state['cases'][-1][4])
+    normal=next(r for r in port.state['ui'] if r[0]==normal_entry['case_id'])
+    assert len(normal)==112 and normal[98:]==['ACCOUNTING_POST']+['']*13
+    native_before=deepcopy(next(r for r in port.state['ui'] if r[0]==native_entry['case_id']))
+    normal[8]='register:'+normal_entry['request_id'];normal[11]=100;normal[4:6]=[100,0]
+    # Complete-row sorting must not route either request by its row number.
+    port.state['ui'].reverse()
+    port.call(dict(action='register',request_id=normal_entry['request_id']))
+    assert runtime.register(normal_entry['request_id'])['state']=='検証済み・未記帳'
+    assert next(r for r in port.state['ui'] if r[0]==native_entry['case_id'])==native_before
+    rid=register(port,native_entry,dict(amount=125))
+    assert restored(runtime,transport,args).register(rid)['purpose']=='TRANSACTION_CORRECTION'
+    assert port.read(normal_entry['request_id'])['entry']==normal_entry
+    assert accounting.calls==0 and ai.analyze_receipt.call_count==1
+
+
+def test_production_native_factories_are_lazy_and_keep_financial_transport_read_only(monkeypatch):
+    from types import SimpleNamespace
+    from app import google_clients, sheets
+    from app.receipt_purpose_owner import open_services
+    runtime,_,_,_,_,_,_,_,service,_=rig(monkeypatch,'medical')
+    underlying=service.db;underlying.sid='synthetic-sheet';underlying.svc=object()
+    connect=Mock(return_value=underlying.svc)
+    monkeypatch.setattr(google_clients,'read_only_sheets_service',connect)
+    monkeypatch.setattr(sheets,'SheetsDB',lambda *args,**kwargs:underlying)
+    settings=SimpleNamespace(spreadsheet_id='synthetic-sheet')
+    services=open_services(settings,runtime.owner.store,service.verify_source,
+        dict(REVIEW_PURPOSE_WRITE_ENABLED='true',UNIFIED_RECEIPT_WRITE_ENABLED='true'))
+    connect.assert_not_called()
+    fresh=services._medical_current();connect.assert_called_once()
+    before=deepcopy((runtime.owner.store.value,underlying.rows,underlying.writes))
+    with pytest.raises(StateError,match='financial_write_forbidden'):fresh.db.append_raw('支出明細',[])
+    with pytest.raises(StateError,match='native_write_forbidden'):fresh.store.save(fresh.store.value)
+    assert (runtime.owner.store.value,underlying.rows,underlying.writes)==before
+
+
+@pytest.mark.parametrize('kind',['medical','correction','money'])
+def test_existing_native_pending_is_display_only_and_cannot_mint_another_request(monkeypatch,kind):
+    runtime,_,ai,port,accounting,_,_,entry,service,_=rig(monkeypatch,kind)
+    key=entry['native_ref']['key']
+    if kind=='medical':
+        value=deepcopy(service.store.value);value['confirmation_items'][key]['status']='pending';service.store.save(value)
+        entry=p.make_medical_case(service,key)
+    elif kind=='correction':
+        service.prepare('REQ-'+'a'*32,key,dict(amount=120))
+        entry=p.make_correction_case(service,key)
+    else:
+        service.prepare('REQ-'+'a'*32,key,'hold')
+        entry=p.make_money_case(service,key,{'保留':dict(action='hold',related_id='',expense_ids=[])})
+    assert entry['hold_reason']=='native_pending_unknown_no_retry'
+    assert '再送禁止' in p.make_row(entry)[111]
+    runtime.stage_native(entry)
+    with pytest.raises(StateError,match='display_only_hold'):register(port,entry)
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+
+
+def test_new_native_intent_after_stage_is_unknown_not_a_rearmable_input_error(monkeypatch):
+    runtime,transport,_,port,accounting,args,_,entry,service,_=rig(monkeypatch)
+    runtime.stage_native(entry)
+    service.prepare('REQ-'+'a'*32,entry['native_ref']['key'],dict(amount=130))
+    rid=register(port,entry,dict(amount=125))
+    with pytest.raises(StateError,match='native_unknown_no_retry'):runtime.register(rid)
+    displayed=port.read(rid)['row']
+    assert displayed[7]=='結果不明・照合待ち' and json.loads(displayed[8])['financial_write_count'] is None
+    assert port.calls.count('rearm')==0 and accounting.calls==0
+    assert service._requests()['requests']['REQ-'+'a'*32]['state']=='queued'
+    with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)

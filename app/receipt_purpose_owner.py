@@ -1,0 +1,303 @@
+"""Native-purpose review using the SAME receipt owner and ScriptLock ledger.
+
+Only native validation is connected in this phase. No native financial apply,
+metadata authority issuance, source action, AI or new persistence is provided.
+Draft intake/registration claims use the existing Google receipt-owner requests;
+native financial/source ownership stays in each existing native subsystem.
+"""
+from copy import deepcopy
+import json
+import re
+
+from .drive_run_state import StateError
+from .page_receipt_model import digest
+from . import receipt_review_purposes as p
+
+SCHEMA = 'receipt-native-review-request-v1'
+FIELDS = {'schema','state','phase','kind','purpose','case_id','native_ref','entry_digest','snapshot_digest'}
+
+
+def check_request(value, rid=None):
+    try:
+        if (set(value) not in (FIELDS,FIELDS|{'result'}) or value['schema'] != SCHEMA
+                or value['kind'] not in p.KINDS or value['state'] not in {'started','draft','complete'}
+                or value['phase'] not in {'intake','registration'}
+                or value['purpose'] != p.KINDS[value['kind']][1]
+                or value['native_ref']['namespace'] != p.KINDS[value['kind']][2]
+                or set(value['native_ref']) != {'namespace','key','snapshot_digest'}
+                or type(value['native_ref']['key']) is not str or not value['native_ref']['key']
+                or value['case_id'] != 'native:'+digest([value['native_ref']['namespace'],value['native_ref']['key'],value['purpose']])[:40]
+                or any(not re.fullmatch('[a-f0-9]{64}',v) for v in (
+                    value['native_ref']['snapshot_digest'],value['entry_digest'],value['snapshot_digest']))
+                or value['state']=='draft' and value['phase']!='intake'
+                or value['state']=='complete' and value['phase']!='registration'
+                or ('result' in value) != (value['state']=='complete')
+                or 'result' in value and (value['result']['posting_authority'] is not False
+                    or type(value['result']['financial_write_count']) is not int or value['result']['financial_write_count'] != 0
+                    or value['result']['purpose'] != value['purpose'] or value['result']['snapshot_digest'] != value['snapshot_digest']
+                    or rid is not None and value['result']['request_id'] != rid)):
+            raise ValueError()
+    except (KeyError,TypeError,ValueError):
+        raise StateError('review_purpose_owner_request_invalid') from None
+
+
+class NativePurposeServices:
+    def __init__(self, *, medical=None, corrections=None, money=None, pdf=None, legacy_reader=None, factories=None):
+        self.medical,self.corrections,self.money,self.pdf,self.legacy_reader=medical,corrections,money,pdf,legacy_reader
+        self._factories,self._loaded=factories or {},set()
+
+    def _get(self,name):
+        if getattr(self,name) is None and name not in self._loaded:
+            self._loaded.add(name)
+            if name in self._factories:setattr(self,name,self._factories[name]())
+        return getattr(self,name)
+
+    def _medical_current(self):
+        from .receipt_confirmation import ReceiptConfirmation
+        from .receipt_reimport_production import ReimportStore
+        service=self._get('medical')
+        if type(service) is not ReceiptConfirmation or type(service.store) is not ReimportStore:
+            raise StateError('review_purpose_native_connection_unavailable')
+        old=service.store
+        fresh=ReimportStore(old.transport,old.expected_digest,old.spreadsheet_id)
+        def denied(*_,**__):raise StateError('review_purpose_native_write_forbidden')
+        fresh.save=denied
+        return ReceiptConfirmation(fresh,service.db,service.verify_source)
+
+    def observe(self, entry):
+        p.check_case(entry)
+        kind,key=entry['kind'],entry['native_ref']['key']
+        if kind=='medical':
+            service=self._medical_current()
+            old=service.items.get(key)
+            if old and old.get('status')=='pending' and not entry['hold_reason']:
+                raise StateError('review_purpose_native_unknown_no_retry')
+            if old is None or digest(old)!=entry['native_ref']['snapshot_digest']:
+                raise StateError('review_purpose_native_snapshot_changed')
+            if not entry['hold_reason']:service.verify_source(old['source'],old['folder_id'])
+        elif kind=='correction':
+            if digest(p.observe_correction(self._get('corrections'),key,allow_hold=bool(entry['hold_reason'])))!=entry['native_ref']['snapshot_digest']:
+                raise StateError('review_purpose_native_snapshot_changed')
+        elif kind=='money':
+            choices=json.loads(entry['native_snapshot_json'])['choice_map']
+            if digest(p.observe_money(self._get('money'),key,choices,allow_hold=bool(entry['hold_reason'])))!=entry['native_ref']['snapshot_digest']:
+                raise StateError('review_purpose_native_snapshot_changed')
+        elif kind.startswith('pdf_'):
+            if digest(observe_pdf(self._get('pdf'),kind,key))!=entry['native_ref']['snapshot_digest']:
+                raise StateError('review_purpose_native_snapshot_changed')
+        elif kind=='hold':
+            if self.legacy_reader is None or digest(self.legacy_reader(key))!=entry['native_ref']['snapshot_digest']:
+                raise StateError('review_purpose_native_connection_unavailable')
+
+    def validate(self, snapshot, entry):
+        self.observe(entry)
+        if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current())
+        if entry['kind']=='correction': return p.validate_correction(snapshot,entry,self._get('corrections'))
+        if entry['kind']=='money': return p.validate_money(snapshot,entry,self._get('money'))
+        raise StateError('review_purpose_native_connection_unavailable')
+
+
+def observe_pdf(store, kind, key):
+    """Existing PDF registry only; never invent a Drive version or a Unit."""
+    from .pdf_intake_registry import RegistryStore
+    if type(store) is not RegistryStore: raise StateError('review_purpose_native_connection_unavailable')
+    records=store.load()['pages']
+    if kind=='pdf_structure':
+        matched={k:r for k,r in records.items() if r['page']['source']['source_file_id']==key}
+        if not matched: raise StateError('review_purpose_native_snapshot_changed')
+        sources={digest(r['page']['source']) for r in matched.values()}
+        if len(sources)!=1: raise StateError('review_purpose_native_snapshot_changed')
+        pages=sorted((r['page'] for r in matched.values()),key=lambda p:p['page_number'])
+        return dict(source=pages[0]['source'],pages=pages,records_digest=digest(matched))
+    if kind=='pdf_metadata':
+        record=records.get(key)
+        if record is None: raise StateError('review_purpose_native_snapshot_changed')
+        return dict(page_key=key,page=record['page'],record_digest=digest(record))
+    if kind=='pdf_accounting':
+        matched=[(k,r) for k,r in records.items() if key in r['units']]
+        if len(matched)!=1: raise StateError('review_purpose_native_snapshot_changed')
+        page_key,record=matched[0]
+        return dict(page_key=page_key,page=record['page'],unit_id=key,unit_digest=digest(record['units'][key]))
+    raise StateError('review_purpose_native_connection_unavailable')
+
+
+def make_pdf_case(store,kind,key):
+    observed=observe_pdf(store,kind,key)
+    pages=observed.get('pages',[observed.get('page')])
+    source=pages[0]['source']
+    # Current native SourceRef intentionally has no Drive version. Preserve it
+    # exactly and display a hold instead of synthesizing a version/authority.
+    reason='native_pdf_connection_and_source_version_required'
+    if kind=='pdf_structure' and [p['page_number'] for p in pages]!=list(range(1,source['page_count']+1)):
+        reason='native_pdf_complete_page_inventory_required'
+    return p.make_case(kind,key,observed,source=None,hold_reason=reason,
+        original_url='https://drive.google.com/file/d/'+source['source_file_id']+'/view',
+        display=dict(existing_id=observed.get('unit_id',''),before='PDF native確認の接続待ち',
+                     pages=json.dumps([[r['page_number'],r['stable_page_identity']] for r in pages],separators=(',',':'))))
+
+
+def make_legacy_hold(case):
+    """Preserve an unmapped preflight case without creating source ownership."""
+    evidence=case.get('evidence',{})
+    if (case.get('state')!='hold' or not case.get('reasons') or case.get('entry') is not None
+            or case.get('evidence_digest')!=digest(evidence)):
+        raise StateError('review_purpose_legacy_hold_required')
+    row=evidence.get('review_row',[]);imports=evidence.get('import_rows',[])
+    if (len(row)<17 or row[0]!=case['legacy_id'] or len(imports)!=1 or len(imports[0])!=12
+            or imports[0][0]!=row[0] or imports[0][2]!='receipt'
+            or row[0]!='receipt:'+str(imports[0][3])):
+        raise StateError('review_purpose_legacy_hold_binding_invalid')
+    sid=imports[0][3]
+    if not re.fullmatch('[A-Za-z0-9_-]{10,150}',sid):raise StateError('review_purpose_legacy_hold_binding_invalid')
+    mentioned=re.findall(r'https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)',str(row[6]))
+    if any(found!=sid for found in mentioned):raise StateError('review_purpose_legacy_original_reference_mismatch')
+    return p.make_case('hold',row[0],evidence,original_url='https://drive.google.com/file/d/'+sid+'/view',
+        display=dict(existing_id=row[0],before=str(row[9])+' / '+str(row[10]),pages=''),draft=dict(note=row[15]),
+        hold_reason='LEGACY_UNMAPPED_HOLD: '+','.join(case['reasons']))
+
+
+def open_services(settings, store, verify, env):
+    """Use existing bindings and read-only clients. No provisioning or Apply."""
+    from .google_clients import read_only_sheets_service
+    from .sheets import SheetsDB
+    from .receipt_hosted_writer import ReadOnlyFinancialDB
+    from .receipt_confirmation import ReceiptConfirmation
+    from .projection_store import store_from_environment
+    from .daily_corrections import DailyCorrections
+    from .amazon_money_runtime import money_enabled, money_writer
+    from .amazon_money_review import MoneyReviews
+    cached={}
+    def db():
+        if 'db' not in cached:cached['db']=ReadOnlyFinancialDB(SheetsDB(settings.spreadsheet_id,service=read_only_sheets_service()))
+        return cached['db']
+    def projection():
+        if 'projection' not in cached:
+            cached['projection']=store_from_environment(settings.spreadsheet_id,env,read_only=True)
+        if cached['projection'] is None:raise StateError('review_purpose_native_connection_unavailable')
+        return cached['projection']
+    factories={'medical':lambda:ReceiptConfirmation(store,db(),verify)}
+    if money_enabled(env):factories['money']=lambda:MoneyReviews(money_writer(db(),env,preview_only=True))
+    mode=env.get('KAKEIBO_DAILY_CORRECTIONS_MODE','')
+    if mode not in {'','fixed-id-v1'}:raise StateError('review_purpose_correction_mode_invalid')
+    if mode:factories['corrections']=lambda:DailyCorrections(projection(),db())
+    if env.get('PDF_INTAKE_CONFIG_FILE_ID'):
+        from .pdf_intake_production import Context
+        def pdf():
+            try:return Context(env,settings,db(),writable=False,remote_proof=False).store
+            except StateError:return None  # Keep these PDFs held; no Cloud/auth fallback.
+        factories['pdf']=pdf
+    return NativePurposeServices(factories=factories)
+
+
+def stage(runtime, entry):
+    from .receipt_hosted_writer import NativeReceiptWriter
+    if (runtime.legacy_migration is not True or runtime.native_apply
+            or type(runtime.writer) is not NativeReceiptWriter or type(runtime.purpose_services) is not NativePurposeServices
+            or runtime.review is None):
+        raise StateError('review_purpose_migration_disabled')
+    p.check_case(entry)
+    state=runtime.owner.read()
+    if state['financial_write_enabled']: raise StateError('review_purpose_migration_requires_financial_off')
+    rid=entry['request_id']
+    if rid in state['requests'] or any(r.get('case_id')==entry['case_id'] for r in state['requests'].values()):
+        raise StateError('review_purpose_registration_replay')
+    if entry['purpose']=='ACCOUNTING_POST' and entry['source'] and any(
+            r['source']['source_id']==entry['source']['source_id'] or r['source']['sha256']==entry['source']['sha256']
+            for r in state['records'].values()):
+        raise StateError('review_purpose_native_owner_conflict')
+    runtime.writer.authority.check()
+    runtime.purpose_services.observe(entry)
+    if runtime.review.status().get('ui_width')!=112: raise StateError('review_purpose_upgrade_required')
+    request=dict(schema=SCHEMA,state='started',phase='intake',kind=entry['kind'],purpose=entry['purpose'],
+        case_id=entry['case_id'],native_ref=deepcopy(entry['native_ref']),entry_digest=digest(entry),snapshot_digest=entry['baseline_digest'])
+    state['requests'][rid]=request
+    runtime.owner.save(state)
+    runtime.writer.authority.check();runtime.purpose_services.observe(entry)
+    runtime.review.intake(entry,p.make_row(entry))
+    if runtime.review.lookup_case(entry['case_id'],rid)!=entry: raise StateError('review_purpose_intake_unknown')
+    request['state']='draft';runtime.owner.save(state)
+    return dict(case_id=entry['case_id'],financial_write_count=0,status='held' if entry['hold_reason'] else 'needs_review')
+
+
+def register(runtime, rid, state, frozen):
+    entry=frozen['entry'];row=frozen['row']
+    p.check_case(entry)
+    request=state['requests'].get(rid)
+    source=entry['source'] or dict(source_id='',version='',sha256='')
+    if (request is None or request.get('schema')!=SCHEMA or request['state']!='draft'
+            or request['entry_digest']!=digest(entry) or entry['request_id']!=rid or len(row)!=10
+            or row[:5]!=[rid,entry['case_id'],source['source_id'],source['version'],source['sha256']]
+            or row[7:9]!=['受付済み','']):
+        raise StateError('review_purpose_registration_binding')
+    snapshot=json.loads(row[5]);p.validate_snapshot(snapshot,entry)
+    if digest(snapshot)!=row[6]: raise StateError('review_purpose_registration_binding')
+    if type(runtime.purpose_services) is not NativePurposeServices: raise StateError('review_purpose_native_connection_unavailable')
+    request.update(state='started',phase='registration',snapshot_digest=row[6]);runtime.owner.save(state)
+    claimed=runtime.review.claim(rid,row)
+    if (claimed[:7]!=row[:7] or claimed[7:9]!=['検証中','']
+            or runtime.review.read(rid)!=dict(entry=entry,row=claimed)):
+        raise StateError('review_purpose_claim_unknown')
+    from .amazon_money import MoneyError
+    try:
+        validation=runtime.purpose_services.validate(snapshot,entry)
+        runtime.purpose_services.observe(entry)
+        result=dict(state=validation['state'],issues=validation['issues'])
+    except StateError as error:
+        if str(error) not in {'review_purpose_native_snapshot_changed','review_purpose_native_source_changed',
+                             'review_purpose_native_connection_unavailable','review_purpose_native_validator_required',
+                             'review_purpose_medical_validation_failed','review_purpose_money_choice_invalid'}:
+            publish_unknown(runtime,rid,entry,row,claimed)
+            raise  # Unknown native state/transport never becomes a definite zero-write result.
+        # Static codes only. No native private error text or patient inputs.
+        code=('native_snapshot_changed' if str(error)=='review_purpose_native_snapshot_changed' else
+              'native_connection_unavailable' if str(error) in {'review_purpose_native_connection_unavailable','review_purpose_native_validator_required'}
+              else 'native_validation_required')
+        result=dict(state='保留',issues=[code])
+    except (ValueError,MoneyError) as error:
+        from .amazon_money_review import ERRORS as MONEY_ERRORS
+        from .monthly_projection import ProjectionError
+        from .daily_corrections import INPUT_ERRORS
+        if (isinstance(error,MoneyError) and str(error) not in MONEY_ERRORS
+                or isinstance(error,ProjectionError) and str(error) not in INPUT_ERRORS):
+            publish_unknown(runtime,rid,entry,row,claimed)
+            raise
+        result=dict(state='保留',issues=['native_validation_required'])
+    except (TimeoutError,ConnectionError):
+        publish_unknown(runtime,rid,entry,row,claimed)
+        raise
+    except Exception:
+        publish_unknown(runtime,rid,entry,row,claimed)
+        raise
+    result.update(request_id=rid,snapshot_digest=row[6],purpose=entry['purpose'],posting_authority=False,financial_write_count=0)
+    finished=runtime.review.finish(rid,claimed,result)
+    if (finished[:7]!=row[:7] or finished[7]!=result['state'] or json.loads(finished[8])!=result
+            or runtime.review.read(rid)!=dict(entry=entry,row=finished)):
+        raise StateError('review_purpose_result_unknown')
+    request.update(state='complete',result=deepcopy(result));runtime.owner.save(state)
+    if result['issues']==['native_validation_required']:
+        # Definite, validation-only rejection. No native intent was installed.
+        # Preserve the old result/UUID and all live drafts; issue only the next
+        # nonce for the SAME immutable native snapshot, as ordinary review does.
+        from uuid import uuid4
+        runtime.purpose_services.observe(entry)
+        replacement=deepcopy(entry);replacement['request_id']=str(uuid4())
+        next_rid=replacement['request_id']
+        next_request={k:deepcopy(v) for k,v in request.items() if k!='result'}
+        next_request.update(state='started',phase='intake',entry_digest=digest(replacement),snapshot_digest=entry['baseline_digest'])
+        state['requests'][next_rid]=next_request;runtime.owner.save(state)
+        runtime.review.rearm(rid,finished,replacement)
+        if runtime.review.lookup_case(entry['case_id'],next_rid)!=replacement:
+            raise StateError('review_purpose_rearm_unknown')
+        next_request['state']='draft';runtime.owner.save(state)
+    return result
+
+
+def publish_unknown(runtime,rid,entry,row,claimed):
+    """One result-display attempt; keep the existing Google started fence."""
+    result=dict(request_id=rid,snapshot_digest=row[6],purpose=entry['purpose'],state='結果不明・照合待ち',
+                issues=['native_unknown_no_retry'],posting_authority=False,financial_write_count=None)
+    # Failure/lost reply stays unknown. There is no resend or completion save.
+    finished=runtime.review.finish(rid,claimed,result)
+    if (finished[:7]!=row[:7] or finished[7]!=result['state'] or json.loads(finished[8])!=result
+            or runtime.review.read(rid)!=dict(entry=entry,row=finished)):
+        raise StateError('review_purpose_result_unknown')

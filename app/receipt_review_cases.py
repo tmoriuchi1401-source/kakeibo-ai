@@ -130,6 +130,9 @@ def make_row(entry):
 def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
     """Capture registration approval; None only rebuilds pre-existing snapshots."""
     check_case(entry)
+    if type(row) is list and len(row) == 112:
+        from .receipt_review_purposes import ordinary_row
+        row = ordinary_row(row)
     if approval_method not in (None, APPROVAL_METHOD):
         raise ValueError("approval_method_invalid")
     if (type(row) is not list or len(row) != WIDTH or row[0] != entry["case_id"] or row[1] != "一般"

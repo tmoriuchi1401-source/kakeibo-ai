@@ -74,6 +74,20 @@ def test_native_normal_uses_production_authority_and_scoped_real_materializer(mo
     assert runtime.owner.read()['records'][SID]['native_readback']['exact_readback'] is True
 
 
+@pytest.mark.parametrize('owner',['receipt','import','changed_kind'])
+def test_existing_native_ledger_source_is_held_before_ai_or_new_uuid(monkeypatch,owner):
+    from app.receipt_hosted_writer import existing_source_owner
+    runtime,_,ai,review,db,_,_=native(monkeypatch)
+    if owner=='receipt':db.rows['レシート'].append(['R-'+SID,'2026-01-01','Old',100])
+    else:db.rows['取込データ'].append(['receipt:'+SID,'old','receipt' if owner=='import' else 'changed',SID])
+    reader=SimpleNamespace(get_raw=lambda region:deepcopy(db.rows[region.split("'")[1]]))
+    runtime.source_owner_check=lambda source:existing_source_owner(reader,source)
+    before=deepcopy(runtime.owner.store.value)
+    result=runtime.process_bytes(RAW,'image/png',SID)
+    assert result['reason']=='historical_source_requires_migration'
+    assert runtime.owner.store.value==before and ai.analyze_receipt.call_count==review.intakes==db.calls==0
+
+
 def test_native_exception_one_register_reaches_same_writer_and_result(monkeypatch):
     runtime, _, ai, review, db, _, _ = native(monkeypatch, mismatch=True)
     assert runtime.process_bytes(RAW, 'image/png', SID)['status'] == 'needs_review'
@@ -299,7 +313,7 @@ class ScriptReview:
     def call(self, command):
         self.calls.append(command['command']['action'] if command['action']=='hosted' else command['action'])
         result = script([command], **self.state, drive_bytes=list(RAW), http_ports=self.http_ports)
-        self.state = {k: result[k] for k in ('cases','requests','ui','properties')}
+        self.state = {k: result[k] for k in ('cases','requests','ui','ui_width','properties')}
         assert result['gateGets'] == 0
         assert not any('GITHUB_TOKEN' in k for k in result['properties'])
         if result['errors']: raise StateError(result['errors'][0])
@@ -307,8 +321,10 @@ class ScriptReview:
 
     def intake(self, entry, row): return self.call(hosted('intake',entry=entry,row=row))
     def lookup_source(self, sid, hashed): return self.call(hosted('lookup',source_id=sid,sha256=hashed))
+    def lookup_case(self, cid, rid): return self.call(hosted('lookup_case',case_id=cid,request_id=rid))
     def read(self, rid): return self.call(hosted('read',request_id=rid))
     def pending(self): return self.call(hosted('pending'))
+    def status(self): return self.call(hosted('status'))
     def claim(self, rid, before): return self.call(hosted('claim',request_id=rid,before=before))
     def writing(self, rid, before, result): return self.call(hosted('writing',request_id=rid,before=before,result=result))
     def finish(self, rid, before, result): return self.call(hosted('finish',request_id=rid,before=before,result=result))

@@ -63,6 +63,17 @@ def test_preview_does_not_download_analyze_or_save():
     assert t.writes==0
 
 
+def test_unified_source_owner_does_not_reenter_old_ai_reimport():
+    store,transport,args=fixtures()
+    source=store.value['manifest']['sources'][0]
+    store.value['receipt_hosted_v1']={'records':{source['source_id']:{'source':deepcopy(source)}}}
+    before=deepcopy(store.value)
+    result=run_reimport(store,**args)
+    assert result['analyzed']==result['written']==0 and store.value==before
+    args['load_source'].assert_not_called();args['pipeline'].reanalyze_bytes.assert_not_called()
+    assert transport.writes==0
+
+
 def test_missing_injected_secret_is_specific_and_no_request_intent():
     s,t,k=fixtures(); k["api_key_present"]=False
     with pytest.raises(StateError,match="gemini_secret_not_injected"): run_reimport(s,**k)

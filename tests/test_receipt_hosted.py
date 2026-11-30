@@ -242,6 +242,26 @@ def test_existing_bound_analysis_is_reused_without_ai(monkeypatch):
     assert ai.analyze_receipt.call_count == 0 and review.intakes == 1 and writer.db.plan == []
 
 
+@pytest.mark.parametrize('phase',['new','held'])
+def test_old_manifest_reservation_or_privacy_hold_is_not_new_ai_permission(monkeypatch,phase):
+    runtime,_,ai,review,_,_,_=setup(monkeypatch)
+    source=runtime.owner.store.value['manifest']['sources'][0]
+    runtime.owner.store.value['records'][source['source_id']]['phase']=phase
+    runtime.sources[source['source_id']]=source
+    before=deepcopy(runtime.owner.store.value)
+    result=runtime.process_bytes(b'fixture','image/png',source['source_id'])
+    assert result['reason']=='historical_source_requires_migration'
+    assert runtime.owner.store.value==before and ai.analyze_receipt.call_count==review.intakes==0
+
+
+def test_unverified_pre_ai_ownership_does_not_reserve_or_send(monkeypatch):
+    runtime,_,ai,review,_,_,_=setup(monkeypatch)
+    runtime.source_owner_check=lambda source:None
+    before=deepcopy(runtime.owner.store.value)
+    with pytest.raises(StateError,match='source_ownership_unavailable'):runtime.process_bytes(RAW,'image/png',SID)
+    assert runtime.owner.store.value==before and ai.analyze_receipt.call_count==review.intakes==0
+
+
 def test_existing_manual_medical_writer_survives_normal_owner_cutover():
     from test_receipt_confirmation import medical, confirm
     service, store, db, _, _ = medical()

@@ -27,10 +27,11 @@ function receiptSheetsCheckRow_(r,hash,allowSinglePagePdf=false) {
      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r[9]))
     throw Error('receipt_sheets_row_invalid');
   const s=JSON.parse(r[5]);
-  receiptSheetsSource_(s.source,allowSinglePagePdf);
+  if(s.schema!=='receipt-review-purpose-v1')receiptSheetsSource_(s.source,allowSinglePagePdf);
+  const source=s.source || {source_id:'',version:'',sha256:''};
   if(receiptCanonical_(s)!==r[5] || hash(r[5])!==r[6] || s.case_id!==r[1] ||
-     !s.source || s.source.source_id!==r[2] || (s.source.version || "")!==r[3] || s.source.sha256!==r[4] ||
-     !['受付済み','検証中','記帳照合中','検証済み・未記帳','修正が必要','保留','記帳済み'].includes(r[7]))
+     source.source_id!==r[2] || (source.version || "")!==r[3] || source.sha256!==r[4] ||
+     !['受付済み','検証中','記帳照合中','結果不明・照合待ち','検証済み・未記帳','修正が必要','保留','記帳済み'].includes(r[7]))
     throw Error('receipt_sheets_row_mismatch');
   if(['受付済み','検証中'].includes(r[7])) {
     if(r[8]!=='') throw Error('receipt_sheets_result_invalid');

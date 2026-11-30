@@ -74,7 +74,7 @@ class MoneyReviews:
                 "expense_amounts":{k:row[4] for k,row in found.items()},"amount":record.amount,
                 "expense_fingerprints":{k:digest(row) for k,row in found.items()}}
 
-    def prepare(self,request_id,money_id,action,*,related_id="",expense_ids=(),form_digest=""):
+    def prepare(self,request_id,money_id,action,*,related_id="",expense_ids=(),form_digest="",preview=False):
         if not re.fullmatch(r"REQ-[a-f0-9]{32}",request_id):raise MoneyError("money_review_request_invalid")
         if action not in ACTIONS.values():raise MoneyError("money_review_action_invalid")
         ids=tuple(sorted(expense_ids))
@@ -82,15 +82,16 @@ class MoneyReviews:
         before=self.store.read("money-reviews");inbox=self.read()
         old=inbox["requests"].get(request_id)
         if old:
+            if preview:raise MoneyError("money_review_request_reused")
             if any(old[k]!=v for k,v in payload.items()):raise MoneyError("money_review_request_reused")
             return deepcopy(old)
         if money_id.startswith("RQ-"):
             from .daily_request_review import prepare
-            return prepare(self,request_id,payload,form_digest)
+            return prepare(self,request_id,payload,form_digest,preview=preview)
         if action=="acknowledge_failure":raise MoneyError("request_review_target_invalid")
         if money_id.startswith("MN-"):
             from .amazon_money_notices import prepare_review
-            return prepare_review(self,request_id,payload,form_digest)
+            return prepare_review(self,request_id,payload,form_digest,preview=preview)
         if action=="acknowledge":raise MoneyError("money_review_action_invalid")
         book=self.writer._book();entry=book["records"].get(money_id)
         if not entry or entry.get("state")!="review":raise MoneyError("money_review_target_invalid")
@@ -114,6 +115,7 @@ class MoneyReviews:
         now=now_jst_string()
         item={**payload,"snapshot":digest(entry),"resolution":resolution,"alias":alias,
             "state":"queued","error":"","created_at":now,"updated_at":now,"form_digest":form_digest}
+        if preview:return {**deepcopy(item),"state":"preview_only"}
         inbox["requests"][request_id]=item
         replace_document(self.store,"money-reviews",before,inbox)
         return deepcopy(item)

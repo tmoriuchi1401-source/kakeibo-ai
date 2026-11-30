@@ -113,6 +113,7 @@ function receiptReviewPrepare() {
   });
 }
 function receiptReviewDecorate_(ss,number,e) {
+  if(e.schema==='receipt-review-purpose-v1')return purposeReviewDecorate_(ss,number,e);
   const sheet=ss.getSheetByName('確認'),rule=values=>SpreadsheetApp.newDataValidation().requireValueInList(values,true).setAllowInvalid(false).build();
   receiptReviewHideConfirmationColumns_(sheet);
   sheet.getRange(number,9).setDataValidation(SpreadsheetApp.newDataValidation()

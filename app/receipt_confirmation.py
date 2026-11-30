@@ -101,6 +101,9 @@ class ReceiptConfirmation:
     def prepare_general(self):
         tables=self.tables();categories=self.db.categories()
         for source in self.store.value['manifest']['sources']:
+            if any(r['source']['source_id']==source['source_id'] or r['source']['sha256']==source['sha256']
+                   for r in self.store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
+                continue  # The unified owner retains this source; no second old case.
             sid=source['source_id'];record=self.store.value['records'][sid]
             if record['phase']!='complete':continue
             key=review_id('normal',source)
@@ -339,6 +342,9 @@ class ReceiptConfirmation:
         if item['kind']=='medical' and automatic:
             raise ValueError('医療費は原本を確認して完全手入力してください')
         source=item['source'];sid=source['source_id'];rid='R-'+sid;iid='receipt:'+sid
+        if any(r['source']['source_id']==sid or r['source']['sha256']==source['sha256']
+               for r in self.store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
+            raise ValueError('統合確認の対象を旧経路から再処理しません')
         tables=self.tables();before=target_snapshot(tables,sid)
         if item['kind']=='normal' and digest(before)!=digest(item['before']):
             raise ValueError('既存行・照合・判断が変更されたため再確認が必要です')

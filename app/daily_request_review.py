@@ -56,7 +56,7 @@ def review_items(store,daily_id):
     return result
 
 
-def prepare(inbox,request_id,payload,form_digest):
+def prepare(inbox,request_id,payload,form_digest,*,preview=False):
     kind,token=parts(payload["money_id"])
     item=requests(inbox.store,kind).get(token)
     if not item or item.get("state")!="failed":raise MoneyError("request_review_target_invalid")
@@ -65,6 +65,7 @@ def prepare(inbox,request_id,payload,form_digest):
     before=inbox.store.read("money-reviews");after=inbox.read();now=now_jst_string()
     intent={**payload,"snapshot":digest(item),"form_digest":form_digest,
         "state":"queued","error":"","created_at":now,"updated_at":now}
+    if preview:return {**deepcopy(intent),"state":"preview_only"}
     after["requests"][request_id]=intent
     replace_document(inbox.store,"money-reviews",before,after)
     return deepcopy(intent)

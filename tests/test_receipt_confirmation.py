@@ -97,6 +97,29 @@ def confirm(db,**changes):
     for k,v in changes.items():row[int(k)]=v
 
 
+@pytest.mark.parametrize('same_id',[True,False])
+def test_unified_owner_blocks_old_confirmation_even_with_old_user_judgment(same_id):
+    service,store,db,verify,source=medical()
+    confirm(db);service.capture_inputs()
+    owned=dict(source,source_id=source['source_id'] if same_id else 'different-source')
+    store.value['receipt_hosted_v1']={'records':{'owned':{'source':owned}}}
+    before={title:deepcopy(rows) for title,rows in db.rows.items() if title!=TITLE}
+    assert service.apply_confirmations()==0
+    assert {title:rows for title,rows in db.rows.items() if title!=TITLE}==before
+    assert all(item['status']=='waiting' and 'plan' not in item for item in service.items.values())
+    assert '統合確認' in next(iter(service.items.values()))['error']
+
+
+def test_general_projection_does_not_recreate_a_unified_source_as_an_old_case():
+    store,db=Store(),DB()
+    source=dict(source_id='unified-source',sha256='a'*64,version='1',mime_type='image/png')
+    store.value['manifest']['sources']=[source]
+    store.value['records']={source['source_id']:{'phase':'complete','parsed':{}}}
+    store.value['receipt_hosted_v1']={'records':{'owned':{'source':source}}}
+    ReceiptConfirmation(store,db,Mock()).prepare_general()
+    assert store.value['confirmation_items']=={} and db.writes==0
+
+
 def test_medical_missing_inputs_never_post_and_refresh_preserves_typing():
     service,store,db,verify,s=medical()
     db.rows[TITLE][0][8]='User typing'

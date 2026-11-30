@@ -4,6 +4,8 @@
  * No GitHub credential, public run identifier, permit issuer or financial API.
  */
 function receiptHostedResult_(r) {
+  if(r.state==='結果不明・照合待ち')return r.financial_write_count===null &&
+    !Object.prototype.hasOwnProperty.call(r,'exact_readback') && Array.isArray(r.issues) && r.issues.length>0;
   if(r.state==='記帳照合中')return r.financial_write_count===null && !Object.prototype.hasOwnProperty.call(r,'exact_readback') &&
     /^[a-f0-9]{64}$/.test(r.plan_digest) && Array.isArray(r.issues) && r.issues.length===0;
   return r.state==='記帳済み' ? Number.isSafeInteger(r.financial_write_count) && r.financial_write_count>0 &&
@@ -37,9 +39,10 @@ function receiptHostedStart() {
 function receiptHostedBackend(command) {
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_(); // Effective owner + exact Script/book binding.
-    if(!command || !['status','lookup','pending','read','intake','claim','writing','finish','rearm'].includes(command.action))
+    if(!command || !['status','lookup','lookup_case','pending','read','intake','claim','writing','finish','rearm'].includes(command.action))
       throw Error('hosted_command_forbidden');
     const allowed={status:['action'],lookup:['action','source_id','sha256'],pending:['action'],
+      lookup_case:['action','case_id','request_id'],
       read:['action','request_id'],intake:['action','entry','row'],claim:['action','request_id','before'],
       writing:['action','request_id','before','result'],
       finish:['action','request_id','before','result'],rearm:['action','request_id','before','entry']};
@@ -74,8 +77,8 @@ function receiptHostedRearm_(command,ports,c,acceptance) {
   const ui=ports.readUI(),matches=ui.map((r,i)=>({r,i})).filter(x=>x.r[0]===e.case_id);
   if(matches.length!==1 || receiptCanonical_(matches[0].r.slice(81,96))!==receiptCanonical_(receiptReviewMachine_(old)) ||
      matches[0].r[8]!=='register:'+old.request_id || catalog.rows.length>=1000)throw Error('hosted_rearm_ui_changed');
-  receiptReviewSourceAtRegistration_(e.source,c);acceptance();
-  const text=receiptCanonical_(e),stored=[e.case_id,e.source.source_id,e.source.version,e.source.sha256,text,receiptSheetsHash_(text),e.request_id];
+  if(e.source)receiptReviewSourceAtRegistration_(e.source,c);acceptance();
+  const text=receiptCanonical_(e),stored=[...purposeSourceFields_(e),text,receiptSheetsHash_(text),e.request_id];
   const number=matches[0].i+2,previous=matches[0].r;
   receiptReviewChange_(ports,[{tab:REVIEW_CASE_TAB,row:catalog.rows.length+1,values:stored},
     {tab:'確認',row:number,column:8,values:['ready:'+e.request_id]},

@@ -135,14 +135,7 @@ def initial_fixture(sources, *, owner_email, sa_email, spreadsheet_id, folder_id
     return value
 
 
-class ReadOnlyFinancialDB:
-    """Read-only Google scope AND Python rejection of every accounting write."""
-    def __init__(self, db): self.db, self.sid, self.svc = db, db.sid, db.svc
-    def categories(self): return self.db.categories()
-    def get_raw(self, region): return self.db.get_raw(region)
-    def _execute_sheet_read(self, request): return self.db._execute_sheet_read(request)
-    def denied(self, *args, **kwargs): raise StateError('receipt_e2e_financial_write_forbidden')
-    append = append_raw = update_row_raw = clear = ensure_sheet = update = denied
+from .receipt_hosted_writer import ReadOnlyFinancialDB  # Preserve the existing public import path.
 
 
 class SyntheticAnalysis:

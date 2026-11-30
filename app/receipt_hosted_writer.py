@@ -23,6 +23,30 @@ class LedgerReader:
             dateTimeRenderOption='SERIAL_NUMBER')).get('values', [])
 
 
+class ReadOnlyFinancialDB:
+    """Existing E2E read facade, also used by native validation composition."""
+    def __init__(self, db): self.db, self.sid, self.svc = db, db.sid, db.svc
+    def categories(self): return self.db.categories()
+    def get(self, region): return self.db.get(region)
+    def get_raw(self, region): return self.db.get_raw(region)
+    def _execute_sheet_read(self, request): return self.db._execute_sheet_read(request)
+    def denied(self, *args, **kwargs): raise StateError('receipt_e2e_financial_write_forbidden')
+    append = append_raw = update_row_raw = update_expense_fields = clear = ensure_sheet = update = denied
+
+
+def existing_source_owner(db, source):
+    """Read native IDs BEFORE AI; an import analysis hash is not a bytes hash."""
+    from .sheets import HEADERS
+    sid=source['source_id']
+    for title,identity in (('取込データ','receipt:'+sid),('レシート','R-'+sid)):
+        rows=db.get_raw("'"+title+"'!A1:D")
+        if not rows or rows[0][:4]!=HEADERS[title][:4]:
+            raise StateError('receipt_hosted_source_ownership_unavailable')
+        if any(r and (r[0]==identity or title=='取込データ' and len(r)>3 and r[3]==sid) for r in rows[1:]):
+            return True
+    return False
+
+
 class ProductionReceiptAuthority:
     """Existing main/SHA boundary + private parent's current pending attempt.
 

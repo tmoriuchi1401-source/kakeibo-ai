@@ -65,6 +65,18 @@ class DailyCorrections:
             if old["expense_id"]!=expense_id or old["changes"]!=changes:
                 raise ProjectionError("correction_request_reused")
             return deepcopy(old)
+        item=self.preview(expense_id,changes)
+        now=stamp()
+        item.update(state="queued",error="",created_at=now,updated_at=now)
+        if form_digest is not None:item["form_digest"]=form_digest
+        inbox["requests"][request_id]=item
+        replace_document(self.store,"corrections",before,inbox)
+        return deepcopy(item)
+
+    def preview(self, expense_id, changes):
+        """Run the same fixed-ID/category validator without an intent or write."""
+        if not expense_id or not changes or not set(changes)<=set(FIELDS)|{"category_id"}:
+            raise ProjectionError("correction_fields_invalid")
         _,row=self._read_target(expense_id)
         after=list(row)
         fields=[]
@@ -84,14 +96,9 @@ class DailyCorrections:
                     raise ProjectionError("correction_text_invalid")
                 after[FIELDS[name]]=value
                 fields.append(FIELDS[name])
-        now=stamp()
-        item={"expense_id":expense_id,"changes":deepcopy(changes),"before":fingerprint(row),
+        return {"expense_id":expense_id,"changes":deepcopy(changes),"before":fingerprint(row),
               "after":fingerprint(after),"cells":[[c,after[c]] for c in sorted(set(fields))],
-              "category_pair":category_pair,"state":"queued","created_at":now,"updated_at":now,"error":""}
-        if form_digest is not None:item["form_digest"]=form_digest
-        inbox["requests"][request_id]=item
-        replace_document(self.store,"corrections",before,inbox)
-        return deepcopy(item)
+              "category_pair":category_pair}
 
     def reject(self,request_id,expense_id,error,*,form_digest):
         if error not in INPUT_ERRORS or not re.fullmatch(r"REQ-[a-f0-9]{32}",request_id):

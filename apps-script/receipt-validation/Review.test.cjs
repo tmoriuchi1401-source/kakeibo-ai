@@ -13,6 +13,7 @@ const formulas=[],batches=[],hiddenColumns=[],clearedValidations=[],notes=[],che
 let cases=clone(input.cases || [['case_id','source_id','source_version','source_sha256','case_json','case_digest','request_id']]);
 let requests=clone(input.requests || [['request_id','receipt_id','source_id','source_version','source_sha256','snapshot_json','snapshot_digest','status','validation_result','updated_at']]);
 let ui=clone(input.ui || []);
+const uiWidth=()=>input.ui_width??Math.max(98,...ui.map(r=>r.length));
 let tax=clone(input.tax || [['correction_id','request_id','snapshot_digest','correction_no','event','payload_json','payload_digest','created_at']]);
 let taxExists=!!input.tax;
 let policy=clone(input.policy || [['request_id','snapshot_digest','validator_revision','original_result_digest','result_json','result_digest','created_at']]);
@@ -41,7 +42,7 @@ function sheet(name) {
     if(!cache.has(name))cache.set(name,clone(table()));
     return cache.get(name);
   };
-  return {getSheetId:()=>names.indexOf(name)+1,getLastRow:()=>cached().length,
+  return {getSheetId:()=>names.indexOf(name)+1,getLastRow:()=>cached().length,getMaxColumns:()=>name==='確認'?uiWidth():26,
     hideSheet:()=>{},protect:()=>({getEditors:()=>[],removeEditors:()=>{},canDomainEdit:()=>false}),
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
@@ -70,7 +71,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     if(url.startsWith('https://www.googleapis.com/drive/v3/files/')) {
       driveGets++;
       const parsed=new URL(url),sid=decodeURIComponent(parsed.pathname.split('/').pop());
-      const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s.source_id===sid);
+      const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s && s.source_id===sid);
       if(!source || options.method!=='get' || options.followRedirects!==false)throw Error('forbidden source read');
       const fault=input.drive_fault;
       if(fault==='network')return {getResponseCode:()=>503};
@@ -92,7 +93,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       if(writes && input.fault==='readback')throw Error('private');
       if(input.stale_rest && writes)table=clone(input.stale_rest[name] || table);
       return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-        sheets:[{properties:{title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?98:26}},
+        sheets:[{properties:{title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26}},
           data:[{rowData:table.map(row=>({values:row.slice(0,width).map(value=>({effectiveValue:value===''?{}:
             typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value}}))}))}]}]})};
     }
@@ -112,7 +113,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     if(input.fault==='gate')throw Error('private token');
     return {getResponseCode:()=>input.gate_status??200,getContentText:()=>JSON.stringify({name:'RECEIPT_VALIDATION_ENABLED',value:input.gate??'true'})};
   }}});
-for(const name of ['Code.gs','Sheets.gs','Review.gs','ReviewSetup.gs','TaxCorrection.gs','PolicyRecheck.gs','Hosted.gs'])vm.runInContext(fs.readFileSync('apps-script/receipt-validation/'+name,'utf8'),ctx);
+for(const name of ['Code.gs','Sheets.gs','Purposes.gs','Review.gs','ReviewSetup.gs','TaxCorrection.gs','PolicyRecheck.gs','Hosted.gs'])vm.runInContext(fs.readFileSync('apps-script/receipt-validation/'+name,'utf8'),ctx);
 if(input.legacy_spreadsheet_reader) {
   // The PR205 reader, over the real REST writer and real command/comparison.
   const real=ctx.receiptReviewPorts_;
@@ -123,7 +124,7 @@ if(input.legacy_spreadsheet_reader) {
     return {...p,readCases:()=>read('_receipt_cases',7),readRequests:()=>read('_receipt_requests',10),readUI:()=>read('確認',98).slice(1)};
   };
 }
-const ports={readCases:()=>clone(cases),readTax:()=>clone(tax),readTaxIfPresent:()=>clone(tax),readPolicy:()=>clone(policy),readRequests:()=>{
+const ports={uiWidth,readCases:()=>clone(cases),readTax:()=>clone(tax),readTaxIfPresent:()=>clone(tax),readPolicy:()=>clone(policy),readRequests:()=>{
   if(writes && input.fault==='readback')throw Error('private');return clone(requests);
 },readUI:()=>{
   captures++;
@@ -155,8 +156,12 @@ for(const command of input.commands || []) {
     else if(command.action==='snapshot')outputs.push(ctx.receiptReviewSnapshot_(command.row,command.entry));
     else if(command.action==='formulas')outputs.push(ctx.receiptReviewFormulas_(!!command.tax,!!command.policy));
     else if(command.action==='layout')outputs.push(ctx.receiptReviewHideConfirmationColumns_(sheet('確認')));
+    else if(command.action==='purpose_formula')outputs.push(ctx.purposeReviewResultFormula_(command.entry));
+    else if(command.action==='purpose_upgrade_plan')outputs.push(ctx.purposeReviewUpgradePlan_(ui,ctx.receiptReviewCatalog_(ports).entries));
+    else if(command.action==='purpose_upgrade_requests')outputs.push(ctx.purposeReviewUpgradeRequests_(command.plan,command.sheet_id));
+    else if(command.action==='purpose_upgrade_verify')outputs.push(ctx.purposeReviewVerifyUpgrade_(command.before,command.after));
     else outputs.push(ctx.receiptReviewBackend(command));
   } catch(error){errors.push(error.message);outputs.push(null);}
 }
-process.stdout.write(JSON.stringify({cases,requests,ui,tax,policy,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
+process.stdout.write(JSON.stringify({cases,requests,ui,ui_width:uiWidth(),tax,policy,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
   hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,restGets,spreadsheetReads}));

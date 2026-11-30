@@ -57,6 +57,10 @@ class ReceiptOwner:
             hashes.add(record['source']['sha256'])
         for rid, record in value['requests'].items():
             request_id(rid)
+            if record.get('schema') == 'receipt-native-review-request-v1':
+                from .receipt_purpose_owner import check_request
+                check_request(record,rid)
+                continue
             if (record['state'] not in {'started', 'complete'}
                     or record['source_id'] not in value['records']
                     or len(record['snapshot_digest']) != 64):
@@ -104,7 +108,7 @@ class IsolatedReceiptWriter:
 class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
-                 legacy_migration=False):
+                 legacy_migration=False, purpose_services=None, source_owner_check=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -117,6 +121,12 @@ class HostedReceiptPipeline:
         # No environment-variable activation. The production factory does not
         # opt in; real migration is a separately approved operation.
         self.legacy_migration = legacy_migration
+        self.purpose_services = purpose_services
+        self.source_owner_check = source_owner_check
+
+    def stage_native(self, entry):
+        from .receipt_purpose_owner import stage
+        return stage(self,entry)
 
     def stage_legacy(self, case):
         """Install one verified draft through the existing durable owner/lock.
@@ -216,6 +226,18 @@ class HostedReceiptPipeline:
                                   if s.get('source_id') == sid), None)
             if legacy is not None and legacy.get('phase') in {'requested', 'failed'}:
                 raise StateError('receipt_hosted_historical_unknown')
+            if legacy_source is None and any(s.get('sha256')==source['sha256'] and s.get('source_id')!=sid
+                   for s in self.owner.store.value.get('manifest',{}).get('sources',[])):
+                raise StateError('receipt_hosted_historical_owner_conflict')
+            if self.source_owner_check is not None:
+                owned=self.source_owner_check(deepcopy(source))
+                if type(owned) is not bool:raise StateError('receipt_hosted_source_ownership_unavailable')
+                if owned:
+                    return dict(status='needs_review',reason='historical_source_requires_migration',
+                                accounting_readback_complete=False)
+            if legacy is not None and legacy.get('phase') in {'held','new'}:
+                return dict(status='needs_review',reason='historical_source_requires_migration',
+                            accounting_readback_complete=False)
             if legacy is not None and legacy.get('phase') == 'complete':
                 if (legacy_source is None or any(legacy_source.get(k) != source[k]
                         for k in ('source_id', 'sha256', 'version', 'mime_type'))):
@@ -340,6 +362,9 @@ class HostedReceiptPipeline:
         """Consume one existing immutable registration; no current UI read/AI."""
         request_id(rid)
         state = self.owner.read()
+        if state['requests'].get(rid,{}).get('schema') == 'receipt-native-review-request-v1':
+            from .receipt_purpose_owner import register
+            return register(self,rid,state,self.review.read(rid))
         if rid in state['requests']:
             raise StateError('receipt_hosted_registration_replay')
         record = next((r for r in state['records'].values()
@@ -508,7 +533,11 @@ def open_pipeline(settings, pipeline, sources, env):
                 or r['page']['source']['source_content_hash'] == source['sha256'] for r in pages)
         except Exception:
             return False  # Hold this PDF only; no whole-document AI fallback.
+    from .receipt_purpose_owner import open_services
+    purposes=open_services(settings,store,verify,env)
+    from .receipt_hosted_writer import existing_source_owner
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=False, pdf_owner_check=pdf_owner_check,
-                                 legacy_migration=False)
+                                 legacy_migration=False,purpose_services=purposes,
+                                 source_owner_check=lambda source:existing_source_owner(pipeline.db,source))

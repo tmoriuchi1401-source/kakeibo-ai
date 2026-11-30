@@ -27,7 +27,7 @@ BASE_CODE = {
     'app/bank_review_refresh.py': '3bd66d97626c4a2ed1730c7d17a0d9e5843b3278e63b9b8dc86204627ea58bc7',
 }
 BASE_WORKFLOW = 'a036bc4ce7d104176404ba6e8f23d557c048a85449f654ca0a7e916a83a26246'
-BASE_FLOW_AST = 'da696445c64502cfbc98f3100eeb3bd35757177bb22078d9d3ee7db3e1bba2eb'
+BASE_FLOW_AST = '021996e6dcffcd5ec32c8d64a278e9794244221cfb2a03aadd217def2b70be0a'
 RECEIPT_DELTA = (
     "if source != 'receipts' or not apply:\n    child_env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON', None)",
     "if source == 'receipts' and effective_apply and ledger is not None:\n"
@@ -37,6 +37,16 @@ RECEIPT_DELTA = (
 
 
 def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def ast_shape(node):
+    # ast.dump's omission of empty fields differs between Python 3.12 and
+    # 3.14. Preserve ALL semantic fields explicitly instead of relaxing the
+    # comparison or accepting the failing candidate's observed digest.
+    if isinstance(node, ast.AST):
+        return [type(node).__name__, {name: ast_shape(value) for name, value in ast.iter_fields(node)}]
+    if isinstance(node, list): return [ast_shape(value) for value in node]
+    return node
 
 
 def flow_without_receipt_delta(source):
@@ -51,7 +61,7 @@ def flow_without_receipt_delta(source):
             return self.generic_visit(node)
     tree = RemoveReceiptOnly().visit(ast.parse(source))
     assert counts == [1, 1], 'receipt shared delta changed; review the whole bank contract again'
-    return sha(ast.dump(tree, include_attributes=False))
+    return sha(json.dumps(ast_shape(tree), sort_keys=True, separators=(',', ':')))
 
 
 def workflow_without_receipt_delta(workflow):
