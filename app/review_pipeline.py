@@ -536,6 +536,13 @@ class ReviewApprovalPipeline:
 
             target=""; new_status=""
             if action=="支出として計上":
+                if tx.source == "receipt" or tx.import_id.startswith("receipt:"):
+                    # Prevent aggregate manual_expense posting for a receipt.
+                    row[16] = ("未反映: レシートは商品別明細の修正・検証が必要です。"
+                               "この操作では総額1行の記帳になるため停止しました")
+                    stats["held"] += 1
+                    review_updates.append((row_num, row))
+                    continue
                 if (tx.source=="au PAYカード" and is_amazon(tx.merchant)
                         and tx.status=="amazon_unmatched"):
                     row[16]="未反映: Amazon注文と照合 または 保留 を選択してください"
