@@ -83,10 +83,11 @@ def receipts(settings, *, apply: bool) -> dict:
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')
-                    from .receipt_hosted import open_pipeline
+                    from .receipt_hosted import open_pipeline,ensure_review_namespace
                     from .receipt_hosted_writer import ReadOnlyFinancialDB
                     from .receipt_pipeline import ReceiptPipeline
                     readonly=ReadOnlyFinancialDB(db)
+                    ensure_review_namespace(settings,dict(os.environ))
                     runtime=open_pipeline(settings,ReceiptPipeline(readonly,None),[],dict(os.environ))
                     if 'review_only_plan' not in runtime.owner.read():
                         raise ValueError('receipt_review_only_plan_missing')

@@ -130,6 +130,84 @@ def test_two_case_plan_preserves_both_sources_and_histories_without_reminting(mo
     assert db.rows==initial and db.calls==ai.analyze_receipt.call_count==0
 
 
+def bootstrap_rig(monkeypatch):
+    from types import SimpleNamespace
+    from app import receipt_hosted as h,receipt_confirmation_production as preflight,receipt_hosted_review as review,receipt_purpose_owner as purposes
+    runtime,transport,ai,port,db,args,parent,entry,service,_=manual_rig(monkeypatch)
+    plan=review_only_plan(runtime,entry)
+    whole=deepcopy(runtime.owner.store.value);whole.pop(KEY);runtime.owner.store.save(whole)
+    settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',receipt_drive_folder_id='synthetic-folder')
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=plan)))
+    monkeypatch.setattr(h,'production_authority',lambda *a:runtime.writer.authority)
+    monkeypatch.setattr(preflight,'open_context',lambda *a,**kw:(settings,runtime.owner.store,db,Mock()))
+    monkeypatch.setattr(review,'open_review',lambda *a:port)
+    monkeypatch.setattr(purposes,'open_services',lambda *a:runtime.purpose_services)
+    pdf=Mock(return_value=True);monkeypatch.setattr(h,'pdf_source_unowned',pdf)
+    return runtime,transport,ai,port,db,args,parent,entry,service,settings,env,pdf
+
+
+def test_initial_namespace_is_installed_by_existing_cloud_parent_once_without_resetting_native_history(monkeypatch):
+    from app.receipt_hosted import ensure_review_namespace
+    runtime,transport,ai,port,db,args,_,entry,_,settings,env,_=bootstrap_rig(monkeypatch)
+    before=deepcopy(runtime.owner.store.value);rows=deepcopy(db.rows);writes=transport.writes
+    assert ensure_review_namespace(settings,env) is True
+    assert transport.writes==writes+1 and {k:v for k,v in runtime.owner.store.value.items() if k!=KEY}==before
+    assert runtime.owner.read()['financial_write_enabled'] is False and not runtime.owner.read()['requests']
+    assert not port.state.get('ui') and db.rows==rows and db.calls==ai.analyze_receipt.call_count==0
+    writes=transport.writes
+    assert ensure_review_namespace(settings,env) is False and transport.writes==writes
+    assert restored(runtime,transport,args).process_pending()==0 and len(port.state['ui'])==1
+    assert db.rows==rows and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['parent','runner','workflow','stale_sha','source','pdf_owner','pending_ui','old_unknown','existing_empty_namespace','existing_stop'])
+def test_initial_namespace_never_resets_unknown_state_or_bypasses_existing_authority(monkeypatch,change):
+    from app.receipt_hosted import ensure_review_namespace
+    runtime,transport,ai,port,db,_,_,_,service,settings,env,pdf=bootstrap_rig(monkeypatch)
+    if change=='parent':runtime.writer.authority.env['RECEIPT_PARENT_ATTEMPT']='revoked'
+    if change=='runner':runtime.writer.authority.env['RUNNER_ENVIRONMENT']='self-hosted'
+    if change=='workflow':runtime.writer.authority.env['WORKFLOW_REF']='another-workflow'
+    if change=='stale_sha':runtime.writer.authority.env['KAKEIBO_VALIDATED_MAIN_SHA']='c'*40
+    if change=='source':service['verify'].side_effect=lambda _:dict(version='8')
+    if change=='pdf_owner':pdf.return_value=False
+    if change=='pending_ui':port.pending=Mock(return_value=['unreconciled-old-request'])
+    if change=='old_unknown':next(iter(runtime.owner.store.value['records'].values()))['phase']='requested'
+    if change in {'existing_empty_namespace','existing_stop'}:
+        runtime.owner.store.value[KEY]=dict(schema=KEY,enabled=True,financial_write_enabled=False,records={},requests={},stopped=change=='existing_stop')
+    before=deepcopy(runtime.owner.store.value);writes=transport.writes
+    with pytest.raises(StateError):ensure_review_namespace(settings,env)
+    assert runtime.owner.store.value==before and transport.writes==writes and not port.state.get('ui')
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_initial_namespace_unknown_write_stays_behind_the_original_parent_fence(monkeypatch):
+    from app.receipt_hosted import ensure_review_namespace
+    runtime,transport,ai,_,db,_,parent,_,_,settings,env,_=bootstrap_rig(monkeypatch)
+    transport.fail_before=True;writes=transport.writes
+    with pytest.raises(StateError):ensure_review_namespace(settings,env)
+    assert transport.writes==writes+1 and KEY not in runtime.owner.store.value
+    parent.fail('receipts')  # Existing outer production runner, no new recovery path.
+    with pytest.raises(StateError):ensure_review_namespace(settings,env)
+    assert transport.writes==writes+1 and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_existing_google_credential_refresh_never_transmits_private_review_plan():
+    from types import SimpleNamespace
+    from google.oauth2.credentials import Credentials
+    calls=[]
+    info=dict(client_id='synthetic-client',client_secret='synthetic-secret',refresh_token='synthetic-refresh',
+        token_uri='https://oauth2.googleapis.com/token',scopes=['https://www.googleapis.com/auth/drive.readonly'],
+        review_only_plan=dict(private_case='synthetic-PRIVATE-case',owner_note='synthetic-PRIVATE-note'))
+    credentials=Credentials.from_authorized_user_info(info)
+    def request(url,method,body,headers,**kwargs):
+        assert url=='https://oauth2.googleapis.com/token' and method=='POST'
+        calls.append(body.decode() if isinstance(body,bytes) else body)
+        return SimpleNamespace(status=200,headers={},data=json.dumps(dict(access_token='synthetic-access',expires_in=3600,token_type='Bearer')).encode())
+    credentials.refresh(request)
+    assert len(calls)==1 and 'synthetic-refresh' in calls[0]
+    assert 'review_only_plan' not in calls[0] and 'PRIVATE' not in calls[0]
+
+
 @pytest.mark.parametrize('change',['digest','schema','empty','duplicate','bad_source','financial_flag','financial_factory','stopped','intake_unknown'])
 def test_review_only_plan_does_not_reset_fences_or_grant_financial_authority(monkeypatch,change):
     runtime,transport,ai,port,db,args,_,entry,_,_=manual_rig(monkeypatch)
