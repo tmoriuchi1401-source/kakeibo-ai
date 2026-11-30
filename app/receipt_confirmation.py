@@ -101,6 +101,9 @@ class ReceiptConfirmation:
     def prepare_general(self):
         tables=self.tables();categories=self.db.categories()
         for source in self.store.value['manifest']['sources']:
+            if any(r['source']['source_id']==source['source_id'] or r['source']['sha256']==source['sha256']
+                   for r in self.store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
+                continue  # The unified owner retains this source; no second old case.
             sid=source['source_id'];record=self.store.value['records'][sid]
             if record['phase']!='complete':continue
             key=review_id('normal',source)
@@ -334,18 +337,29 @@ class ReceiptConfirmation:
         return ReceiptResult(date=day,merchant=str(v[1]).strip(),total=int(amount),payment_method=str(v[4]),
             items=[ReceiptItem(name='医療費（本人確認）',amount=int(amount),major_category=category[0],minor_category=category[1])])
 
-    def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None):
+    def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None,
+              protected_review_rows=None,manual_legacy_evidence=None):
         if item['kind']=='medical' and automatic:
             raise ValueError('医療費は原本を確認して完全手入力してください')
         source=item['source'];sid=source['source_id'];rid='R-'+sid;iid='receipt:'+sid
+        if any(r['source']['source_id']==sid or r['source']['sha256']==source['sha256']
+               for r in self.store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
+            raise ValueError('統合確認の対象を旧経路から再処理しません')
         tables=self.tables();before=target_snapshot(tables,sid)
+        if manual_legacy_evidence is not None:
+            from .receipt_legacy_posting import check_manual_evidence
+            if (item['kind']!='medical' or automatic or linked
+                    or check_manual_evidence(manual_legacy_evidence)!=source
+                    or before!=manual_legacy_evidence['before']):
+                raise ValueError('原本手入力の旧医療取込との対応を確認してください')
         if item['kind']=='normal' and digest(before)!=digest(item['before']):
             raise ValueError('既存行・照合・判断が変更されたため再確認が必要です')
-        if item['kind']=='medical' and any(before.values()):
+        if item['kind']=='medical' and any(before.values()) and manual_legacy_evidence is None:
             raise ValueError('既存取込または支出があるため同一性を再確認してください')
         if any(len(r)>9 and r[0]!=iid and r[9] for r in before['import_rows']):
             raise ValueError('照合済み支払いを保護しています。既存値維持を選ぶか照合を確認してください')
-        if any(any(r[11:17]) for r in before['review_rows']):
+        if any(any(r[11:17]) for r in before['review_rows']) and (
+                protected_review_rows is None or digest(protected_review_rows)!=digest(before['review_rows'])):
             raise ValueError('既存の本人判断を保護しています')
         candidates=[]
         for row in tables['expense_rows']:
@@ -399,10 +413,12 @@ class ReceiptConfirmation:
             if len(matches)!=1 or not same_row(title,matches[0],expected):return False
         return True
 
-    def apply_confirmations(self, *, dry_run=False):
+    def apply_confirmations(self, *, dry_run=False, kinds=None):
         self.close_keep_existing()
         written=0
         for key,old in list(self.items.items()):
+            if kinds is not None and old['kind'] not in kinds:
+                continue
             if old['kind']=='medical' and old.get('decision_origin')=='automatic' and old['status']=='pending':
                 continue  # Freeze legacy AUTO intents; do not finalize, retry or discard.
             if (old['status']=='superseded' and old.get('error')=='原本の版が変更。新しい対象で再確認してください'

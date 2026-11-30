@@ -1,0 +1,98 @@
+"""Compare the receipt-only shared delta with the reviewed main contract.
+
+No authority, historical bank evidence or live settings are changed here.
+The Draft candidate's exact hash still requires the normal main review gate.
+"""
+import ast
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from app.aupay_card_bank_premises import CODE_PATHS, REVIEWED_BANK_CODE_SHA256, code_contract, digest
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE_SHA = 'dbdf9b4c3ebcd566a022ced39ced3b97afc10405'
+# Captured from public, reviewed main's exact Git objects, not the candidate.
+BASE_CODE = {
+    '.github/workflows/kakeibo-production.yml': '9ff60b838d1b990744812357c5c10b54381672065b0692e5729b5d7fbf202c89',
+    'app/production_flow.py': '923c19c3d31ee7a011224bc353dbc84618b6ad9b653e887ae384d88ab8c111bf',
+    'app/production_run.py': 'ea9755102e8339273d6148062c26ab40b17f3f1ac355485b6f1236371ce90822',
+    'app/production_ledger.py': 'cd7cd8c6fd50e63e8c6f8db798e737387c427cd414da73559657a768561181b4',
+    'app/drive_run_state.py': '3c22600cc7f2e09d2004a0ab197b9bdef7d8345240d0c8a83e9c7e9a0f45aeb3',
+    'app/bank_pdf_recurring.py': '48f798a8590a13da2b72abdab3ede95e99e11aca54d5b657414067c94411c3ea',
+    'app/bank_review_refresh.py': '3bd66d97626c4a2ed1730c7d17a0d9e5843b3278e63b9b8dc86204627ea58bc7',
+}
+BASE_WORKFLOW = 'a036bc4ce7d104176404ba6e8f23d557c048a85449f654ca0a7e916a83a26246'
+BASE_FLOW_AST = '021996e6dcffcd5ec32c8d64a278e9794244221cfb2a03aadd217def2b70be0a'
+RECEIPT_DELTA = (
+    "if source != 'receipts' or not apply:\n    child_env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON', None)",
+    "if source == 'receipts' and effective_apply and ledger is not None:\n"
+    "    prepared = dict(env, RECEIPT_PARENT_ATTEMPT=ledger.value['sources']['receipts']['attempt'])\n"
+    "    return invoke(source, apply=True, env=prepared)",
+)
+
+
+def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def ast_shape(node):
+    # ast.dump's omission of empty fields differs between Python 3.12 and
+    # 3.14. Preserve ALL semantic fields explicitly instead of relaxing the
+    # comparison or accepting the failing candidate's observed digest.
+    if isinstance(node, ast.AST):
+        return [type(node).__name__, {name: ast_shape(value) for name, value in ast.iter_fields(node)}]
+    if isinstance(node, list): return [ast_shape(value) for value in node]
+    return node
+
+
+def flow_without_receipt_delta(source):
+    expected = [ast.dump(ast.parse(s).body[0], include_attributes=False) for s in RECEIPT_DELTA]
+    counts = [0, 0]
+    class RemoveReceiptOnly(ast.NodeTransformer):
+        def visit_If(self, node):
+            text = ast.dump(node, include_attributes=False)
+            if text in expected:
+                counts[expected.index(text)] += 1
+                return None
+            return self.generic_visit(node)
+    tree = RemoveReceiptOnly().visit(ast.parse(source))
+    assert counts == [1, 1], 'receipt shared delta changed; review the whole bank contract again'
+    return sha(json.dumps(ast_shape(tree), sort_keys=True, separators=(',', ':')))
+
+
+def workflow_without_receipt_delta(workflow):
+    value = deepcopy(workflow)
+    env = value['jobs']['production']['env']
+    assert env.pop('RECEIPT_HOSTED_REVIEW_BINDING') == '${{ vars.RECEIPT_HOSTED_REVIEW_BINDING }}'
+    assert env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON') == '${{ secrets.GOOGLE_RECEIPT_OWNER_TOKEN_JSON }}'
+    return sha(json.dumps(value, sort_keys=True, separators=(',', ':')))
+
+
+def test_shared_receipt_delta_keeps_reviewed_bank_and_card_execution_contract():
+    assert digest(BASE_CODE) == 'c7a12abbfc7314e135d08e6b66330bc5ce2239f4ff22242f93322eafc8082a74'
+    assert digest(BASE_CODE) in REVIEWED_BANK_CODE_SHA256 and set(BASE_CODE) == set(CODE_PATHS)
+    current = code_contract()
+    for path in set(BASE_CODE) - {'app/production_flow.py', '.github/workflows/kakeibo-production.yml'}:
+        assert current[path] == BASE_CODE[path], path
+    source = (ROOT/'app/production_flow.py').read_text(encoding='utf-8')
+    assert flow_without_receipt_delta(source) == BASE_FLOW_AST
+    workflow = yaml.load((ROOT/'.github/workflows/kakeibo-production.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    assert workflow_without_receipt_delta(workflow) == BASE_WORKFLOW
+
+
+def test_bank_branch_or_shared_source_change_cannot_hide_in_receipt_delta():
+    source = (ROOT/'app/production_flow.py').read_text(encoding='utf-8')
+    changed = source.replace('source != "bank" or bank_apply', 'source != "bank" or True')
+    assert changed != source and flow_without_receipt_delta(changed) != BASE_FLOW_AST
+    changed = source.replace("source != 'receipts' or not apply", "source == 'bank' or not apply")
+    with pytest.raises(AssertionError): flow_without_receipt_delta(changed)
+
+
+def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta():
+    value = yaml.load((ROOT/'.github/workflows/kakeibo-production.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    value['jobs']['production']['env']['OTHER_FINANCIAL_PERMISSION'] = 'true'
+    assert workflow_without_receipt_delta(value) != BASE_WORKFLOW

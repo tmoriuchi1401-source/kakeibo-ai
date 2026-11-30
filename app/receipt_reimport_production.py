@@ -127,6 +127,10 @@ def run_reimport(store, *, pipeline, db, load_source, verify_source, apply, oper
     attempted=0
     for source in manifest["sources"]:
         sid=source["source_id"]
+        if any(r['source']['source_id']==sid or r['source']['sha256']==source['sha256']
+               for r in store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
+            counts['unchanged']+=1
+            continue  # A new owner/UUID never reopens this source's old AI path.
         record=deepcopy(store.value["records"][sid])
         if record["phase"]=="held":
             counts["privacy_held"]+=1
