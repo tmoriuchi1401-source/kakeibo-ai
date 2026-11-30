@@ -12,6 +12,23 @@ AGENTS.mdは最新mainのカード承認境界を含む内容を保持した。
 新規サービス、認証機構、Drive資源、workflow、金融有効化flagは追加していない。
 既存試験の再dispatchもしていない。
 
+## 共有銀行契約の固定比較
+
+初回の全体CIは、共有workflow/production_flowのreceipt専用差分によって銀行の固定コードSHA
+2検査が停止した。無関係なテスト失敗として除外せず、候補の昇格を停止して差分を精査した。
+`tests/test_review_bank_boundary.py`は承認済みmain `dbdf9b4`のGit objectから採取した
+固定基準と、全7契約ファイルを比較する。5ファイルは同一、残る2ファイルも次の追加だけを
+取り除いた構造が基準と一致することを要求する。
+
+- 共有workflow: 既存owner receipt OAuthとbindingの2設定のみ。schedule/権限/銀行設定は同一。
+- production_flow: receipt以外/previewから新tokenを除去し、receipt Applyだけへ現在の
+  private parent attemptを渡す2条件分岐。銀行/cardを含むその他全構造は同一。
+
+銀行分岐・schedule・追加権限の変化をこの比較で隠せないことも検証する。
+この固定比較と既存銀行/card回帰を伴う候補SHA `ddd7355b...`の追加をDraft差分に明示する。
+これは公開mainや本番の承認済み一覧更新ではなく、後続のmain/配備承認対象の一部。
+過去の固定業務記録、署名証拠、UNKNOWN、金融許可、原本保持、検査条件は変更しない。
+
 | 用途 | 再利用する正本・検証・処理 | 統合で残る接続 |
 |---|---|---|
 | 一般レシート | #205の1行・商品枠・登録1チェック、receipt_review_cases、receipt_hosted、NativeReceiptWriter | 本番binding・配備・承認済み金融接続と独立readback |

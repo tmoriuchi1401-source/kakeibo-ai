@@ -19,6 +19,10 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # PR227 Draft candidate: receipt-only shared env/parent-attempt wiring.
+    # Exact bank/card remainder is checked against reviewed main dbdf9b4 by
+    # test_review_bank_boundary; main/deployment approval is still required.
+    'ddd7355bff76065f46740f65391262428bb4cd10ed00aa7c6f649a9c2fe8a54b',
     # PR223: Amazon-only bounded diagnostics; bank control/write paths unchanged.
     'c7a12abbfc7314e135d08e6b66330bc5ce2239f4ff22242f93322eafc8082a74',
     # PR222: allowlisted auto_expense diagnostics only; bank control/write paths unchanged.
