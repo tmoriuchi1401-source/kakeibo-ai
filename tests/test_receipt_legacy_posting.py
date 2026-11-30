@@ -46,7 +46,7 @@ class LegacyLedger(Ledger):
         if self.after_change: self.after_change(self.calls)
 
 
-def setup_legacy(monkeypatch, *, apply=True):
+def setup_legacy(monkeypatch, *, apply=True, installed=True):
     runtime, transport, ai, port, _, args, parent = native(monkeypatch, apply=apply)
     value = fixture()
     case = prepare(value)['cases'][0]
@@ -71,10 +71,11 @@ def setup_legacy(monkeypatch, *, apply=True):
     runtime.duplicate_check = lambda s, p: check_duplicates(db, s['source_id'], p)
     args.update(sources=runtime.sources, duplicate_check=runtime.duplicate_check)
     whole = deepcopy(runtime.owner.store.value)
-    whole[KEY]['records'][sid] = dict(state='review', source=source, entry=entry,
-        parsed=deepcopy(case['evidence']['analysis']['parsed']), legacy=proof)
-    runtime.owner.store.save(whole)
-    port.intake(entry, row)
+    if installed:
+        whole[KEY]['records'][sid] = dict(state='review', source=source, entry=entry,
+            parsed=deepcopy(case['evidence']['analysis']['parsed']), legacy=proof)
+        runtime.owner.store.save(whole)
+        port.intake(entry, row)
     runtime.owner.read()  # Validate the actual persisted legacy envelope.
     return runtime, transport, ai, port, db, args, parent, case
 
@@ -251,3 +252,84 @@ def test_financial_flag_change_does_not_post_an_old_unposted_legacy_request(monk
     with pytest.raises(StateError, match='replay'):
         runtime.register(rid)
     assert db.calls == 0
+
+
+def migration(monkeypatch):
+    runtime, transport, ai, port, db, args, parent, case = setup_legacy(monkeypatch,apply=False,installed=False)
+    runtime.legacy_migration = True
+    runtime.pdf_owner_check = lambda source: True
+    args.update(legacy_migration=True,pdf_owner_check=runtime.pdf_owner_check)
+    return runtime, transport, ai, port, db, args, parent, case
+
+
+def test_explicit_legacy_staging_uses_same_google_owner_and_preserves_all_evidence(monkeypatch):
+    runtime, transport, ai, port, db, args, _, case = migration(monkeypatch)
+    before = deepcopy(db.rows)
+    result = runtime.stage_legacy(case)
+    sid = case['entry']['source']['source_id']
+    record = restored(runtime, transport, args).owner.read()['records'][sid]
+    assert record['state'] == 'review' and record['legacy']['evidence'] == case['evidence']
+    assert record['parsed'] == case['evidence']['analysis']['parsed'] and record['entry'] == case['entry']
+    assert port.row == case['row'] and port.intakes == 1 and port.registrations == 0
+    assert result['status'] == 'needs_review' and result['financial_write_count'] == 0
+    assert db.rows == before and db.calls == ai.analyze_receipt.call_count == 0
+    with pytest.raises(StateError,match='historical_owner_conflict'): runtime.stage_legacy(case)
+    assert port.intakes == 1 and db.rows == before
+
+
+@pytest.mark.parametrize('change', ['disabled','financial_on','old_note','draft_note','draft_register','held',
+                                   'old_owner','pdf_owner','unknown_pdf_owner'])
+def test_staging_denies_changed_or_unauthorized_cases_before_reservation(monkeypatch, change):
+    runtime, _, ai, port, db, _, _, case = migration(monkeypatch)
+    if change == 'disabled': runtime.legacy_migration = False
+    elif change == 'financial_on': runtime.owner.store.value[KEY]['financial_write_enabled'] = True
+    elif change == 'old_note': db.rows['要確認'][1][15] = 'Changed owner note'
+    elif change == 'draft_note': case['row'][7] = 'Other note'
+    elif change == 'draft_register': case['row'][8] = 'register:' + case['entry']['request_id']
+    elif change == 'held': case.update(state='hold',reasons=['evidence_missing'])
+    elif change == 'old_owner': runtime.owner.store.value.setdefault('confirmation_items',{})['old'] = dict(source=case['entry']['source'])
+    elif change == 'pdf_owner': runtime.pdf_owner_check = lambda s: False
+    else: runtime.pdf_owner_check = None
+    before = deepcopy(runtime.owner.store.value)
+    with pytest.raises((StateError,ValueError)): runtime.stage_legacy(case)
+    assert runtime.owner.store.value == before
+    assert port.intakes == db.calls == ai.analyze_receipt.call_count == 0
+
+
+@pytest.mark.parametrize('delivered', [False, True])
+def test_legacy_staging_response_unknown_keeps_intent_and_never_reinstalls(monkeypatch, delivered):
+    runtime, transport, ai, port, db, args, _, case = migration(monkeypatch)
+    original = port.intake
+    def lost(*args):
+        if delivered: original(*args)
+        raise TimeoutError('synthetic intake response loss')
+    port.intake = lost
+    with pytest.raises(TimeoutError): runtime.stage_legacy(case)
+    with pytest.raises(StateError,match='unknown_no_retry'): restored(runtime, transport, args)
+    with pytest.raises(StateError,match='unknown_no_retry'): runtime.stage_legacy(case)
+    assert port.intakes == int(delivered) and db.calls == ai.analyze_receipt.call_count == 0
+
+
+def test_old_input_change_after_reservation_stops_before_new_intake(monkeypatch):
+    runtime, transport, _, port, db, args, _, case = migration(monkeypatch)
+    save = runtime.owner.store.save
+    def changed(value):
+        save(value)
+        db.rows['要確認'][1][15] = 'Concurrent owner note'
+    runtime.owner.store.save = changed
+    with pytest.raises(StateError,match='target_changed'): runtime.stage_legacy(case)
+    assert port.intakes == db.calls == 0 and db.rows['要確認'][1][15] == 'Concurrent owner note'
+    with pytest.raises(StateError,match='unknown_no_retry'): restored(runtime, transport, args)
+
+
+def test_legacy_staging_reuses_actual_script_intake_without_new_tabs_or_dispatch(monkeypatch):
+    from test_receipt_hosted_connection import ScriptReview
+    runtime, _, _, _, db, _, _, case = migration(monkeypatch)
+    port = ScriptReview(http_ports=True)
+    runtime.review = port
+    result = runtime.stage_legacy(case)
+    assert result['financial_write_count'] == db.calls == 0
+    assert port.state['ui'][0][7] == case['evidence']['review_row'][15]
+    assert port.state['ui'][0][8] == 'ready:' + case['entry']['request_id']
+    assert len(port.state['cases']) == 2 and len(port.state['requests']) == 1
+    assert port.calls == ['intake','lookup']

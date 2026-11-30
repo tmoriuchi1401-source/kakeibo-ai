@@ -65,6 +65,7 @@ def test_native_factory_is_connected_but_apply_cannot_be_enabled_by_environment(
     assert any(isinstance(n.func, ast.Name) and n.func.id == 'open_review' for n in calls)
     assembly = next(n for n in calls if isinstance(n.func, ast.Name) and n.func.id == 'HostedReceiptPipeline')
     assert next(k.value for k in assembly.keywords if k.arg == 'native_apply').value is False
+    assert next(k.value for k in assembly.keywords if k.arg == 'legacy_migration').value is False
     for path in ('app/receipt_hosted_review.py', 'apps-script/receipt-validation/Hosted.gs',
                  'apps-script/receipt-validation/Sheets.gs'):
         source = (ROOT/path).read_text(encoding='utf-8')

@@ -39,6 +39,10 @@ def context(case, before):
     if (case.get('state') != 'prepared' or case.get('reasons') or case.get('entry') is None
             or case.get('evidence_digest') != digest(case['evidence'])):
         raise StateError('receipt_legacy_prepared_evidence_required')
+    from .receipt_review_migration import draft_row
+    if (case.get('legacy_id') != case['entry']['case_id']
+            or case.get('row') != draft_row(case['entry'], case['evidence'])):
+        raise StateError('receipt_legacy_draft_changed')
     value = dict(schema=SCHEMA, source=deepcopy(case['entry']['source']), before=deepcopy(before),
                  evidence=deepcopy(case['evidence']), entry=deepcopy(case['entry']))
     validate_context(value, value['source'])

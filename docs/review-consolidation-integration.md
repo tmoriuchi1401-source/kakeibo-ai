@@ -66,7 +66,12 @@ Google側の状態更新、AI、authority、記帳、原本操作は行わない
   そろう場合だけ完了。既存のGoogle busy/request-startedフェンスを維持する。
 - financial OFFの未記帳結果は、後日のflag変更だけでは再実行しない。
 
-実Googleへの移行手順は未接続。合成テストでの接続成功は本番記帳・実移行の証明ではない。
+`HostedReceiptPipeline.stage_legacy`は同じGoogle ownerとScriptLockのintakeを使う。
+既定OFFの明示的な移行モードと金融OFF、既存native権限、原本と旧会計行の再照合、
+既存所有権/PDF ownershipの独立確認を要求する。UI設置前にGoogle側へbusy意図を保存し、
+設置応答不明は新しいUUIDでやり直さない。下書き・証跡を保持し、登録や金融書込みは行わない。
+本番factoryは移行を有効化せず、環境変数による有効化経路もない。
+合成テストでの接続成功は本番記帳・実移行の証明ではない。
 
 ## 同じ案件の結果とUNKNOWN
 

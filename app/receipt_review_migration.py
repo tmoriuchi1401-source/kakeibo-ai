@@ -25,6 +25,18 @@ FIELDS = {'schema', 'review_rows', 'import_rows', 'candidate_rows', 'analyses',
           'total_confirmations', 'expected_review_ids'}
 
 
+def draft_row(entry, evidence):
+    """Rebuild only the unregistered draft, preserving bound owner evidence."""
+    row = make_row(entry)
+    row[7] = evidence['review_row'][15]
+    confirmation = evidence['total_confirmation']
+    if (type(confirmation) is dict and confirmation.get('source') == entry['source']
+            and confirmation.get('amount') == entry['import_row'][6]
+            and type(confirmation.get('provenance')) is str and confirmation['provenance']):
+        row[-1] = True
+    return row
+
+
 def prepare(snapshot):
     """Return complete, non-mutating case plans; do not silently skip holds.
 
@@ -113,16 +125,9 @@ def prepare(snapshot):
             if not issues:
                 try:
                     entry = make_case(current, imported, candidates, source['categories'], source['rules'])
-                    row = make_row(entry)
                     # New row is an unregistered draft. Preserve the old note;
                     # keep the full old judgment/input/result in evidence.
-                    row[7] = review[15]
-                    confirmation = evidence['total_confirmation']
-                    if (type(confirmation) is dict and confirmation.get('source') == current
-                            and confirmation.get('amount') == imported[6]
-                            and type(confirmation.get('provenance')) is str
-                            and confirmation['provenance']):
-                        row[-1] = True
+                    row = draft_row(entry, evidence)
                 except (ValueError, TypeError, KeyError, AttributeError):
                     issues.append('existing_review_contract_rejected')
                     entry, row = None, None

@@ -103,7 +103,8 @@ class IsolatedReceiptWriter:
 
 class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
-                 writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None):
+                 writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
+                 legacy_migration=False):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -113,6 +114,65 @@ class HostedReceiptPipeline:
         self.writer, self.duplicate_check = writer, duplicate_check
         self.native_apply = native_apply
         self.pdf_owner_check = pdf_owner_check
+        # No environment-variable activation. The production factory does not
+        # opt in; real migration is a separately approved operation.
+        self.legacy_migration = legacy_migration
+
+    def stage_legacy(self, case):
+        """Install one verified draft through the existing durable owner/lock.
+
+        No accounting, original operation, AI, old judgment clearing or request
+        registration. A failed intake retains busy intent and cannot be retried.
+        """
+        from .receipt_hosted_writer import NativeReceiptWriter
+        from . import receipt_legacy_posting as legacy
+        from .receipt_reimport_production import target_snapshot
+        if (self.legacy_migration is not True or self.native_apply
+                or type(self.writer) is not NativeReceiptWriter or self.review is None):
+            raise StateError('receipt_legacy_migration_disabled')
+        state = self.owner.read()
+        if state['financial_write_enabled']:
+            raise StateError('receipt_legacy_migration_requires_financial_off')
+        entry = case.get('entry')
+        if entry is None:
+            raise StateError('receipt_legacy_prepared_evidence_required')
+        source = source_identity(entry['source'])
+        sid = source['source_id']
+        if any(r['source']['source_id'] == sid or r['source']['sha256'] == source['sha256']
+               for r in state['records'].values()):
+            raise StateError('receipt_hosted_historical_owner_conflict')
+        whole = self.owner.store.value
+        historical = list(whole.get('confirmation_items', {}).values())
+        historical += whole.get('manifest', {}).get('sources', [])
+        if sid in whole.get('records', {}) or any(
+                (r.get('source', r).get('source_id') == sid
+                 or r.get('source', r).get('sha256') == source['sha256']) for r in historical):
+            raise StateError('receipt_hosted_historical_owner_conflict')
+        if self.pdf_owner_check is None or self.pdf_owner_check(source) is not True:
+            raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
+        self.writer.authority.check()
+        self._fresh(source)
+        view = legacy.ConfirmationView(self.writer.db, self.writer.readers)
+        before = target_snapshot(legacy.planner(view).tables(), sid)
+        proof = legacy.context(case, before)
+        parsed = ReceiptResult.model_validate(case['evidence']['analysis']['parsed'])
+        if self.writer.legacy_requires_review(parsed, source, proof):
+            raise StateError('receipt_legacy_native_review_required')
+        record = dict(source=source, state='review_started', entry=deepcopy(entry),
+                      parsed=deepcopy(case['evidence']['analysis']['parsed']), legacy=proof)
+        state['records'][sid] = record
+        self.owner.save(state)
+        # Repeat native evidence/source checks after the durable reservation.
+        self.writer.authority.check()
+        self._fresh(source)
+        legacy.checked_plan(self.writer.db, self.writer.readers, parsed, source, proof)
+        self.review.intake(entry, deepcopy(case['row']))
+        if self.review.lookup_source(sid, source['sha256']) != entry:
+            raise StateError('receipt_hosted_review_readback_unknown')
+        record['state'] = 'review'
+        self.owner.save(state)
+        return dict(status='needs_review', accounting_readback_complete=False,
+                    financial_write_count=0, case_id=entry['case_id'])
 
     def _fresh(self, source):
         if self.verify_source(deepcopy(source)) is not True:
@@ -450,4 +510,5 @@ def open_pipeline(settings, pipeline, sources, env):
             return False  # Hold this PDF only; no whole-document AI fallback.
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
-                                 native_apply=False, pdf_owner_check=pdf_owner_check)
+                                 native_apply=False, pdf_owner_check=pdf_owner_check,
+                                 legacy_migration=False)
