@@ -4,6 +4,8 @@
  * No GitHub credential, public run identifier, permit issuer or financial API.
  */
 function receiptHostedResult_(r) {
+  if(r.state==='記帳照合中')return r.financial_write_count===null && !Object.prototype.hasOwnProperty.call(r,'exact_readback') &&
+    /^[a-f0-9]{64}$/.test(r.plan_digest) && Array.isArray(r.issues) && r.issues.length===0;
   return r.state==='記帳済み' ? Number.isSafeInteger(r.financial_write_count) && r.financial_write_count>0 &&
     r.exact_readback===true && /^[a-f0-9]{64}$/.test(r.plan_digest) && r.issues.length===0 : r.financial_write_count===0;
 }
@@ -35,10 +37,11 @@ function receiptHostedStart() {
 function receiptHostedBackend(command) {
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_(); // Effective owner + exact Script/book binding.
-    if(!command || !['status','lookup','pending','read','intake','claim','finish','rearm'].includes(command.action))
+    if(!command || !['status','lookup','pending','read','intake','claim','writing','finish','rearm'].includes(command.action))
       throw Error('hosted_command_forbidden');
     const allowed={status:['action'],lookup:['action','source_id','sha256'],pending:['action'],
       read:['action','request_id'],intake:['action','entry','row'],claim:['action','request_id','before'],
+      writing:['action','request_id','before','result'],
       finish:['action','request_id','before','result'],rearm:['action','request_id','before','entry']};
     if(Object.keys(command).sort().join(',')!==allowed[command.action].sort().join(','))throw Error('hosted_command_shape');
     const acceptance=()=>{

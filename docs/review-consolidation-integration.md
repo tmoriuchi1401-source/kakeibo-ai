@@ -15,7 +15,7 @@ AGENTS.mdは最新mainのカード承認境界を含む内容を保持した。
 | 用途 | 再利用する正本・検証・処理 | 統合で残る接続 |
 |---|---|---|
 | 一般レシート | #205の1行・商品枠・登録1チェック、receipt_review_cases、receipt_hosted、NativeReceiptWriter | 本番binding・配備・承認済み金融接続と独立readback |
-| 旧要確認 | receipt_review_migration → 同じmake_case / make_row | 原本版と保存候補の確定、旧会計行を扱う既存confirmation writerへの接続 |
+| 旧要確認 | receipt_review_migration → 同じmake_case / make_row → receipt_legacy_posting → 既存ReceiptConfirmation writer | 原本版と保存候補の確定、承認後のGoogle永続移行・本番接続 |
 | 医療 | ReceiptConfirmationの完全手入力と既存native validator / writer | 共通確認行からのpurpose付き受付。一般の候補・AI・writerに流さない |
 | PDF | 既存page / Unit registry、pdf_intake_runner、目的別検証・writer | 共通確認行への構造・種類・Unit入力の接続。構造確定と記帳権限を分離 |
 | 金銭照合 | daily_money_review / amazon_money_runtimeの既存要求・Google永続結果 | 共通入口から同じ固定ID要求へ接続。receipt総額記帳には変換しない |
@@ -48,9 +48,38 @@ Google側の状態更新、AI、authority、記帳、原本操作は行わない
 実移行時には同じ原本と旧snapshotを独立再読取りし、既存Google storeへ意図を保存してから
 同一ScriptLock経路で案件を設置し、旧入力・新下書き・履歴を読戻す必要がある。
 
-既存NativeReceiptWriterの新規append契約は、すでに取込IDがある旧案件を拒否する。
-この重複防止を迂回しない。旧案件はReceiptConfirmationの既存行更新計画・読戻し契約との
-明示的な接続が別途必要で、事前準備だけを本番記帳完成とは扱わない。
+## 旧会計行への接続（独立合成検証）
+
+既存NativeReceiptWriterの新規append契約は、すでに取込IDがある旧案件を引き続き拒否する。
+明示的なlegacy envelopeに限り、ReceiptConfirmationの既存`_plan` / `_write_accounting_plan`
+を再利用する。新しい金融writerや総額1明細への変換は作らない。
+
+- 保存解析・候補・原本版・旧取込行・レシート行・本人判断を結合し、既存支出がある案件は拒否。
+- 新登録前の旧判断・メモは変更しない。既存plannerの本人判断保護は、同一の凍結旧行がある
+  legacy接続だけでその行を保持したまま利用し、他の呼出しでは従来通り拒否する。
+- 登録1回の固定snapshotを再検証し、既存レシート/取込行を更新、商品別支出だけを追加する。
+  新規receipt/importを重ねず、旧時刻と未解決でない注記を保持する。
+- 各操作直前に権限・Google意図・原本・登録snapshot・旧判断、完全な書込み済prefixを再検証。
+  読戻しでは対象差分を戻した値/数式のdigestが操作前の会計範囲と一致することを要求する。
+  更新先の数式を上書きせず、他の行の変更・重複・欠落・並べ替え中の座標変化で停止する。
+- 部分書込みや応答不明後に欠けた行を埋めない。最終応答喪失も完全readbackと最終権限照合が
+  そろう場合だけ完了。既存のGoogle busy/request-startedフェンスを維持する。
+- financial OFFの未記帳結果は、後日のflag変更だけでは再実行しない。
+
+実Googleへの移行手順は未接続。合成テストでの接続成功は本番記帳・実移行の証明ではない。
+
+## 同じ案件の結果とUNKNOWN
+
+Native記帳前に既存ScriptLock受信側へ`記帳照合中`を1回保存・読戻しする。
+この状態は`financial_write_count: null`で、件数0や金融権限を主張しない。
+採用済みの結果表示式は既存の「結果不明・照合待ち」へ倒れるため、画面配置・式・下書きを
+変更せず、runner消失後にも「未記帳」と誤表示しない。
+markerの結果不明時は金融書込み0で停止。記帳後は同じrequest/snapshot/planの完全読戻しが
+ある場合だけ既存finishで`記帳済み`を表示する。異なるplan、marker省略、再送は拒否する。
+UNKNOWNのrearm・記帳再試行・原本移動は行わない。
+
+この受信契約はScript本体との同時配備が必要。旧受信側のままではmarkerを拒否して
+金融書込み前に停止する。実Script上書き・配備・金融有効化は別途の本番承認対象。
 
 ## 廃止の順序
 

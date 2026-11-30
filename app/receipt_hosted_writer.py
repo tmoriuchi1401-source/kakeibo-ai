@@ -56,11 +56,14 @@ class NativeReceiptWriter:
         self.db, self.authority, self.clock = db, authority, clock
         self.readers = readers or LedgerReader(db)
 
-    def prepare(self, parsed, source, link):
+    def prepare(self, parsed, source, link, *, legacy=None):
         self.authority.check()
         categories = self.db.categories()
         if parsed.transaction_kind != 'purchase' or not validate_receipt_result(parsed, categories)[0]:
             raise StateError('receipt_native_validation_failed')
+        if legacy is not None:
+            from .receipt_legacy_posting import prepare
+            return prepare(self.db, self.readers, parsed, source, legacy, stamp=self.clock())
         check_duplicates(self.db, source['source_id'], parsed)
         before = read_ledger(self.readers)
         stamp = self.clock()
@@ -73,22 +76,33 @@ class NativeReceiptWriter:
 
     def reconcile(self, plan):
         self._binding(plan)
+        if plan.get('mode') == 'receipt-legacy-confirmation-v1':
+            from .receipt_legacy_posting import outcome as legacy_outcome
+            return legacy_outcome(self.readers, plan)
         return outcome(self.readers, plan, plan)
+
+    def legacy_requires_review(self, parsed, source, legacy):
+        from .receipt_legacy_posting import requires_review
+        return requires_review(self.db, self.readers, parsed, source, legacy)
 
     def _binding(self, plan):
         if plan.get('digest') != digest({k: v for k, v in plan.items() if k != 'digest'}):
             raise StateError('receipt_native_plan_changed')
 
     def apply(self, plan, *, verify_intent):
-        """No retries, updates, gap filling or permission derived from a flag.
+        """No retries, gap filling or permission derived from a flag.
 
         The caller must have persisted this exact plan before reaching here.
-        On any append error, stop the materializer and reconcile the entire
+        Ordinary plans remain append-only. Explicit migrated legacy plans use
+        the existing confirmation updater through their scoped adapter.
+        On any write error, stop the materializer and reconcile the entire
         ledger, including old values/formulas, instead of sending another row.
         """
         self._binding(plan)
         self.authority.check()
         verify_intent(plan)
+        if plan.get('mode') == 'receipt-legacy-confirmation-v1':
+            return self._apply_legacy(plan, verify_intent)
         if self.reconcile(plan)[0] != 'not_written':
             raise StateError('receipt_native_reconciliation_required')
         from .models import ReceiptResult
@@ -101,18 +115,71 @@ class NativeReceiptWriter:
         # Recheck native permissions, durable intent and source immediately
         # before EVERY append, retaining the existing exact-prefix fence.
         original_append = scoped.append
+        guard_failed = False
+        def guard():
+            nonlocal guard_failed
+            try:
+                self.authority.check()
+                verify_intent(plan)
+            except Exception:
+                guard_failed = True
+                raise
         def append(title, rows):
-            self.authority.check()
-            verify_intent(plan)
+            guard()
             original_append(title, rows)
         scoped.append = append
         try:
             ReceiptPipeline(scoped, None, clock=lambda: plan['stamp'])._materialize_result(
                 parsed, plan['source']['source_id'], plan['link'], [])
         except Exception:
-            if self.reconcile(plan)[0] != 'written':
+            if guard_failed or self.reconcile(plan)[0] != 'written':
                 raise StateError('receipt_native_write_unknown') from None
+        # A lost final response may reconcile, but cannot skip the final
+        # authority/source/snapshot check or turn a revoked grant into success.
+        try:
+            guard()
+        except Exception:
+            raise StateError('receipt_native_write_unknown') from None
         state, fingerprint = self.reconcile(plan)
         if state != 'written':
             raise StateError('receipt_native_exact_readback_required')
         return dict(ledger_digest=fingerprint, plan_digest=plan['digest'], exact_readback=True)
+
+    def _apply_legacy(self, plan, verify_intent):
+        from . import receipt_legacy_posting as legacy
+        from .models import ReceiptResult
+        if self.reconcile(plan)[0] != 'not_written':
+            raise StateError('receipt_native_reconciliation_required')
+        parsed = ReceiptResult.model_validate(plan['parsed'])
+        if (self.db.categories() != [tuple(c) for c in plan['categories']]
+                or not validate_receipt_result(parsed, self.db.categories())[0]):
+            raise StateError('receipt_native_categories_changed')
+        fresh = legacy.prepare(self.db, self.readers, parsed, plan['source'], plan['legacy'], stamp=plan['stamp'])
+        if digest(fresh) != digest(plan):
+            raise StateError('receipt_legacy_plan_changed')
+        guard_failed = False
+        def guard():
+            nonlocal guard_failed
+            try:
+                self.authority.check()
+                verify_intent(plan)
+                legacy.verify_review(self.db, self.readers, plan['legacy'])
+            except Exception:
+                guard_failed = True
+                raise
+        try:
+            legacy.apply(self.db, self.readers, plan, before_change=guard)
+        except Exception:
+            if guard_failed:
+                raise StateError('receipt_legacy_guard_failed') from None
+            if self.reconcile(plan)[0] != 'written':
+                raise StateError('receipt_native_write_unknown') from None
+        try:
+            guard()
+        except Exception:
+            raise StateError('receipt_legacy_guard_failed') from None
+        state, fingerprint = self.reconcile(plan)
+        if state != 'written':
+            raise StateError('receipt_native_exact_readback_required')
+        return dict(ledger_digest=fingerprint, plan_digest=plan['digest'], exact_readback=True,
+                    write_count=len(plan['steps']))

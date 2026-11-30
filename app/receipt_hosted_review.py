@@ -27,7 +27,7 @@ class OwnerReviewPort:
         self.deployment_id = deployment_id
 
     def rpc(self, action, **data):
-        if action not in {'lookup', 'pending', 'read', 'intake', 'claim', 'finish', 'rearm', 'status'}:
+        if action not in {'lookup', 'pending', 'read', 'intake', 'claim', 'writing', 'finish', 'rearm', 'status'}:
             raise StateError('receipt_review_command_forbidden')
         response = self.session.post(
             'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
@@ -48,6 +48,7 @@ class OwnerReviewPort:
     def read(self, rid): return self.rpc('read', request_id=rid)
     def intake(self, entry, row): return self.rpc('intake', entry=entry, row=row)
     def claim(self, rid, before): return self.rpc('claim', request_id=rid, before=before)
+    def writing(self, rid, before, result): return self.rpc('writing', request_id=rid, before=before, result=result)
     def finish(self, rid, before, result): return self.rpc('finish', request_id=rid, before=before, result=result)
     def rearm(self, rid, before, entry): return self.rpc('rearm', request_id=rid, before=before, entry=entry)
 

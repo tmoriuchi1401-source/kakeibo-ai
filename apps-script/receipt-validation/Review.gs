@@ -393,7 +393,7 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   if(command.action==='status')return {enabled:c.enabled,
     stopped:!!PropertiesService.getScriptProperties().getProperty(REVIEW_STOP),
     case_count:entries.length,request_count:table.length-1,
-    processing_count:table.slice(1).filter(r=>r[7]==='検証中').length,financial_write_count:0};
+    processing_count:table.slice(1).filter(r=>['検証中','記帳照合中'].includes(r[7])).length,financial_write_count:0};
   if(command.action==='lookup')return entries.slice().reverse().find(e=>e.source.source_id===command.source_id || e.source.sha256===command.sha256) || null;
   if(command.action==='pending')return table.slice(1).filter(r=>r[7]==='受付済み').map(r=>r[0]);
   if(command.action==='read') {
@@ -434,12 +434,16 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
     if(authority)authority.acceptance();
     else receiptSheetsAcceptance_(c,PropertiesService.getScriptProperties());
     tail=['検証中','',new Date().toISOString()];
-  } else if(command.action==='finish' && before[7]==='検証中') {
+  } else if((command.action==='writing' && before[7]==='検証中') ||
+            (command.action==='finish' && ['検証中','記帳照合中'].includes(before[7]))) {
     const result=command.result;
-    if(!['検証済み・未記帳','修正が必要','保留','記帳済み'].includes(result.state) || result.request_id!==before[0] ||
+    const allowed=command.action==='writing'?['記帳照合中']:before[7]==='記帳照合中'?['記帳済み']:['検証済み・未記帳','修正が必要','保留'];
+    if(!allowed.includes(result.state) || result.request_id!==before[0] ||
        result.snapshot_digest!==before[6] || result.posting_authority!==false || !receiptHostedResult_(result) ||
        !Array.isArray(result.issues) || result.issues.some(x=>typeof x!=='string' || !/^[a-z0-9_:.-]+$/.test(x)))
       throw Error('review_result_invalid');
+    if(before[7]==='記帳照合中' && result.plan_digest!==JSON.parse(before[8]).plan_digest)
+      throw Error('review_result_plan_changed');
     // Match the existing authority's ensure_ascii=False result format. G's
     // state binding compares Japanese text; snapshots remain ASCII canonical.
     const text=JSON.stringify(Object.fromEntries(Object.keys(result).sort().map(k=>[k,result[k]])));

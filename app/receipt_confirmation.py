@@ -334,7 +334,8 @@ class ReceiptConfirmation:
         return ReceiptResult(date=day,merchant=str(v[1]).strip(),total=int(amount),payment_method=str(v[4]),
             items=[ReceiptItem(name='医療費（本人確認）',amount=int(amount),major_category=category[0],minor_category=category[1])])
 
-    def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None):
+    def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None,
+              protected_review_rows=None):
         if item['kind']=='medical' and automatic:
             raise ValueError('医療費は原本を確認して完全手入力してください')
         source=item['source'];sid=source['source_id'];rid='R-'+sid;iid='receipt:'+sid
@@ -345,7 +346,8 @@ class ReceiptConfirmation:
             raise ValueError('既存取込または支出があるため同一性を再確認してください')
         if any(len(r)>9 and r[0]!=iid and r[9] for r in before['import_rows']):
             raise ValueError('照合済み支払いを保護しています。既存値維持を選ぶか照合を確認してください')
-        if any(any(r[11:17]) for r in before['review_rows']):
+        if any(any(r[11:17]) for r in before['review_rows']) and (
+                protected_review_rows is None or digest(protected_review_rows)!=digest(before['review_rows'])):
             raise ValueError('既存の本人判断を保護しています')
         candidates=[]
         for row in tables['expense_rows']:

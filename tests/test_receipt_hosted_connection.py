@@ -297,7 +297,7 @@ class ScriptReview:
         self.http_ports = http_ports
 
     def call(self, command):
-        self.calls.append(command['action'])
+        self.calls.append(command['command']['action'] if command['action']=='hosted' else command['action'])
         result = script([command], **self.state, drive_bytes=list(RAW), http_ports=self.http_ports)
         self.state = {k: result[k] for k in ('cases','requests','ui','properties')}
         assert result['gateGets'] == 0
@@ -310,6 +310,7 @@ class ScriptReview:
     def read(self, rid): return self.call(hosted('read',request_id=rid))
     def pending(self): return self.call(hosted('pending'))
     def claim(self, rid, before): return self.call(hosted('claim',request_id=rid,before=before))
+    def writing(self, rid, before, result): return self.call(hosted('writing',request_id=rid,before=before,result=result))
     def finish(self, rid, before, result): return self.call(hosted('finish',request_id=rid,before=before,result=result))
     def rearm(self, rid, before, entry): return self.call(hosted('rearm',request_id=rid,before=before,entry=entry))
 
@@ -364,9 +365,86 @@ def test_real_script_hosted_intake_registration_claim_finish_without_pat(monkeyp
     assert claimed['requests'][1][7] == '検証中'
     result = dict(request_id=request[0],snapshot_digest=request[6],state='記帳済み',issues=[],
                   posting_authority=False,financial_write_count=3,exact_readback=True,plan_digest='a'*64)
-    finished = script([hosted('finish',request_id=request[0],before=claimed['requests'][1],result=result)],
+    marker = dict(result,state='記帳照合中',financial_write_count=None)
+    marker.pop('exact_readback')
+    writing = script([hosted('writing',request_id=request[0],before=claimed['requests'][1],result=marker)],
         cases=intake['cases'],requests=claimed['requests'],ui=[row])
+    assert writing['errors'] == []
+    finished = script([hosted('finish',request_id=request[0],before=writing['requests'][1],result=result)],
+        cases=intake['cases'],requests=writing['requests'],ui=[row])
     assert finished['errors'] == [] and finished['requests'][1][7] == '記帳済み'
+
+
+@pytest.mark.parametrize('fault', [('before',1), ('after',1), ('before',3)])
+def test_real_receiver_retains_nonzero_claiming_marker_when_native_result_is_unknown(monkeypatch, fault):
+    runtime, transport, ai, _, db, args, _ = native(monkeypatch, mismatch=True)
+    port = ScriptReview(http_ports=True)
+    runtime.review = args['review'] = port
+    runtime.process_bytes(RAW, 'image/png', SID)
+    rid = port.register_once(100)
+    db.fault = fault
+    with pytest.raises(StateError, match='write_unknown'): runtime.register(rid)
+    row = port.read(rid)['row']
+    marker = json.loads(row[8])
+    assert row[7] == marker['state'] == '記帳照合中'
+    assert marker['financial_write_count'] is None and 'exact_readback' not in marker
+    assert marker['plan_digest'] == runtime.owner.store.value['receipt_hosted_v1']['records'][SID]['native_plan']['digest']
+    assert port.pending() == [] and port.calls.count('writing') == 1 and 'finish' not in port.calls and 'rearm' not in port.calls
+    calls = db.calls
+    with pytest.raises(StateError, match='unknown_no_retry'): restored(runtime, transport, args)
+    assert db.calls == calls and ai.analyze_receipt.call_count == 1
+
+
+@pytest.mark.parametrize('delivered', [False, True])
+def test_lost_writing_marker_response_prevents_all_financial_writes(monkeypatch, delivered):
+    runtime, transport, _, review, db, args, _ = native(monkeypatch, mismatch=True)
+    runtime.process_bytes(RAW, 'image/png', SID)
+    rid = review.register_once()
+    original = review.writing
+    def lost(*args):
+        if delivered: original(*args)
+        raise TimeoutError('synthetic marker response loss')
+    review.writing = lost
+    with pytest.raises(TimeoutError): runtime.register(rid)
+    assert db.calls == review.finishes == 0
+    with pytest.raises(StateError, match='unknown_no_retry'): restored(runtime, transport, args)
+
+
+@pytest.mark.parametrize('lose_response', [False, True])
+def test_revoke_after_final_native_append_cannot_publish_success(monkeypatch, lose_response):
+    runtime, transport, _, review, db, args, parent = native(monkeypatch, mismatch=True)
+    runtime.process_bytes(RAW, 'image/png', SID)
+    rid = review.register_once()
+    original = db.append_raw
+    def append(title, rows):
+        original(title, rows)
+        if db.calls == 3:
+            parent.fail('receipts')
+            if lose_response: raise TimeoutError('synthetic final response loss')
+    db.append_raw = append
+    with pytest.raises(StateError, match='write_unknown'): runtime.register(rid)
+    assert db.calls == 3 and review.finishes == 0 and review.read(rid)['row'][7] == '記帳照合中'
+    with pytest.raises(StateError, match='unknown_no_retry'): restored(runtime, transport, args)
+
+
+def test_writing_marker_cannot_assert_zero_complete_or_change_plan(monkeypatch):
+    runtime, _, _, _, _, _, _ = native(monkeypatch, mismatch=True)
+    port = ScriptReview()
+    runtime.review = port
+    runtime.process_bytes(RAW, 'image/png', SID)
+    rid = port.register_once(100)
+    before = port.claim(rid, port.read(rid)['row'])
+    marker = dict(request_id=rid,snapshot_digest=before[6],state='記帳照合中',issues=[],
+                  posting_authority=False,financial_write_count=None,plan_digest='a'*64)
+    for changes in (dict(financial_write_count=0),dict(exact_readback=True),dict(plan_digest='bad')):
+        with pytest.raises(StateError,match='review_result_invalid'):
+            port.writing(rid,before,dict(marker,**changes))
+        assert port.read(rid)['row'] == before
+    writing = port.writing(rid,before,marker)
+    complete = dict(marker,state='記帳済み',financial_write_count=3,exact_readback=True,plan_digest='b'*64)
+    with pytest.raises(StateError,match='review_result_plan_changed'): port.finish(rid,writing,complete)
+    assert port.read(rid)['row'] == writing
+    with pytest.raises(StateError,match='review_replay_rejected'): port.writing(rid,writing,marker)
 
 
 @pytest.mark.parametrize('kwargs', [dict(owner_override='wrong@example.invalid'),dict(busy=True),

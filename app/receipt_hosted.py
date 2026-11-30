@@ -46,6 +46,14 @@ class ReceiptOwner:
             if (sid != record['source']['source_id'] or record['state'] not in STATES
                     or record['source']['sha256'] in hashes):
                 raise StateError('receipt_hosted_state_invalid')
+            if 'legacy' in record:
+                from .receipt_legacy_posting import validate_context
+                validate_context(record['legacy'], record['source'])
+                if (record['state'] not in {'review_started', 'review', 'held', 'validated_unposted',
+                                           'writer_started', 'publishing', 'posted'}
+                        or record.get('entry', {}).get('baseline_digest') != record['legacy']['entry']['baseline_digest']
+                        or canonical_hash(record['parsed']) != record['legacy']['before']['import_rows'][0][10]):
+                    raise StateError('receipt_hosted_legacy_binding_invalid')
             hashes.add(record['source']['sha256'])
         for rid, record in value['requests'].items():
             request_id(rid)
@@ -202,22 +210,45 @@ class HostedReceiptPipeline:
 
     def _post(self, state, record, parsed, link):
         self._fresh(record['source'])
+        legacy = record.get('legacy')
+        from .receipt_hosted_writer import NativeReceiptWriter
+        if legacy is not None and (not record.get('active_request') or type(self.writer) is not NativeReceiptWriter):
+            raise StateError('receipt_hosted_legacy_registration_required')
         if (not validate_receipt_result(parsed, self.pipeline.db.categories())[0]
-                or self.duplicate_check is not None and self.duplicate_check(record['source'], parsed)):
+                or legacy is None and self.duplicate_check is not None and self.duplicate_check(record['source'], parsed)):
             raise StateError('receipt_hosted_prewrite_revalidation_failed')
         if self.writer is None:
             record['state'] = 'validated_unposted'
             self.owner.save(state)
             return dict(status='skipped', reason='financial_write_off', accounting_readback_complete=False)
-        from .receipt_hosted_writer import NativeReceiptWriter
         if type(self.writer) is NativeReceiptWriter:
-            plan = self.writer.prepare(parsed, record['source'], link)
+            plan = self.writer.prepare(parsed, record['source'], link,
+                                       **({'legacy': legacy} if legacy is not None else {}))
             record.update(native_plan=plan, state='validated_unposted')
             self.owner.save(state)
             if not self.native_apply or state['financial_write_enabled'] is not True:
                 return dict(status='skipped', reason='financial_write_off', accounting_readback_complete=False)
             record['state'] = 'writer_started'
             self.owner.save(state)
+            rid = record.get('active_request')
+            if rid:
+                frozen = self.review.read(rid)
+                if (frozen['entry'] != record['entry'] or frozen['row'][7:9] != ['検証中', '']
+                        or frozen['row'][6] != state['requests'][rid]['snapshot_digest']):
+                    raise StateError('receipt_native_snapshot_changed')
+                # Persist a non-zero-claiming display BEFORE any financial
+                # mutation. A killed runner keeps the existing UI's unknown
+                # fallback, never an assertion that nothing was posted.
+                marker = dict(request_id=rid, snapshot_digest=frozen['row'][6], state='記帳照合中',
+                              issues=[], posting_authority=False, financial_write_count=None,
+                              plan_digest=plan['digest'])
+                writing = self.review.writing(rid, frozen['row'], marker)
+                if (writing[:7] != frozen['row'][:7] or writing[7] != marker['state']
+                        or json.loads(writing[8]) != marker
+                        or self.review.read(rid) != dict(entry=record['entry'], row=writing)):
+                    raise StateError('receipt_hosted_writing_unknown')
+                record['writing_row'] = writing
+                self.owner.save(state)
             def verify_intent(expected):
                 if (self.owner.store.transport.read() != self.owner.store.payload
                         or state['stopped'] or record['state'] != 'writer_started'
@@ -227,7 +258,7 @@ class HostedReceiptPipeline:
                 rid = record.get('active_request')
                 if rid:
                     frozen = self.review.read(rid)
-                    if (frozen['entry'] != record['entry'] or frozen['row'][7:9] != ['検証中', '']
+                    if (frozen['entry'] != record['entry'] or frozen['row'] != record['writing_row']
                             or frozen['row'][6] != state['requests'][rid]['snapshot_digest']):
                         raise StateError('receipt_native_snapshot_changed')
             record['native_readback'] = self.writer.apply(plan, verify_intent=verify_intent)
@@ -235,7 +266,8 @@ class HostedReceiptPipeline:
             record['state'] = 'posted'
             self.owner.save(state)
             return dict(status='imported', accounting_readback_complete=True,
-                        financial_write_count=len(plan['rows']), **record['native_readback'])
+                        financial_write_count=record['native_readback'].get('write_count', len(plan['rows'])),
+                        **record['native_readback'])
         record['state'] = 'writer_started'
         self.owner.save(state)
         record['synthetic_readback'] = self.writer.write(parsed, record['source']['source_id'], link)
@@ -265,10 +297,15 @@ class HostedReceiptPipeline:
             raise StateError('receipt_hosted_registration_binding')
         self._fresh(entry['source'])
         validation = validate_snapshot(snapshot, entry)
-        if self.duplicate_check is not None:
-            parsed_before = ReceiptResult.model_validate(record['parsed'])
-            if self.duplicate_check(entry['source'], parsed_before):
+        parsed_before = ReceiptResult.model_validate(record['parsed'])
+        if 'legacy' in record:
+            from .receipt_hosted_writer import NativeReceiptWriter
+            if type(self.writer) is not NativeReceiptWriter:
+                raise StateError('receipt_hosted_legacy_registration_required')
+            if self.writer.legacy_requires_review(parsed_before, entry['source'], record['legacy']):
                 validation.update(state='保留', issues=['existing_receipt_duplicate'])
+        elif self.duplicate_check is not None and self.duplicate_check(entry['source'], parsed_before):
+            validation.update(state='保留', issues=['existing_receipt_duplicate'])
         state['requests'][rid] = dict(state='started', source_id=entry['source']['source_id'], snapshot_digest=row[6])
         self.owner.save(state)
         claimed = self.review.claim(rid, row)
@@ -298,7 +335,7 @@ class HostedReceiptPipeline:
                           exact_readback=True, plan_digest=posted['plan_digest'])
         record['state'] = 'publishing'
         self.owner.save(state)
-        finished = self.review.finish(rid, claimed, result)
+        finished = self.review.finish(rid, record.get('writing_row', claimed), result)
         actual = self.review.read(rid)
         if (actual != dict(entry=entry, row=finished) or finished[:7] != row[:7]
                 or finished[7] != result['state'] or json.loads(finished[8]) != result):

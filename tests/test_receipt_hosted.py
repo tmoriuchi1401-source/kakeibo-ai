@@ -67,6 +67,11 @@ class Review:
             raise TimeoutError('synthetic lost reply')
         return deepcopy(self.rows[rid]['row'])
 
+    def writing(self, rid, before, result):
+        assert self.rows[rid]['row'] == before
+        self.rows[rid]['row'][7:9] = [result['state'], json.dumps(result)]
+        return deepcopy(self.rows[rid]['row'])
+
 
 def setup(monkeypatch, *, mismatch=False, writer=True, review=True):
     store, transport, old = fixtures()

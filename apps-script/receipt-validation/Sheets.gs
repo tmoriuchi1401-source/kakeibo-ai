@@ -30,7 +30,7 @@ function receiptSheetsCheckRow_(r,hash,allowSinglePagePdf=false) {
   receiptSheetsSource_(s.source,allowSinglePagePdf);
   if(receiptCanonical_(s)!==r[5] || hash(r[5])!==r[6] || s.case_id!==r[1] ||
      !s.source || s.source.source_id!==r[2] || (s.source.version || "")!==r[3] || s.source.sha256!==r[4] ||
-     !['受付済み','検証中','検証済み・未記帳','修正が必要','保留','記帳済み'].includes(r[7]))
+     !['受付済み','検証中','記帳照合中','検証済み・未記帳','修正が必要','保留','記帳済み'].includes(r[7]))
     throw Error('receipt_sheets_row_mismatch');
   if(['受付済み','検証中'].includes(r[7])) {
     if(r[8]!=='') throw Error('receipt_sheets_result_invalid');

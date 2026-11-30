@@ -1,0 +1,242 @@
+"""Scope the existing confirmation planner/writer to one migrated receipt.
+
+No credential, authority or dispatch is created here. The hosted caller still
+needs its native production authority, durable intent and fresh registration.
+The ordinary append-only duplicate guard remains unchanged. Legacy writes use
+ReceiptConfirmation's existing update/append body, with exact prefix/global
+readback around every mutation. Unknown outcomes never permit gap filling.
+"""
+from copy import deepcopy
+from types import SimpleNamespace
+
+from .drive_run_state import StateError
+from .models import ReceiptResult
+from .page_receipt_model import digest
+from .receipt_confirmation import ReceiptConfirmation, same_row
+from .receipt_reimport import _date, _money
+from .receipt_reimport_production import target_snapshot
+from .receipt_review_cases import check_case, source_identity
+from .receipt_review_snapshot import candidate_rows, _same_row
+from .receipt_plan.posting import read_ledger
+from .sheets import HEADERS
+from .review_pipeline import is_reviewable_status
+from .utils import canonical_hash
+
+SCHEMA = 'receipt-legacy-confirmation-v1'
+TABLES = {'receipt_rows': 'レシート', 'import_rows': '取込データ',
+          'expense_rows': '支出明細', 'review_rows': '要確認'}
+
+
+def literal_rows(rows, width):
+    # Google range reads and connector snapshots encode blank cells differently.
+    # Preserve the raw evidence separately; normalize only blank comparison.
+    return [[('' if x is None else x) for x in list(row[:width])]
+            + [''] * max(0, width - len(row)) for row in rows]
+
+
+def context(case, before):
+    """Bind a prepared, unregistered case to exact existing native target rows."""
+    if (case.get('state') != 'prepared' or case.get('reasons') or case.get('entry') is None
+            or case.get('evidence_digest') != digest(case['evidence'])):
+        raise StateError('receipt_legacy_prepared_evidence_required')
+    value = dict(schema=SCHEMA, source=deepcopy(case['entry']['source']), before=deepcopy(before),
+                 evidence=deepcopy(case['evidence']), entry=deepcopy(case['entry']))
+    validate_context(value, value['source'])
+    return value
+
+
+def validate_context(value, source):
+    try:
+        source_identity(source)
+        if (set(value) != {'schema', 'source', 'before', 'evidence', 'entry'}
+                or value['schema'] != SCHEMA or value['source'] != source
+                or set(value['before']) != set(TABLES)):
+            raise ValueError()
+        before, evidence = value['before'], value['evidence']
+        sid, iid = source['source_id'], 'receipt:' + source['source_id']
+        if (len(before['receipt_rows']) != 1 or len(before['import_rows']) != 1
+                or len(before['review_rows']) != 1 or before['expense_rows']
+                or before['receipt_rows'][0][0] != 'R-' + sid
+                or literal_rows(evidence['import_rows'], 12) != literal_rows(before['import_rows'], 12)
+                or literal_rows(before['review_rows'], 22) != literal_rows([evidence['review_row']], 22)
+                or evidence['analysis']['source'] != source or evidence['current_source'] != source):
+            raise ValueError()
+        imported = before['import_rows'][0]
+        parsed = ReceiptResult.model_validate(evidence['analysis']['parsed'])
+        if (imported[0] != iid or imported[2:4] != ['receipt', sid]
+                or not is_reviewable_status(str(imported[8])) or imported[9] not in ('', None)
+                or canonical_hash(evidence['analysis']['parsed']) != imported[10]
+                or parsed.transaction_kind != 'purchase' or parsed.date != _date(imported[4])
+                or parsed.total != _money(imported[6]) or parsed.merchant != imported[5]
+                or parsed.payment_method != imported[7]):
+            raise ValueError()
+        expected = candidate_rows(iid, imported[10], parsed)
+        candidates = evidence['candidate_rows']
+        if len(expected) != len(candidates) or any(not _same_row(a, b) for a, b in zip(candidates, expected)):
+            raise ValueError()
+        original = value['entry']
+        check_case(original)
+        if (original['source'] != source or original['import_row'] != evidence['import_rows'][0]
+                or len(original['candidate_rows']) != len(candidates)
+                or any(not _same_row(a, b) for a, b in zip(original['candidate_rows'], candidates))):
+            raise ValueError()
+        receipt = before['receipt_rows'][0]
+        if (len(receipt) != 9 or _date(receipt[1]) != parsed.date or receipt[2] != parsed.merchant
+                or _money(receipt[3]) != parsed.total or receipt[4] != parsed.payment_method):
+            raise ValueError()
+        review = before['review_rows'][0]
+        if (review[0] != iid or review[3] != 'receipt' or _date(review[2]) != parsed.date
+                or review[4] != parsed.merchant or _money(review[5]) != parsed.total
+                or not is_reviewable_status(str(review[8]))):
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        raise StateError('receipt_legacy_evidence_invalid') from None
+    return value
+
+
+class ConfirmationView:
+    """Read facade over existing accounting columns plus preserved review rows."""
+    def __init__(self, db, readers): self.db, self.readers = db, readers
+    def categories(self): return self.db.categories()
+    def get(self, region):
+        title = region.split('!')[0].strip("'")
+        width = len(HEADERS[title]) if title in {'レシート', '支出明細', '取込データ'} else 22
+        if title == '要確認':
+            rows = self.readers.sheet_rows("'要確認'!A2:V10000", render='FORMULA')
+        else:
+            right = {'レシート': 'I', '支出明細': 'M', '取込データ': 'L'}[title]
+            rows = self.db.get_raw("'" + title + "'!A2:" + right)
+        return [list(row[:width]) + [''] * max(0, width - len(row)) for row in rows]
+
+
+def planner(db):
+    # Only the outer hosted receipt store owns durable intent/completion. The
+    # unchanged confirmation writer's final save is a local projection of it.
+    store = SimpleNamespace(value={'confirmation_items': {}})
+    store.save = lambda value: setattr(store, 'value', deepcopy(value))
+    return ReceiptConfirmation(store, db, lambda *_: None)
+
+
+def checked_plan(db, readers, parsed, source, legacy):
+    validate_context(legacy, source)
+    original = legacy['before']['import_rows'][0]
+    if (parsed.date != _date(original[4]) or parsed.merchant != original[5]
+            or parsed.total != _money(original[6]) or parsed.payment_method != original[7]):
+        raise StateError('receipt_legacy_header_changed')
+    service = planner(ConfirmationView(db, readers))
+    current = target_snapshot(service.tables(), source['source_id'])
+    if current != legacy['before']:
+        raise StateError('receipt_legacy_target_changed')
+    item = dict(kind='normal', source=source, before=deepcopy(current))
+    return service._plan(item, parsed, '', protected_review_rows=current['review_rows'])
+
+
+def requires_review(db, readers, parsed, source, legacy):
+    # Native duplicate checks are kept: only this one existing receipt/import
+    # pair is handled by the existing update contract rather than new append.
+    try:
+        checked_plan(db, readers, parsed, source, legacy)
+        return False
+    except ValueError:
+        return True
+
+
+def verify_review(db, readers, legacy):
+    rows = ConfirmationView(db, readers).get("'要確認'!A2:V")
+    own = [r for r in rows if r and r[0] == legacy['before']['import_rows'][0][0]]
+    if own != legacy['before']['review_rows']:
+        raise StateError('receipt_legacy_review_changed')
+
+
+def prepare(db, readers, parsed, source, legacy, *, stamp):
+    categories = db.categories()
+    # Exact historical judgments are retained as provenance. They are not the
+    # new registration, and are never cleared to trick the old planner.
+    try:
+        rows = checked_plan(db, readers, parsed, source, legacy)
+    except ValueError:
+        raise StateError('receipt_legacy_native_review_required') from None
+    before = read_ledger(readers)
+    steps = []
+    for title, expected in rows:
+        found = [(n, old) for n, old in enumerate(before[0][title][1:], 1) if old and old[0] == expected[0]]
+        if len(found) > 1:
+            raise StateError('receipt_legacy_duplicate_identity')
+        if found:
+            n, old = found[0]
+            old_formula = before[1][title][n]
+            if title == '支出明細' or any(isinstance(x, str) and x.startswith('=') for x in old_formula):
+                raise StateError('receipt_legacy_existing_row_protected')
+            if not same_row(title, old, expected):
+                steps.append(dict(title=title, row=expected, index=n, old=old, old_formula=old_formula, mode='update'))
+        else:
+            if title != '支出明細':
+                raise StateError('receipt_legacy_existing_header_required')
+            steps.append(dict(title=title, row=expected, mode='append'))
+    result = dict(mode=SCHEMA, rows=rows, steps=steps, source=deepcopy(source), parsed=parsed.model_dump(),
+                  legacy=deepcopy(legacy), categories=categories, stamp=stamp,
+                  before_ledger_digest=digest(before))
+    result['digest'] = digest(result)
+    return result
+
+
+def outcome(readers, plan, *, completed=None):
+    """Restore only exact planned changes, then compare every old value/formula."""
+    data, formulas = read_ledger(readers)
+    clean, clean_f = deepcopy(data), deepcopy(formulas)
+    done = []
+    for step in plan['steps']:
+        title, expected = step['title'], step['row']
+        matches = [(n, r) for n, r in enumerate(data[title][1:], 1) if r and r[0] == expected[0]]
+        fmatches = [(n, r) for n, r in enumerate(formulas[title][1:], 1) if r and r[0] == expected[0]]
+        pad = lambda row: list(row) + [''] * max(0, len(HEADERS[title]) - len(row))
+        is_new = (len(matches) == len(fmatches) == 1 and matches[0][0] == fmatches[0][0]
+                  and pad(matches[0][1]) == pad(expected) == pad(fmatches[0][1]))
+        if step['mode'] == 'update':
+            if (len(matches) != 1 or len(fmatches) != 1 or matches[0][0] != step['index']
+                    or fmatches[0][0] != step['index']):
+                raise StateError('receipt_legacy_readback_conflict')
+            is_old = matches[0][1] == step['old'] and fmatches[0][1] == step['old_formula']
+            if not is_new and not is_old:
+                raise StateError('receipt_legacy_readback_conflict')
+            if is_new:
+                clean[title][step['index']] = deepcopy(step['old'])
+                clean_f[title][step['index']] = deepcopy(step['old_formula'])
+        else:
+            if not is_new and (matches or fmatches):
+                raise StateError('receipt_legacy_readback_conflict')
+            if is_new:
+                clean[title] = [r for r in clean[title] if not r or r[0] != expected[0]]
+                clean_f[title] = [r for r in clean_f[title] if not r or r[0] != expected[0]]
+        done.append(is_new)
+    if digest([clean, clean_f]) != plan['before_ledger_digest']:
+        raise StateError('receipt_legacy_unrelated_ledger_changed')
+    if completed is not None and done != [True] * completed + [False] * (len(done) - completed):
+        raise StateError('receipt_legacy_prefix_changed')
+    state = 'written' if done and all(done) else 'not_written' if not any(done) else 'partial'
+    return state, digest([data, formulas])
+
+
+def apply(db, readers, plan, *, before_change):
+    class ScopedConfirmation(ConfirmationView):
+        offset = 0
+        def mutate(self, title, row, mode, number=None):
+            if self.offset >= len(plan['steps']):
+                raise StateError('receipt_legacy_writer_scope')
+            step = plan['steps'][self.offset]
+            if (title != step['title'] or mode != step['mode'] or row != step['row']
+                    or mode == 'update' and number != step['index'] + 1):
+                raise StateError('receipt_legacy_writer_scope')
+            before_change()
+            outcome(readers, plan, completed=self.offset)
+            if mode == 'update': self.db.update_row_raw(title, number, row)
+            else: self.db.append_raw(title, [row])
+            self.offset += 1
+        def update_row_raw(self, title, number, row): self.mutate(title, row, 'update', number)
+        def append_raw(self, title, rows):
+            if len(rows) != 1: raise StateError('receipt_legacy_writer_scope')
+            self.mutate(title, rows[0], 'append')
+    scoped = ScopedConfirmation(db, readers)
+    item = dict(kind='normal', status='pending', source=plan['source'], plan=deepcopy(plan['rows']))
+    planner(scoped)._write_accounting_plan('legacy-native', item)
+    return outcome(readers, plan)
