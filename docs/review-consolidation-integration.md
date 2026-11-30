@@ -99,6 +99,10 @@ entry digestと受付履歴がある場合だけ再利用し、started/UNKNOWN�
 金融的な更新を通らず、金融DBもread-only facadeで構成する。
 Google側の計画と一時planが不一致、またはowner binding/state欠落なら旧経路へ戻さない。
 新しいworkflow・サーバー・認証・Driveファイルは追加せず、定期設定も変更しない。
+PDFの過去所有権照合は同じ会計bookに結合された既存設定・owner/SA ACL・registry anchorを
+再検証し、read-onlyの`open_ownership_registry`で全ページを読む。元のPDF inboxと現在の
+receipt inboxの違いは、原本ID/hashの所有権の有無とは区別する。PDF取込側のfolder gateは
+従来どおり一致を必須とし、この読取りからsource admission・AI・金融・Cloud権限を発行しない。
 現在は実装/合成検証のみ。Script/book/Secret/binding/Google state/dispatchは別承認が必要。
 合成テストでの接続成功は本番記帳・実移行の証明ではない。
 

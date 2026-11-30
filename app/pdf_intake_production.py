@@ -46,26 +46,47 @@ class UnavailableProof:
         raise StateError('pdf_intake_authenticated_connection_required')
 
 
+def _registry_config(env,settings,info):
+    """Existing native config/ledger/ACL binding; no source or authority IO."""
+    from .google_clients import read_only_drive_service,download_drive_file
+    fid=env.get('PDF_INTAKE_CONFIG_FILE_ID','')
+    import re
+    if not re.fullmatch('[A-Za-z0-9_-]{10,150}',fid):raise StateError('pdf_intake_config_missing')
+    reader=read_only_drive_service()
+    meta=reader.files().get(fileId=fid,fields='id,mimeType,parents,owners(emailAddress),permissions(type,role,emailAddress,deleted)').execute(num_retries=0)
+    raw=download_drive_file(fid,reader)
+    if len(raw)>4096:raise StateError('pdf_intake_config_invalid')
+    config=json.loads(raw)
+    if (set(config)!={'schema','registry','origin','spreadsheet_id'} or config['schema']!=CONFIG_SCHEMA
+            or config['spreadsheet_id']!=settings.spreadsheet_id or meta.get('id')!=fid or meta.get('mimeType')!='application/json'
+            or meta.get('parents')!=[config['registry']['folder_id']]):raise StateError('pdf_intake_config_invalid')
+    owner=[o.get('emailAddress') for o in meta.get('owners',[])]
+    if (len(owner)!=1 or digest(owner[0])!=config['registry']['owner_digest']
+            or {(p.get('type'),p.get('role'),p.get('emailAddress')) for p in meta.get('permissions',[]) if not p.get('deleted')}
+            !={('user','owner',owner[0]),('user','writer',info['client_email'])}):raise StateError('pdf_intake_config_acl_changed')
+    return config,reader
+
+
+def open_ownership_registry(env,settings):
+    """Read ALL existing native ownership, even for a different inbox.
+
+    The ledger, configured registry, owner/SA ACL and native anchor stay exact.
+    This is neither source admission nor a PDF automation/Cloud permission.
+    No original, proof client, AI, writer or writable registry is opened here.
+    """
+    from .settings import service_account_source
+    path,info=service_account_source();info=info or json.loads(Path(path).read_bytes())
+    config,_=_registry_config(env,settings,info)
+    io=DriveRegistryIO(config['registry'],info,writable=False)
+    store=RegistryStore(io,io.anchor);store.load()
+    return store
+
+
 class Context:
     def __init__(self,env,settings,db,*,writable,remote_proof=True):
         from .settings import service_account_source
-        from .google_clients import read_only_drive_service,download_drive_file
         path,info=service_account_source();self.info=info or json.loads(Path(path).read_bytes())
-        fid=env.get('PDF_INTAKE_CONFIG_FILE_ID','')
-        import re
-        if not re.fullmatch('[A-Za-z0-9_-]{10,150}',fid):raise StateError('pdf_intake_config_missing')
-        self.reader=read_only_drive_service()
-        meta=self.reader.files().get(fileId=fid,fields='id,mimeType,parents,owners(emailAddress),permissions(type,role,emailAddress,deleted)').execute(num_retries=0)
-        raw=download_drive_file(fid,self.reader)
-        if len(raw)>4096:raise StateError('pdf_intake_config_invalid')
-        config=json.loads(raw)
-        if (set(config)!={'schema','registry','origin','spreadsheet_id'} or config['schema']!=CONFIG_SCHEMA
-                or config['spreadsheet_id']!=settings.spreadsheet_id or meta.get('mimeType')!='application/json'
-                or meta.get('parents')!=[config['registry']['folder_id']]):raise StateError('pdf_intake_config_invalid')
-        owner=[o.get('emailAddress') for o in meta.get('owners',[])]
-        if (len(owner)!=1 or digest(owner[0])!=config['registry']['owner_digest']
-                or {(p.get('type'),p.get('role'),p.get('emailAddress')) for p in meta.get('permissions',[]) if not p.get('deleted')}
-                !={('user','owner',owner[0]),('user','writer',self.info['client_email'])}):raise StateError('pdf_intake_config_acl_changed')
+        config,self.reader=_registry_config(env,settings,self.info)
         from .drive_receipts import normalize_folder_id
         if (config['registry']['inbox_id']!=normalize_folder_id(settings.receipt_drive_folder_id)
                 or config['registry']['processed_id']!=normalize_folder_id(settings.processed_drive_folder_id)):

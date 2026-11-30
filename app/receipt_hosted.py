@@ -535,10 +535,10 @@ def open_pipeline(settings, pipeline, sources, env):
         except StateError:
             return True
     def pdf_owner_check(source):
-        from .pdf_intake_production import Context
+        from .pdf_intake_production import open_ownership_registry
         try:
-            context = Context(env, settings, pipeline.db, writable=False, remote_proof=False)
-            pages = context.store.load()['pages'].values()
+            registry = open_ownership_registry(env, settings)
+            pages = registry.load()['pages'].values()
             return not any(r['page']['source']['source_file_id'] == source['source_id']
                 or r['page']['source']['source_content_hash'] == source['sha256'] for r in pages)
         except Exception:
