@@ -89,7 +89,17 @@ Google側の状態更新、AI、authority、記帳、原本操作は行わない
 既定OFFの明示的な移行モードと金融OFF、既存native権限、原本と旧会計行の再照合、
 既存所有権/PDF ownershipの独立確認を要求する。UI設置前にGoogle側へbusy意図を保存し、
 設置応答不明は新しいUUIDでやり直さない。下書き・証跡を保持し、登録や金融書込みは行わない。
-本番factoryは移行を有効化せず、環境変数による有効化経路もない。
+通常の本番factoryは移行を有効化せず、環境変数による有効化経路もない。
+後続の限定接続では、別承認で既存Google receipt stateへ固定entryとdigestを持つ
+`review_only_plan`を追加した場合だけ、2件以内の完全手入力下書きを設置する。
+この計画は金融OFFを必須とし、同じowner/request/ScriptLockを使う。既設案件は同じ
+entry digestと受付履歴がある場合だけ再利用し、started/UNKNOWNは再試行しない。
+既存の`drive_receipts`実行と親attemptを再利用し、既存preflightのrunner一時planへ
+確認専用であることを伝える。原本走査・AI factory・旧医療writer・原本移動・表示の
+金融的な更新を通らず、金融DBもread-only facadeで構成する。
+Google側の計画と一時planが不一致、またはowner binding/state欠落なら旧経路へ戻さない。
+新しいworkflow・サーバー・認証・Driveファイルは追加せず、定期設定も変更しない。
+現在は実装/合成検証のみ。Script/book/Secret/binding/Google state/dispatchは別承認が必要。
 合成テストでの接続成功は本番記帳・実移行の証明ではない。
 
 ## 同じ案件の結果とUNKNOWN

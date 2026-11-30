@@ -80,12 +80,28 @@ def receipts(settings, *, apply: bool) -> dict:
                 if not os.environ.get('RECEIPT_SCAN_PLAN'):raise RuntimeError('receipt_preflight_required')
                 scan_plan=json.loads(Path(os.environ['RECEIPT_SCAN_PLAN']).read_bytes())
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
+                if scan_plan.get('review_only') is True:
+                    if approved or multipage or scan_plan.get('hosted_receipts') is not True:
+                        raise ValueError('receipt_review_only_scan_invalid')
+                    from .receipt_hosted import open_pipeline
+                    from .receipt_hosted_writer import ReadOnlyFinancialDB
+                    from .receipt_pipeline import ReceiptPipeline
+                    readonly=ReadOnlyFinancialDB(db)
+                    runtime=open_pipeline(settings,ReceiptPipeline(readonly,None),[],dict(os.environ))
+                    if 'review_only_plan' not in runtime.owner.read():
+                        raise ValueError('receipt_review_only_plan_missing')
+                    counts.update(review=runtime.process_pending(),needs_review=runtime.last_staged_count)
+                    return counts  # No AI client/factory, inbox scan, original action or projection.
+            if os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING') and approved is None:
+                raise ValueError('receipt_preflight_required')
             pipeline = make_receipt_pipeline(settings, db, None)
             pipeline.verify_materialization = True
-            if approved is not None and scan_plan.get('hosted_receipts') is True:
+            if approved is not None and (scan_plan.get('hosted_receipts') is True or os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING')):
                 hosted=True
                 from .receipt_hosted import open_pipeline
                 pipeline = open_pipeline(settings, pipeline, approved, dict(os.environ))
+                if 'review_only_plan' in pipeline.owner.read():
+                    raise ValueError('receipt_review_only_scan_required')
                 pipeline.process_pending()
             process_inbox(
                 settings.receipt_drive_folder_id, pipeline,

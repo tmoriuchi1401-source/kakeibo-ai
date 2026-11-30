@@ -32,14 +32,19 @@ class ReceiptOwner:
 
     def read(self):
         value = self.store.value.get(KEY)
-        if (type(value) is not dict or set(value) != {
-                'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}
+        fields={'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}
+        if (type(value) is not dict or set(value) not in (fields,fields|{'review_only_plan'})
                 or value['schema'] != KEY or value['enabled'] is not True
                 or type(value['financial_write_enabled']) is not bool
                 or value['financial_write_enabled'] and not self.financial_apply
                 or type(value['records']) is not dict or type(value['requests']) is not dict
                 or type(value['stopped']) is not bool):
             raise StateError('receipt_hosted_state_missing_or_invalid')
+        if 'review_only_plan' in value:
+            from .receipt_purpose_owner import check_review_only_plan
+            check_review_only_plan(value['review_only_plan'])
+            if value['financial_write_enabled'] or self.financial_apply:
+                raise StateError('receipt_hosted_review_only_requires_financial_off')
         hashes = set()
         for sid, record in value['records'].items():
             source_identity(record['source'])
@@ -118,11 +123,12 @@ class HostedReceiptPipeline:
         self.writer, self.duplicate_check = writer, duplicate_check
         self.native_apply = native_apply
         self.pdf_owner_check = pdf_owner_check
-        # No environment-variable activation. The production factory does not
-        # opt in; real migration is a separately approved operation.
+        # No environment-variable activation. The factory admits staging only
+        # with the separately approved, typed plan in the existing Google store.
         self.legacy_migration = legacy_migration
         self.purpose_services = purpose_services
         self.source_owner_check = source_owner_check
+        self.last_staged_count = 0
 
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
@@ -451,6 +457,10 @@ class HostedReceiptPipeline:
 
     def process_pending(self):
         state = self.owner.read()
+        self.last_staged_count = 0
+        if 'review_only_plan' in state:
+            from .receipt_purpose_owner import stage_review_only_plan
+            self.last_staged_count = stage_review_only_plan(self)
         if self.review is None:
             if any(r['state'] == 'review' for r in state['records'].values()):
                 raise StateError('receipt_hosted_pat_free_review_connection_required')
@@ -539,5 +549,5 @@ def open_pipeline(settings, pipeline, sources, env):
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=False, pdf_owner_check=pdf_owner_check,
-                                 legacy_migration=False,purpose_services=purposes,
+                                 legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source))
