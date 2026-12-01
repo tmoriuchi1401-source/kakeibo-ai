@@ -11,7 +11,8 @@ CLASSES = frozenset({'StateError', 'RuntimeError', 'ValueError', 'TypeError', 'K
 FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'receipt_hosted.py', 'receipt_hosted_review.py', 'receipt_purpose_owner.py',
     'receipt_hosted_writer.py', 'receipt_legacy_posting.py', 'pdf_intake_production.py',
-    'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py'})
+    'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',
+    'receipt_draft_reconciliation.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
 _current_phase = 'context'
 

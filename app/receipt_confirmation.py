@@ -79,6 +79,13 @@ def _without_resolved_total_mismatch(note):
         r"明細合計[0-9]{1,12}≠レシート合計[0-9]{1,12}", part))
 
 
+class ReceiptDuplicateReview(ValueError):
+    """Existing native duplicate candidate, distinct from invalid item input."""
+    def __init__(self, expense_ids):
+        self.expense_ids=tuple(expense_ids)
+        super().__init__('同日付近・同額の既存支出あり。重複を確認して統合先支出IDを入力してください: '+', '.join(self.expense_ids))
+
+
 class ReceiptConfirmation:
     def __init__(self, store, db, verify_source):
         self.store,self.db,self.verify_source=store,db,verify_source
@@ -372,7 +379,7 @@ class ReceiptConfirmation:
             selected=[r for r in candidates if r[0]==linked]
             if len(selected)!=1:raise ValueError('統合先は同日付近・同額の有効な支出IDから選択してください')
         elif candidates and not distinct:
-            raise ValueError('同日付近・同額の既存支出あり。重複を確認して統合先支出IDを入力してください: '+', '.join(r[0] for r in candidates))
+            raise ReceiptDuplicateReview([r[0] for r in candidates])
         expected=[]
         origin='自動検証済み（medical-auto-v1）' if automatic else '本人確認済み'
         old_receipt=before['receipt_rows'][0] if before['receipt_rows'] else None

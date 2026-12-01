@@ -408,6 +408,21 @@ def test_manual_exclusions_gaps_external_tax_and_discount_use_existing_item_allo
     assert runtime.register(rid)['state']=='検証済み・未記帳' and db.calls==ai.analyze_receipt.call_count==0
 
 
+def test_manual_existing_payment_duplicate_is_held_without_nonce_rearm_or_additional_expense(monkeypatch):
+    runtime,transport,ai,port,db,args,parent,entry,_,_=manual_rig(monkeypatch)
+    runtime.stage_native(entry)
+    expense=deepcopy(db.rows['支出明細'][1]);expense[0]='synthetic-paypay-existing'
+    expense[1]='2026-01-03';expense[4]=1368;expense[9]='';expense[10]='paypay:synthetic-payment'
+    db.rows['支出明細'].append(expense);before=deepcopy(db.rows);parent_before=deepcopy(parent.value)
+    rid=manual_register(port,entry);frozen=deepcopy(port.read(rid)['row'][:7])
+    result=runtime.register(rid)
+    assert result['state']=='保留' and result['issues']==['existing_receipt_duplicate'] and result['financial_write_count']==0
+    assert port.read(rid)['row'][:7]==frozen and len(port.state['cases'])==2
+    assert port.state['ui'][0][8]=='register:'+rid
+    assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0 and parent.value==parent_before
+    with pytest.raises(StateError):restored(runtime,transport,args).register(rid)
+
+
 def eight_product_tax_draft(monkeypatch):
     result=manual_rig(monkeypatch)
     runtime,_,_,port,_,_,_,entry,_,_=result

@@ -11,6 +11,137 @@ function receiptHostedResult_(r) {
   return r.state==='記帳済み' ? Number.isSafeInteger(r.financial_write_count) && r.financial_write_count>0 &&
     r.exact_readback===true && /^[a-f0-9]{64}$/.test(r.plan_digest) && r.issues.length===0 : r.financial_write_count===0;
 }
+
+/** Operator-only OFF reconciliation. The current catalog is a projection;
+ * its complete old entries, inputs and native requests must first be archived
+ * durably in the EXISTING native store. No UUID/history/financial grant reset.
+ */
+function receiptHostedReconcileDrafts(command) {
+  return receiptSheetsLocked_(()=>{
+    const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
+    const keys=['action','record','file_id','payload_sha256'];
+    if(!command || !purposeKeys_(command,keys) || !['apply','finish'].includes(command.action) ||
+       c.enabled || props.getProperty(REVIEW_REGISTER_ALLOWED)!=='false' ||
+       !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) || !/^[a-f0-9]{64}$/.test(command.payload_sha256))
+      throw Error('draft_reconcile_requires_off');
+    const record=command.record;
+    if(!purposeKeys_(record,['schema','native_sha256','parent_sha256','financial_sha256','financial_metadata_sha256',
+       'ui_sha256','sources','changes','confirmed_no_original_edits','evidence_reference']) ||
+       record.schema!=='receipt-draft-reconciliation-v1' || record.confirmed_no_original_edits!==true ||
+       !Array.isArray(record.changes) || record.changes.length!==2 || !Array.isArray(record.sources) || record.sources.length!==2)
+      throw Error('draft_reconcile_record_invalid');
+    const key=receiptSheetsHash_(receiptCanonical_(record)),fence='draft_reconcile:'+key;
+    if(command.action==='apply' ? !!props.getProperty(REVIEW_STOP) : props.getProperty(REVIEW_STOP)!==fence)
+      throw Error('draft_reconcile_stop_changed');
+    const response=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
+      {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+    if(response.getResponseCode()!==200)throw Error('draft_reconcile_archive_unknown');
+    const text=response.getContentText();
+    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('draft_reconcile_archive_changed');
+    const root=JSON.parse(text),archive=root.receipt_draft_reconciliation_history?.[key],state=root.receipt_hosted_v1;
+    if(root.manifest?.owner_email!==c.owner_email || root.manifest?.folder_id!==c.folder_id ||
+       !archive || receiptCanonical_(archive.record)!==receiptCanonical_(record) ||
+       archive.phase!==(command.action==='apply'?'started':'complete') || !state ||
+       state.financial_write_enabled!==false || state.stopped!==false || state.enabled!==true ||
+       Object.keys(state.records || {}).length!==0)throw Error('draft_reconcile_archive_invalid');
+    const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports),table=receiptReviewRequests_(ports,catalog.entries),ui=ports.readUI();
+    const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),inputs=r=>[...r.slice(0,4),...r.slice(7)];
+    const expectedCases=JSON.parse(JSON.stringify(catalog.rows)),expectedUI=JSON.parse(JSON.stringify(ui)),changes=[],ids=new Set();
+    for(const change of record.changes) {
+      if(!purposeKeys_(change,['before_entry','after_entry','before_ui','validation']))throw Error('draft_reconcile_change_invalid');
+      const old=purposeReviewCase_(change.before_entry),e=purposeReviewCase_(change.after_entry),rid=old.request_id;
+      if(ids.has(rid))throw Error('draft_reconcile_duplicate');ids.add(rid);
+      receiptHostedDraftReplacement_(old,e);
+      const cases=catalog.entries.filter(x=>x.request_id===rid),rows=ui.map((r,i)=>({r,i})).filter(x=>x.r[0]===old.case_id);
+      const current=command.action==='apply'?old:e;
+      if(cases.length!==1 || !same(cases[0],current) || rows.length!==1 || table.slice(1).some(r=>r[0]===rid) ||
+         state.requests?.[rid]?.state!==(command.action==='apply'?'started':'draft') ||
+         state.requests[rid].phase!=='intake')throw Error('draft_reconcile_not_unregistered');
+      if(!same(archive.before_plan?.entries,record.changes.map(x=>x.before_entry)) ||
+         !same(archive.before_requests?.[rid],{...state.requests[rid],state:'draft',
+           native_ref:old.native_ref,entry_digest:receiptSheetsHash_(receiptCanonical_(old)),snapshot_digest:old.baseline_digest}))
+        throw Error('draft_reconcile_preimage_missing');
+      if(command.action==='apply' && (state.requests[rid].entry_digest!==receiptSheetsHash_(receiptCanonical_(old)) ||
+         !same(state.review_only_plan,archive.before_plan)))throw Error('draft_reconcile_native_changed');
+      const expected=[...change.before_ui];expected[81]=current.case_id;
+      expected.splice(81,15,...receiptReviewMachine_(current));
+      if(expected.length!==112 || !same(inputs(rows[0].r),inputs(expected)) || expected[8]!=='ready:'+rid)
+        throw Error('draft_reconcile_input_changed');
+      const snap=[...expected];snap[8]='register:'+rid;purposeReviewSnapshot_(snap,current);
+      if(command.action==='apply') {
+        receiptReviewSourceAtRegistration_(e.source,c);
+        const n=catalog.rows.findIndex(r=>r[6]===rid),json=receiptCanonical_(e);
+        const stored=[...purposeSourceFields_(e),json,receiptSheetsHash_(json),rid];
+        expectedCases[n]=stored;expectedUI[rows[0].i].splice(81,15,...receiptReviewMachine_(e));
+        changes.push({tab:REVIEW_CASE_TAB,row:n+1,values:stored},
+          {tab:'確認',row:rows[0].i+2,column:81,values:receiptReviewMachine_(e)});
+      } else if(state.requests[rid].entry_digest!==receiptSheetsHash_(receiptCanonical_(e)) ||
+          !state.review_only_plan.entries.some(x=>same(x,e)) ||
+          SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認').getRange(rows[0].i+2,7).getFormula()!==receiptHostedDraftResultFormula_(e))
+        throw Error('draft_reconcile_native_changed');
+    }
+    if(command.action==='finish') {
+      props.deleteProperty(REVIEW_STOP);
+      return {record_digest:key,verified:true,financial_write_count:0};
+    }
+    if(!same(ports.readCases(),catalog.rows) || !same(ports.readRequests(),table) || !same(ports.readUI().map(inputs),ui.map(inputs)))
+      throw Error('draft_reconcile_concurrent_edit');
+    receiptReviewChange_(ports,changes,()=>{
+      receiptReviewReadback_(ports.readCases(),expectedCases,'draft_reconcile_catalog_unknown',REVIEW_CASE_TAB);
+      receiptReviewReadback_(ports.readRequests(),table,'draft_reconcile_history_changed',RECEIPT_SHEETS_TAB);
+      receiptReviewReadback_(ports.readUI().map(inputs),expectedUI.map(inputs),'draft_reconcile_inputs_unknown','確認');
+    });
+    props.setProperty(REVIEW_STOP,fence);
+    const sheet=SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認');
+    for(const change of record.changes) {
+      const n=ui.findIndex(r=>r[0]===change.after_entry.case_id)+2,formula=receiptHostedDraftResultFormula_(change.after_entry);
+      sheet.getRange(n,7).setFormula(formula);
+      SpreadsheetApp.flush();
+      if(sheet.getRange(n,7).getFormula()!==formula)throw Error('draft_reconcile_result_formula_unknown');
+    }
+    return {record_digest:key,drafts:2,financial_write_count:0};
+  });
+}
+function receiptHostedDraftResultFormula_(e) {
+  const base='=SUBSTITUTE('+purposeReviewResultFormula_(e).slice(1)+',"existing_receipt_duplicate","既存支出があります。追加記帳せず照合してください")';
+  const linked=!!JSON.parse(e.native_snapshot_json).evidence?.verified_existing_payment;
+  return '=SUBSTITUTE('+base.slice(1)+',"入力を検証済み・未記帳",'+(linked?
+    '"登録時の入力を検証済み・既存支出と同一（追加支出なし・未反映）")':'"登録時の入力を検証済み・未記帳")');
+}
+
+function receiptHostedDraftReplacement_(old,e) {
+  if(old.kind!=='legacy_manual' || e.kind!=='legacy_manual' || old.hold_reason || e.hold_reason ||
+     !sameDraftSource_(old.source,e.source) || !(e.source.version.length>old.source.version.length ||
+       e.source.version.length===old.source.version.length && e.source.version>old.source.version))
+    throw Error('draft_reconcile_replacement_invalid');
+  const expected=JSON.parse(JSON.stringify(old)),a=JSON.parse(old.native_snapshot_json),b=JSON.parse(e.native_snapshot_json);
+  if(!a.before || !b.before || a.before.review_rows?.length!==1 || b.before.review_rows?.length!==1 ||
+     a.before.review_rows[0].length!==22 || b.before.review_rows[0].length!==22)throw Error('draft_reconcile_proof_invalid');
+  const blocked='未反映: レシートは商品別明細の修正・検証が必要です。この操作では総額1行の記帳になるため停止しました';
+  if(a.before.review_rows[0][16]!=='' || !['',blocked].includes(b.before.review_rows[0][16]))
+    throw Error('draft_reconcile_legacy_result_protected');
+  if(!a.evidence.verified_existing_payment && b.evidence.verified_existing_payment) {
+    const v=b.evidence.verified_existing_payment,x=v.expense_row,i=v.import_row,oldImport=a.before.import_rows[0];
+    if(!purposeKeys_(v,['owner_same_payment','expense_row','import_row','decision_reference']) || v.owner_same_payment!==true ||
+       typeof v.decision_reference!=='string' || !v.decision_reference || !Array.isArray(x) || x.length!==13 ||
+       !Array.isArray(i) || i.length!==12 || !x[0] || !i[0] || x[12]!=='active' || x[9] ||
+       x[10]!==i[0] || i[9]!==x[0] || x[8]!==i[2] || i[2]!=='PayPay' || !i[0].startsWith('paypay:') ||
+       x[7]!==i[7] || Number(x[4])!==Number(i[6]) || Number(i[6])!==Number(oldImport[6]))
+      throw Error('draft_reconcile_existing_payment_invalid');
+    a.evidence.verified_existing_payment=v;
+  }
+  for(const n of [7,9,16]) {a.before.review_rows[0][n]=b.before.review_rows[0][n];a.evidence.review_row[n]=b.before.review_rows[0][n];}
+  a.evidence.current_source.version=e.source.version;a.evidence_digest=receiptSheetsHash_(receiptCanonical_(a.evidence));
+  expected.source.version=e.source.version;expected.native_snapshot_json=receiptCanonical_(a);
+  expected.native_ref.snapshot_digest=receiptSheetsHash_(expected.native_snapshot_json);
+  const base={...expected};delete base.request_id;delete base.baseline_digest;
+  expected.baseline_digest=receiptSheetsHash_(receiptCanonical_(base));
+  if(receiptCanonical_(expected)!==receiptCanonical_(e))throw Error('draft_reconcile_replacement_changed');
+}
+function sameDraftSource_(a,b) {
+  const x={...a},y={...b};delete x.version;delete y.version;
+  return receiptCanonical_(x)===receiptCanonical_(y);
+}
 function receiptHostedRetryable_(row) {
   if(!['修正が必要','保留'].includes(row[7]))return false;
   const r=JSON.parse(row[8]);

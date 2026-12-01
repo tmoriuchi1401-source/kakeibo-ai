@@ -127,7 +127,7 @@ def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
         financial_write_requests=0,old_attempt_archived=True,automatic_resume=False)
 
 
-def observation(settings,env,record,reader,sheets,owner):
+def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
     """Only GETs and the existing read-only owner status RPC."""
     meta=sheets.spreadsheets().get(spreadsheetId=settings.spreadsheet_id,
         fields='spreadsheetId,properties,sheets(properties)').execute(num_retries=0)
@@ -156,7 +156,7 @@ def observation(settings,env,record,reader,sheets,owner):
     require(len(rows)>1 and len(rows[1])==7,'receipt_reconciliation_receiver_changed')
     status=owner.registration_status(rows[1][6])
     require(status.get('registration_enabled') is False and status.get('backend_enabled') is False
-        and status.get('stopped') is False,'receipt_reconciliation_receiver_not_off')
+        and status.get('stopped') is expected_stop,'receipt_reconciliation_receiver_not_off')
     sources=[]
     for source in record['sources']:
         sid=source['id'];require(re.fullmatch('[A-Za-z0-9_-]{10,150}',sid),'receipt_reconciliation_source_changed')

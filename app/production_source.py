@@ -94,6 +94,9 @@ def receipts(settings, *, apply: bool) -> dict:
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')
+                    from .receipt_draft_reconciliation import configuration as draft_record,run_from_environment as reconcile_drafts
+                    if draft_record(dict(os.environ)) is not None:
+                        return reconcile_drafts(settings,dict(os.environ))
                     from .receipt_hosted import open_pipeline,ensure_review_namespace
                     from .receipt_hosted_writer import ReadOnlyFinancialDB
                     from .receipt_pipeline import ReceiptPipeline

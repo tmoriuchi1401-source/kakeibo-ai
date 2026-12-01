@@ -32,7 +32,7 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts'}:
             raise StateError('receipt_review_command_forbidden')
         response = self.session.post(
             'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
@@ -70,6 +70,9 @@ class OwnerReviewPort:
     def writing(self, rid, before, result): return self.rpc('writing', request_id=rid, before=before, result=result)
     def finish(self, rid, before, result): return self.rpc('finish', request_id=rid, before=before, result=result)
     def rearm(self, rid, before, entry): return self.rpc('rearm', request_id=rid, before=before, entry=entry)
+
+    def reconcile_drafts(self, action, record, file_id, payload_sha256):
+        return self._execute('receiptHostedReconcileDrafts',[dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256)])
 
 
 def _open_port(env, manifest, spreadsheet_id, folder_id):

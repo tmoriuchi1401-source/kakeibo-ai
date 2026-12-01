@@ -27,6 +27,39 @@ TABLES = {'receipt_rows': 'レシート', 'import_rows': '取込データ',
           'expense_rows': '支出明細', 'review_rows': '要確認'}
 
 
+def check_existing_payment(value, imported):
+    """An explicit owner decision about an exact existing PayPay payment.
+
+    This authorizes no financial write. Never infer the decision from amount,
+    store similarity or the editable Sheet alone.
+    """
+    try:
+        if (set(value)!={'owner_same_payment','expense_row','import_row','decision_reference'}
+                or value['owner_same_payment'] is not True or type(value['decision_reference']) is not str
+                or not 1<=len(value['decision_reference'])<=1000):raise ValueError()
+        expense,payment=value['expense_row'],value['import_row']
+        if (len(expense)!=13 or len(payment)!=12 or not expense[0] or not payment[0]
+                or expense[12]!='active' or expense[9] or expense[10]!=payment[0] or payment[9]!=expense[0]
+                or expense[8]!=payment[2] or payment[2]!='PayPay' or not payment[0].startswith('paypay:')
+                or expense[7]!=payment[7] or _money(expense[4])!=_money(payment[6]) or _money(payment[6])!=_money(imported[6])
+                or not _date(payment[4]) or _date(expense[1])!=_date(payment[4]) or _date(imported[4])!=_date(payment[4])):
+            raise ValueError()
+    except (KeyError,TypeError,IndexError,ValueError):
+        raise StateError('manual_existing_payment_evidence_invalid') from None
+    return value
+
+
+def current_existing_payment(tables, proof):
+    value=proof['evidence'].get('verified_existing_payment')
+    if value is None:return ''
+    check_existing_payment(value,proof['before']['import_rows'][0])
+    expenses=[r for r in tables['expense_rows'] if r and r[0]==value['expense_row'][0]]
+    imports=[r for r in tables['import_rows'] if r and r[0]==value['import_row'][0]]
+    if expenses!=[value['expense_row']] or imports!=[value['import_row']]:
+        raise StateError('review_purpose_native_snapshot_changed')
+    return value['expense_row'][0]
+
+
 def check_manual_evidence(proof):
     """Validate old ledger binding without claiming historical AI recovery."""
     import re
@@ -38,6 +71,7 @@ def check_manual_evidence(proof):
                 or literal_rows(e['import_rows'],12)!=literal_rows(b['import_rows'],12)
                 or literal_rows([e['review_row']],22)!=literal_rows(b['review_rows'],22)):raise ValueError()
         r,i,v=b['receipt_rows'][0],b['import_rows'][0],b['review_rows'][0]
+        if 'verified_existing_payment' in e:check_existing_payment(e['verified_existing_payment'],i)
         current=e['current_source'];sid=i[3]
         classification=current['classification']
         if classification=='sensitive_unknown':classification='unknown'
@@ -146,11 +180,25 @@ def manual_plan(entry, inputs, db, readers):
     parsed=ReceiptResult(date=inputs['date'],merchant=inputs['merchant'],total=inputs['amount'],payment_method=inputs['payment'],
         items=[ReceiptItem(name=i['name'],quantity=i['quantity'],amount=i['amount'],major_category=i['category'][0],minor_category=i['category'][1]) for i in plan['items']])
     if not validate_receipt_result(parsed,allowed)[0]:raise ValueError('manual_receipt_validation_required')
-    service=planner(ConfirmationView(db,readers));current=target_snapshot(service.tables(),entry['source']['source_id'])
+    service=planner(ConfirmationView(db,readers));tables=service.tables();current=target_snapshot(tables,entry['source']['source_id'])
     if current!=proof['before']:raise StateError('review_purpose_native_snapshot_changed')
-    native=service._plan(dict(kind='medical' if kind=='医療' else 'normal',source=entry['source'],before=current),parsed,'',
-        protected_review_rows=current['review_rows'],manual_legacy_evidence=proof if kind=='医療' else None)
-    return dict(state='検証済み・未記帳',issues=[],posting_authority=False,financial_write_count=0,
+    from .receipt_confirmation import ReceiptDuplicateReview
+    duplicates=[];native=None;linked=current_existing_payment(tables,proof)
+    payment=proof['evidence'].get('verified_existing_payment')
+    if payment:
+        import unicodedata
+        name=lambda text:''.join(unicodedata.normalize('NFKC',str(text)).split())
+        if (_date(inputs['date'])!=_date(payment['import_row'][4]) or inputs['amount']!=_money(payment['import_row'][6])
+                or inputs['payment'] not in {'PayPay',payment['import_row'][7]}
+                or len(name(inputs['merchant']))<3 or not name(payment['import_row'][5]).endswith(name(inputs['merchant']))):
+            raise ValueError('manual_existing_payment_input_changed')
+    try:
+        native=service._plan(dict(kind='medical' if kind=='医療' else 'normal',source=entry['source'],before=current),parsed,linked,
+            protected_review_rows=current['review_rows'],manual_legacy_evidence=proof if kind=='医療' else None)
+    except ReceiptDuplicateReview as error:
+        duplicates=list(error.expense_ids)
+    return dict(state='保留' if duplicates else '検証済み・未記帳',issues=['existing_receipt_duplicate'] if duplicates else [],
+        posting_authority=False,financial_write_count=0,duplicate_expense_ids=duplicates,
         parsed=parsed.model_dump(),native_plan=native,manual_kind=kind,manual_snapshot_digest=digest(inputs),
         historical_analysis_hash=old[10],evidence_digest=proof['evidence_digest'])
 

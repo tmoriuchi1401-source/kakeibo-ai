@@ -48,7 +48,8 @@ function sheet(name) {
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
       setDataValidation:()=>{validationCount++;},setFormulas:values=>formulas.push(...values[0]),
-      setFormula:value=>{if(input.fault==='setup')throw Error('setup interrupted');formulas.push(value);},setValue:()=>{},
+      getFormula:()=>{const value=cached()[r-1]?.[c-1];return typeof value==='string' && value.startsWith('=')?value:'';},
+      setFormula:value=>{if(input.fault==='setup')throw Error('setup interrupted');formulas.push(value);if(input.persist_formulas)cached()[r-1][c-1]=value;},setValue:()=>{},
       setValues:values=>{if(name==='_receipt_tax_corrections' && r===1)tax=clone(values);
         else if(name==='_receipt_policy_reviews' && r===1)policy=clone(values);else throw Error('unexpected setup write');},
       clearDataValidations:()=>clearedValidations.push([r,c]),setNote:value=>notes.push([r,c,value])})};
@@ -81,8 +82,8 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       const fault=input.drive_fault;
       if(fault==='network')return {getResponseCode:()=>503};
       if(parsed.searchParams.get('alt')==='media')return {getResponseCode:()=>200,
-        getContent:()=>fault==='hash'?Array.from(Buffer.from('changed')):(input.drive_bytes || Array.from(Buffer.from(sid)))};
-      const meta={id:sid,version:fault==='version' && driveGets>1?'13':input.drive_current_version || source.version,
+        getContent:()=>fault==='hash'?Array.from(Buffer.from('changed')):(input.drive_bytes_by_id?.[sid] || input.drive_bytes || Array.from(Buffer.from(sid)))};
+      const meta={id:sid,version:fault==='version' && driveGets>1?'13':input.drive_versions_by_id?.[sid] || input.drive_current_version || source.version,
         mimeType:source.mime_type,trashed:false,parents:[fault==='parent'?'other-folder':config.folder_id],
         owners:[{emailAddress:fault==='owner'?'other@synthetic.invalid':config.owner_email}]};
       return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(meta)};
@@ -172,6 +173,7 @@ for(const command of input.commands || []) {
   try {
     if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
     else if(command.action==='bootstrap')outputs.push(ctx.receiptHostedBootstrap(command.command));
+    else if(command.action==='draft_reconcile')outputs.push(ctx.receiptHostedReconcileDrafts(command.command));
     else if(command.action==='hosted_start')outputs.push(ctx.receiptHostedStart());
     else if(command.action==='register') {
       const range={getSheet:()=>({getName:()=> '確認',getParent:()=>({getId:()=>config.spreadsheet_id})}),
