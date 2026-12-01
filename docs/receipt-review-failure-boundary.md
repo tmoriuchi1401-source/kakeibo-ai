@@ -64,6 +64,14 @@ metadata/hashes, seven financial tables in both formula and value rendering,
 book metadata, review inputs/validations/catalog/history and the fixed plan.
 Both receiver switches must remain OFF and STOP must be absent.
 
+The read-only operator observer binds to the original folder in the approved
+record and native manifest, which may be a historical processed folder. Every
+original's exact parent and owner must agree with that immutable manifest and
+the existing review binding. Today's ordinary intake inbox is a separate scope;
+using it for this historical observer incorrectly rejects legitimate evidence.
+No folder setting is rewritten and no binding check is removed. Normal intake
+keeps its live-inbox check, and the observer provides no intake/write methods.
+
 It first appends an immutable copy of the exact old parent/attempt and evidence
 to the existing native file. It then uses the existing operator-only
 `release_after_reconciliation` through a one-exact-payload transport. Every old

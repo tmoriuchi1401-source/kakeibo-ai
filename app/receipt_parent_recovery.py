@@ -200,6 +200,22 @@ def execution_guard(env,record,github):
                 for r in runs['workflow_runs']),'receipt_reconciliation_competing_run')
 
 
+def historical_review_folder(record,manifest):
+    """Fixed original ownership, independent of today's ordinary intake inbox.
+
+    This grants only the existing read-only observer. Normal receipt intake
+    keeps its current-inbox binding and every existing authority/STOP guard.
+    """
+    validate_record(record)
+    folder=manifest.get('folder_id');owner=manifest.get('owner_email')
+    require(digest(manifest)==record['manifest_digest'] and isinstance(folder,str)
+        and re.fullmatch('[A-Za-z0-9_-]{10,150}',folder)
+        and isinstance(owner,str) and owner
+        and all(s['parents']==[folder] and s['owners']==[{'emailAddress':owner}] for s in record['sources']),
+        'receipt_reconciliation_original_folder_changed')
+    return folder
+
+
 def run_from_environment(env,*,apply):
     """Keep operator failures observable without publishing raw exceptions."""
     mark('context')
@@ -231,10 +247,9 @@ def _run_from_environment(env,*,apply):
     guard()
     settings,native,_,_=open_context(env,False) # Existing ACL/manifest verification; no writable Sheets service.
     reader=read_only_drive_service();sheets=read_only_sheets_service()
-    from .drive_receipts import normalize_folder_id
     mark('owner')
     owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,
-        normalize_folder_id(settings.receipt_drive_folder_id))
+        historical_review_folder(record,native.value['manifest']))
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     readonly_parent=DriveStateTransport(reader,binding)
     proposed_parent(readonly_parent.read(),binding,record)
