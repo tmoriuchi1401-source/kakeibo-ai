@@ -118,7 +118,12 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     if source=='receipts' and apply and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
         with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:
             prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))
-            scan=invoke('receipt_confirmation',apply=True,env=prepared)
+            # The ordinary confirmation child deliberately has no owner token.
+            # A fixed zero-write operator prepares its empty scan in the
+            # existing authenticated parent, before that sanitizing boundary.
+            from .receipt_validation_reconciliation import prepare_scan
+            scan=prepare_scan(prepared)
+            if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)
             # Validate the intake contract before the ordinary receipt writer.
             if any(type(scan.get(key)) is not int or scan[key] < 0 for key in
                    ('found','medical_pending','blocked','medical_detected','written')):

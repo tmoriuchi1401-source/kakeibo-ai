@@ -3,6 +3,10 @@
     "base_sha256": "a3de86e2db8245d24b0978834f05d8b3392831e33aeecc27aff83cedc4876310",
     "blocks": [
       {
+        "before": "            scan=invoke('receipt_confirmation',apply=True,env=prepared)\n",
+        "after": "            # The ordinary confirmation child deliberately has no owner token.\n            # A fixed zero-write operator prepares its empty scan in the\n            # existing authenticated parent, before that sanitizing boundary.\n            from .receipt_validation_reconciliation import prepare_scan\n            scan=prepare_scan(prepared)\n            if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)\n"
+      },
+      {
         "before": "                raise StateError(match.group(1))\n        if source in {\"receipt_confirmation\", \"receipts\", \"paypay\", \"auto_expense\"}:\n            from .production_run import SAFE_SOURCE_ERRORS, SourceFailure\n            try:\n                failure=json.loads(result.stdout)\n                code=failure.get(\"error\")\n",
         "after": "                raise StateError(match.group(1))\n        if source in {\"receipt_confirmation\", \"receipts\", \"paypay\", \"auto_expense\"}:\n            from .production_run import SAFE_SOURCE_ERRORS, SourceFailure\n            receipt_diagnostic=None\n            if source in {'receipt_confirmation','receipts'}:\n                from .receipt_execution_diagnostics import child_failure\n                receipt_diagnostic=child_failure(result.stdout,result.stderr,default_phase='context')\n            try:\n                failure=json.loads(result.stdout)\n                code=failure.get(\"error\")\n"
       },

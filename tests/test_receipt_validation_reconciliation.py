@@ -199,16 +199,18 @@ def test_real_factory_keeps_operator_authority_and_historical_folder(monkeypatch
     assert db.calls==ai.analyze_receipt.call_count==0
 
 
-def test_only_exact_operator_preimage_can_reach_existing_metadata_scan(monkeypatch,tmp_path):
+def test_only_exact_operator_preimage_can_prepare_parent_scan_without_weakening_confirmation(monkeypatch,tmp_path):
     from app import receipt_confirmation_production as context
     native,record,args,port,db,parent,ai,calls,_=rig(monkeypatch)
     settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id)
     monkeypatch.setattr(context,'open_context',lambda *_:(settings,native,db,None))
     target=tmp_path/'scan.json';env=dict(RECEIPT_SCAN_PLAN=str(target),RECEIPT_HOSTED_REVIEW_BINDING='synthetic binding',
+        RECEIPT_REVIEW_ONLY_PARENT_SHA256=record['parent_sha256'],
         GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_validation_reconciliation=record)))
     before=deepcopy((native.value,port.state,db.rows,parent.payload))
-    assert context.execute(env,True)['written']==0
+    assert d.prepare_scan(env)['written']==0
     assert json.loads(target.read_bytes())==dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)
     assert (native.value,port.state,db.rows,parent.payload)==before and calls==[]
-    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']='{}'
+    env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON')
+    assert d.prepare_scan(env) is None
     with pytest.raises(StateError,match='unknown_no_retry'):context.execute(env,True)

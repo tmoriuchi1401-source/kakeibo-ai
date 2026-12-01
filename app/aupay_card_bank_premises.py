@@ -19,6 +19,9 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # Receipt-only operator scan before the unchanged credential boundary.
+    # Exact fixed delta reverses to the reviewed bank/card control flow.
+    'd0cda471c8cdd1c1abb89fc0c07f0bc40326bf3a4fb9230737058168756187ec',
     # Receipt incident candidate: bounded diagnostics/metadata/operator branch.
     # Fixed receipt-only blocks reverse to approved main; bank/card remainder
     # is byte-exact. Inclusion is not main/state/financial activation approval.
