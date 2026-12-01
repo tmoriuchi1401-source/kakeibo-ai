@@ -408,6 +408,78 @@ def test_manual_exclusions_gaps_external_tax_and_discount_use_existing_item_allo
     assert runtime.register(rid)['state']=='検証済み・未記帳' and db.calls==ai.analyze_receipt.call_count==0
 
 
+def eight_product_tax_draft(monkeypatch):
+    result=manual_rig(monkeypatch)
+    runtime,_,_,port,_,_,_,entry,_,_=result
+    runtime.stage_native(entry)
+    row=port.state['ui'][0]
+    for n in range(8):
+        row[9+n*9:18+n*9]=[f'Synthetic product {n+1}',1,125,'食費','食品','商品','指定なし','採用',False]
+    row[7]='原本の外税：税抜1000円／税率8%／税額80円／税込1080円。'
+    row[96]='税別'
+    return result,row
+
+
+@pytest.mark.parametrize('rate,tax',[(8,80),(10,100)])
+def test_eight_products_and_explicit_printed_tax_use_one_frozen_request_without_finance(monkeypatch,rate,tax):
+    from app.receipt_legacy_posting import manual_plan
+    (runtime,transport,ai,port,db,args,parent,entry,_,case),row=eight_product_tax_draft(monkeypatch)
+    before=deepcopy((db.rows,parent.value,case['evidence']))
+    row[11]=128  # Fractional tax rounds down; line amounts are not allocated.
+    row[7]=f'原本の外税：税抜1003円／税率{rate}%／税額{tax}円／税込{1003+tax}円。'
+    rid=register(port,entry,dict(kind='一般（非医療）',amount=1003+tax))
+    frozen=deepcopy(port.read(rid)['row'][:7])
+    inputs=p.validate_snapshot(json.loads(frozen[5]),entry)
+    plan=manual_plan(entry,inputs,db,db)
+    assert [i['amount'] for i in plan['parsed']['items']]==[128]+[125]*7+[tax]
+    assert len([r for title,r in plan['native_plan'] if title=='支出明細'])==9
+    result=restored(runtime,transport,args).register(rid)
+    assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0 and result['posting_authority'] is False
+    assert port.read(rid)['row'][:7]==frozen and port.state['ui'][0][7]==inputs['note']
+    assert (db.rows,parent.value,case['evidence'])==before and db.calls==ai.analyze_receipt.call_count==0
+    with pytest.raises(StateError):restored(runtime,transport,args).register(rid)
+
+
+@pytest.mark.parametrize('change',['missing','malformed','duplicate','net','tax','gross','rate','mixed',
+    'explicit_tax','discount','excluded','inclusive','medical','unknown','total','target'])
+def test_printed_tax_overflow_never_guesses_allocates_or_double_counts(monkeypatch,change):
+    (runtime,_,ai,port,db,_,_,entry,_,_),row=eight_product_tax_draft(monkeypatch)
+    if change=='missing':row[7]='原本の税額を未確認'
+    elif change=='malformed':row[7]=row[7].replace('80円','80.0円')
+    elif change=='duplicate':row[7]+=row[7]
+    elif change=='net':row[7]=row[7].replace('1000円','999円')
+    elif change=='tax':row[7]=row[7].replace('80円／','79円／')
+    elif change=='gross':row[7]=row[7].replace('1080円','1081円')
+    elif change=='rate':row[7]=row[7].replace('8%','5%')
+    elif change=='mixed':row[12:14]=['医療・保険','病院']
+    elif change=='explicit_tax':row[14]='外税'
+    elif change=='discount':row[14]='値引き';row[11]=-125
+    elif change=='excluded':row[16]='除外'
+    elif change=='inclusive':row[96]='税込'
+    elif change=='target':row[15]='商品2'
+    before=deepcopy(db.rows)
+    rid=register(port,entry,dict(kind='医療' if change=='medical' else '判断不可' if change=='unknown' else '一般（非医療）',
+        amount=1081 if change=='total' else 1080))
+    result=runtime.register(rid)
+    assert result['state']=='保留' and result['financial_write_count']==0
+    assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['revision','old_judgment','owner_unknown'])
+def test_printed_tax_does_not_replace_fresh_source_old_judgment_or_owner_guards(monkeypatch,change):
+    (runtime,transport,ai,port,db,args,_,entry,service,_),row=eight_product_tax_draft(monkeypatch)
+    rid=register(port,entry,dict(kind='一般（非医療）',amount=1080))
+    if change=='revision':service['verify'].side_effect=lambda _:dict(version='8')
+    elif change=='old_judgment':db.rows['要確認'][1][11]='保留'
+    else:service['owner_check'].return_value=False
+    before=deepcopy(db.rows)
+    if change=='owner_unknown':
+        with pytest.raises(StateError):runtime.register(rid)
+        with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
+    else:assert runtime.register(rid)['state']=='保留'
+    assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
+
+
 @pytest.mark.parametrize('change',['candidate','analysis','wrong_source','missing_version','ledger_expense','owner','judgment','permanent_hold'])
 def test_manual_preparation_never_remints_ambiguous_evidence_or_existing_ownership(monkeypatch,change):
     from app.receipt_review_migration import prepare_manual
