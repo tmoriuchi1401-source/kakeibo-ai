@@ -6,14 +6,15 @@ const config={enabled:true,folder_id:'synthetic-folder-b',owner_email:'owner@syn
 const properties={RECEIPT_REVIEW_CONFIG_JSON:JSON.stringify(config),
   RECEIPT_REVIEW_REGISTER_ENABLED:'true',...input.properties};
 if(input.config)properties.RECEIPT_REVIEW_CONFIG_JSON=JSON.stringify(config);
-const props={getProperty:k=>properties[k]??null,setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
+const props={getProperty:k=>properties[k]??null,getProperties:()=>clone(properties),setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
 let locked=false,writes=0,gateGets=0,driveGets=0,captures=0,decorations=0,validationCount=0,restGets=0,spreadsheetReads=0;
 const diagnostics=[],cache=new Map();
 const formulas=[],batches=[],hiddenColumns=[],clearedValidations=[],notes=[],checkboxes=[];
 let cases=clone(input.cases || [['case_id','source_id','source_version','source_sha256','case_json','case_digest','request_id']]);
 let requests=clone(input.requests || [['request_id','receipt_id','source_id','source_version','source_sha256','snapshot_json','snapshot_digest','status','validation_result','updated_at']]);
 let ui=clone(input.ui || []);
-const uiWidth=()=>input.ui_width??Math.max(98,...ui.map(r=>r.length));
+let currentUiWidth=input.ui_width??Math.max(98,...ui.map(r=>r.length)),uiHeaders=Array(98).fill('header');
+const uiWidth=()=>currentUiWidth;
 let tax=clone(input.tax || [['correction_id','request_id','snapshot_digest','correction_no','event','payload_json','payload_digest','created_at']]);
 let taxExists=!!input.tax;
 let policy=clone(input.policy || [['request_id','snapshot_digest','validator_revision','original_result_digest','result_json','result_digest','created_at']]);
@@ -35,7 +36,7 @@ const names=['確認','_receipt_cases','_receipt_requests','_receipt_tax_correct
 function sheet(name) {
   if(name==='_receipt_tax_corrections' && !taxExists)return null;
   if(name==='_receipt_policy_reviews' && !policyExists)return null;
-  const table=()=>name==='確認'?[Array(98).fill('header'),...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests;
+  const table=()=>name==='確認'?[uiHeaders,...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests;
   const cached=()=>{
     spreadsheetReads++;
     if(!input.stale_spreadsheet)return table();
@@ -89,17 +90,46 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       const match=/^'([^']+)'!A1:([A-Z]+)1000$/.exec(range || '');
       if(!match || !names.includes(match[1]))throw Error('unbounded or foreign range');
       const name=match[1],width=Array.from(match[2]).reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
-      let table=clone(name==='確認'?[Array(98).fill('header'),...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests);
+      let table=clone(name==='確認'?[uiHeaders,...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests);
       if(writes && input.fault==='readback')throw Error('private');
       if(input.stale_rest && writes)table=clone(input.stale_rest[name] || table);
       return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-        sheets:[{properties:{title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26}},
-          data:[{rowData:table.map(row=>({values:row.slice(0,width).map(value=>({effectiveValue:value===''?{}:
-            typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value}}))}))}]}]})};
+        sheets:[{properties:{sheetId:names.indexOf(name)+1,title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
+          protectedRanges:writes && input.upgrade_protection_race?[{protectedRangeId:99}]:input.protections || [],
+          data:[{rowData:table.map(row=>({values:row.slice(0,width).map((value,n)=>{
+            const typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
+            const cell={effectiveValue:typed};
+            if(value!=='')cell.userEnteredValue=typed;
+            if(input.prefix_cell_metadata && n===7)Object.assign(cell,clone(input.prefix_cell_metadata));
+            if(writes && n===7 && input.upgrade_prefix_race==='formula')cell.userEnteredValue={formulaValue:'="Changed formula"'};
+            if(writes && n===7 && input.upgrade_prefix_race==='format')cell.userEnteredFormat={wrapStrategy:'CLIP'};
+            return cell;
+          })}))}]}]})};
     }
     if(url==='https://sheets.googleapis.com/v4/spreadsheets/'+config.spreadsheet_id+':batchUpdate') {
       if(options.method!=='post' || options.followRedirects!==false)throw Error('unsafe HTTP');
       const batch=JSON.parse(options.payload);batches.push(batch);
+      if(batch.requests.some(r=>r.appendDimension)) {
+        writes++;
+        if(input.fault==='before')throw Error('lost before write');
+        for(const r of batch.requests) {
+          if(r.appendDimension){
+            if(r.appendDimension.sheetId!==1 || r.appendDimension.dimension!=='COLUMNS' || r.appendDimension.length!==14)
+              throw Error('unexpected dimension update');
+            currentUiWidth+=14;
+          } else if(r.updateCells) {
+            const u=r.updateCells;
+            if(u.range.sheetId!==1 || u.range.startColumnIndex!==98 || u.range.endColumnIndex!==112)throw Error('unexpected upgrade range');
+            const values=u.rows[0].values.map(v=>v.userEnteredValue.stringValue);
+            const row=u.range.startRowIndex===0?uiHeaders:ui[u.range.startRowIndex-1];
+            row.splice(98,14,...values);
+          } else if(!r.updateDimensionProperties)throw Error('unexpected upgrade request');
+        }
+        if(input.upgrade_owner_race && ui.length)ui[0][7]='Competing owner input';
+        if(input.upgrade_property_race)properties.UNRELATED='competing change';
+        if(input.fault==='after')throw Error('lost after write');
+        return {getResponseCode:()=>200};
+      }
       put(batch.requests.map(({updateCells:u})=>({tab:names[u.range.sheetId-1],row:u.range.startRowIndex+1,column:u.range.startColumnIndex,
         values:u.rows[0].values.map(x=>{
           const v=x.userEnteredValue;
@@ -160,6 +190,7 @@ for(const command of input.commands || []) {
     else if(command.action==='purpose_upgrade_plan')outputs.push(ctx.purposeReviewUpgradePlan_(ui,ctx.receiptReviewCatalog_(ports).entries));
     else if(command.action==='purpose_upgrade_requests')outputs.push(ctx.purposeReviewUpgradeRequests_(command.plan,command.sheet_id));
     else if(command.action==='purpose_upgrade_verify')outputs.push(ctx.purposeReviewVerifyUpgrade_(command.before,command.after));
+    else if(command.action==='purpose_upgrade_apply')outputs.push(ctx.receiptReviewUpgradeUnified());
     else outputs.push(ctx.receiptReviewBackend(command));
   } catch(error){errors.push(error.message);outputs.push(null);}
 }

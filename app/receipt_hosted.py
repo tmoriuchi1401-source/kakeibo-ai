@@ -32,14 +32,19 @@ class ReceiptOwner:
 
     def read(self):
         value = self.store.value.get(KEY)
-        if (type(value) is not dict or set(value) != {
-                'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}
+        fields={'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}
+        if (type(value) is not dict or set(value) not in (fields,fields|{'review_only_plan'})
                 or value['schema'] != KEY or value['enabled'] is not True
                 or type(value['financial_write_enabled']) is not bool
                 or value['financial_write_enabled'] and not self.financial_apply
                 or type(value['records']) is not dict or type(value['requests']) is not dict
                 or type(value['stopped']) is not bool):
             raise StateError('receipt_hosted_state_missing_or_invalid')
+        if 'review_only_plan' in value:
+            from .receipt_purpose_owner import check_review_only_plan
+            check_review_only_plan(value['review_only_plan'])
+            if value['financial_write_enabled'] or self.financial_apply:
+                raise StateError('receipt_hosted_review_only_requires_financial_off')
         hashes = set()
         for sid, record in value['records'].items():
             source_identity(record['source'])
@@ -118,11 +123,12 @@ class HostedReceiptPipeline:
         self.writer, self.duplicate_check = writer, duplicate_check
         self.native_apply = native_apply
         self.pdf_owner_check = pdf_owner_check
-        # No environment-variable activation. The production factory does not
-        # opt in; real migration is a separately approved operation.
+        # No environment-variable activation. The factory admits staging only
+        # with the separately approved, typed plan in the existing Google store.
         self.legacy_migration = legacy_migration
         self.purpose_services = purpose_services
         self.source_owner_check = source_owner_check
+        self.last_staged_count = 0
 
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
@@ -451,6 +457,10 @@ class HostedReceiptPipeline:
 
     def process_pending(self):
         state = self.owner.read()
+        self.last_staged_count = 0
+        if 'review_only_plan' in state:
+            from .receipt_purpose_owner import stage_review_only_plan
+            self.last_staged_count = stage_review_only_plan(self)
         if self.review is None:
             if any(r['state'] == 'review' for r in state['records'].values()):
                 raise StateError('receipt_hosted_pat_free_review_connection_required')
@@ -493,6 +503,76 @@ class HostedReceiptPipeline:
         return counts
 
 
+def production_authority(settings,env):
+    """Same fixed workflow, durable parent receipt attempt and current main."""
+    from .drive_run_state import StateBinding,DriveStateTransport
+    from .google_clients import read_only_drive_service
+    from .production_ledger import ProductionLedger
+    from .receipt_hosted_writer import ProductionReceiptAuthority
+    binding=StateBinding('production_run',settings.spreadsheet_id,
+        env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
+    ledger=ProductionLedger(DriveStateTransport(read_only_drive_service(),binding),binding)
+    return ProductionReceiptAuthority(env,ledger)
+
+
+def pdf_source_unowned(settings,env,source):
+    from .pdf_intake_production import open_ownership_registry
+    try:
+        pages=open_ownership_registry(env,settings).load()['pages'].values()
+        return not any(r['page']['source']['source_file_id']==source['source_id']
+            or r['page']['source']['source_content_hash']==source['sha256'] for r in pages)
+    except Exception:
+        return False  # Missing/corrupt native ownership is never absence proof.
+
+
+def ensure_review_namespace(settings,env):
+    """Cloud-only initialization from an explicit private owner configuration.
+
+    The existing owner-token JSON may contain the separately approved fixed
+    review_only_plan. It is configuration, never OAuth or financial authority.
+    No new Secret/file is required; the original grant fields stay unchanged.
+    Parent intent is already durable before this single state installation.
+    """
+    info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
+    plan=info.get('review_only_plan') if isinstance(info,dict) else None
+    if plan is None:return False  # open_pipeline must still verify existing state.
+    from .receipt_purpose_owner import check_review_only_plan,open_services
+    from .receipt_confirmation_production import open_context
+    from .receipt_hosted_review import open_review
+    from .drive_receipts import normalize_folder_id
+    check_review_only_plan(plan)
+    authority=production_authority(settings,env);authority.check()
+    current,store,_,verify=open_context(env,apply=True)
+    if (current.spreadsheet_id!=settings.spreadsheet_id or
+            normalize_folder_id(current.receipt_drive_folder_id)!=normalize_folder_id(settings.receipt_drive_folder_id)):
+        raise StateError('receipt_review_binding_required')
+    if KEY in store.value:
+        state=ReceiptOwner(store).read()
+        if state.get('review_only_plan')!=plan:
+            raise StateError('receipt_hosted_review_plan_changed')
+        return False  # Never replace/reset an existing namespace or its history.
+    if any(r.get('phase') in {'requested','failed'} for r in store.value.get('records',{}).values()):
+        raise StateError('receipt_hosted_historical_unknown')
+    review=open_review(env,store.value['manifest'],settings.spreadsheet_id,
+        normalize_folder_id(settings.receipt_drive_folder_id))
+    if review.status().get('ui_width')!=112 or review.pending():
+        raise StateError('receipt_hosted_review_not_ready')
+    services=open_services(settings,store,verify,env)
+    for entry in plan['entries']:
+        services.observe(entry)
+        if pdf_source_unowned(settings,env,entry['source']) is not True:
+            raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
+    authority.check()
+    value=deepcopy(store.value)
+    value[KEY]=dict(schema=KEY,enabled=True,financial_write_enabled=False,records={},requests={},
+        stopped=False,review_only_plan=deepcopy(plan))
+    store.save(value)  # Existing write-once/readback store; no reset/retry.
+    authority.check();ReceiptOwner(store).read()
+    if review.status().get('ui_width')!=112:
+        raise StateError('receipt_hosted_review_not_ready')
+    return True
+
+
 def open_pipeline(settings, pipeline, sources, env):
     """Existing hosted entry. Owner review connected; native financial apply OFF."""
     from .production_flow import verify_execution_boundary
@@ -505,14 +585,8 @@ def open_pipeline(settings, pipeline, sources, env):
     from .drive_receipts import normalize_folder_id
     review = open_review(env, store.value['manifest'], settings.spreadsheet_id,
                          normalize_folder_id(settings.receipt_drive_folder_id))
-    from .drive_run_state import StateBinding, DriveStateTransport
-    from .google_clients import read_only_drive_service
-    from .production_ledger import ProductionLedger
-    from .receipt_hosted_writer import NativeReceiptWriter, ProductionReceiptAuthority
-    binding = StateBinding('production_run', settings.spreadsheet_id,
-        env['KAKEIBO_STATE_FOLDER_ID'], env['KAKEIBO_RUN_LEDGER_FILE_ID'])
-    ledger = ProductionLedger(DriveStateTransport(read_only_drive_service(), binding), binding)
-    writer = NativeReceiptWriter(pipeline.db, ProductionReceiptAuthority(env, ledger), clock=pipeline.clock)
+    from .receipt_hosted_writer import NativeReceiptWriter
+    writer=NativeReceiptWriter(pipeline.db,production_authority(settings,env),clock=pipeline.clock)
     by_id = {s['source_id']: s for s in sources}
     def fresh(source):
         verify(source, settings.receipt_drive_folder_id)
@@ -524,20 +598,11 @@ def open_pipeline(settings, pipeline, sources, env):
             return False
         except StateError:
             return True
-    def pdf_owner_check(source):
-        from .pdf_intake_production import Context
-        try:
-            context = Context(env, settings, pipeline.db, writable=False, remote_proof=False)
-            pages = context.store.load()['pages'].values()
-            return not any(r['page']['source']['source_file_id'] == source['source_id']
-                or r['page']['source']['source_content_hash'] == source['sha256'] for r in pages)
-        except Exception:
-            return False  # Hold this PDF only; no whole-document AI fallback.
     from .receipt_purpose_owner import open_services
     purposes=open_services(settings,store,verify,env)
     from .receipt_hosted_writer import existing_source_owner
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
-                                 native_apply=False, pdf_owner_check=pdf_owner_check,
-                                 legacy_migration=False,purpose_services=purposes,
+                                 native_apply=False, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
+                                 legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source))

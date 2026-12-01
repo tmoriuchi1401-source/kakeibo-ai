@@ -1,4 +1,4 @@
-/** Approved same-tab purpose columns. Pure decoder, no AI/financial clients. */
+/** Approved same-tab fields and explicit locked upgrade; no AI/financial clients. */
 const PURPOSE_SCHEMA='receipt-review-purpose-v1',PURPOSE_WIDTH=112;
 const PURPOSE_FIELDS=['purpose','date','merchant','amount','category','payment','existing_id','before',
   'item','action','pages','partition','kind','reason'];
@@ -237,4 +237,83 @@ function purposeReviewVerifyUpgrade_(before,after) {
      receiptCanonical_(after[i].slice(98))!==receiptCanonical_(['ACCOUNTING_POST',...Array(13).fill('')])))
     throw Error('review_purpose_upgrade_readback_changed');
   return {preserved_prefix_digest:receiptSheetsHash_(receiptCanonical_(before)),financial_write_count:0};
+}
+
+function purposeReviewUpgradeObservation_(c,columns) {
+  if(![98,112].includes(columns))throw Error('review_purpose_upgrade_scope_invalid');
+  const fields='spreadsheetId,sheets(properties,protectedRanges,data(startRow,startColumn,columnMetadata,rowMetadata,rowData(values(userEnteredValue,effectiveValue,userEnteredFormat,dataValidation,note))))';
+  const response=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+
+    '?ranges='+encodeURIComponent("'確認'!A1:"+receiptReviewColumn_(columns)+'1000')+'&fields='+encodeURIComponent(fields),
+    {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+  if(response.getResponseCode()!==200)throw Error('review_purpose_upgrade_read_unknown');
+  const body=JSON.parse(response.getContentText()),s=body.sheets?.[0],g=s?.properties?.gridProperties,d=s?.data?.[0];
+  if(body.spreadsheetId!==c.spreadsheet_id || body.sheets?.length!==1 || s.properties.title!=='確認' ||
+     !Number.isSafeInteger(s.properties.sheetId) || ![98,112].includes(g?.columnCount) ||
+     !Number.isSafeInteger(g.rowCount) || g.rowCount<1 || g.rowCount>1000 || s.data?.length!==1 ||
+     (d.startRow || 0)!==0 || (d.startColumn || 0)!==0 || (d.rowData || []).length>g.rowCount)
+    throw Error('review_purpose_upgrade_observation_invalid');
+  const raw=d.rowData || [];
+  if(raw.some(r=>(r.values || []).length>columns))throw Error('review_purpose_upgrade_observation_invalid');
+  const values=raw.map(r=>Array.from({length:columns},(_,i)=>{
+    const v=r.values?.[i]?.effectiveValue || {},keys=Object.keys(v);
+    if(!keys.length)return '';
+    if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]) ||
+       typeof v[keys[0]]!==({stringValue:'string',numberValue:'number',boolValue:'boolean'})[keys[0]])
+      throw Error('review_purpose_upgrade_cell_invalid');
+    return v[keys[0]];
+  }));
+  while(values.length && values[values.length-1].every(v=>v===''))values.pop();
+  const prefix=raw.map(r=>Array.from({length:98},(_,i)=>{
+    const cell=r.values?.[i] || {},out={};
+    for(const k of ['userEnteredValue','userEnteredFormat','dataValidation','note'])
+      if(k in cell)out[k]=cell[k];
+    return out;
+  }));
+  while(prefix.length && prefix[prefix.length-1].every(v=>Object.keys(v).length===0))prefix.pop();
+  const properties=JSON.parse(JSON.stringify(s.properties));delete properties.gridProperties.columnCount;
+  return {width:g.columnCount,sheet_id:s.properties.sheetId,values,
+    prefix:{properties,protectedRanges:s.protectedRanges || [],cells:prefix,
+      columnMetadata:(d.columnMetadata || []).slice(0,98),rowMetadata:d.rowMetadata || []}};
+}
+
+function receiptReviewUpgradeUnified() {
+  // Administrative metadata operation only, after separate deployment/book approval.
+  // Registration remains OFF. Never invoke a setup that regenerates old drafts.
+  return receiptSheetsLocked_(()=>{
+    const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties(),initial=props.getProperties();
+    if(c.enabled || ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)) || props.getProperty(REVIEW_STOP)!==null)
+      throw Error('review_purpose_upgrade_requires_stopped_intake');
+    const ss=SpreadsheetApp.openById(c.spreadsheet_id);
+    if(ss.getId()!==c.spreadsheet_id || ss.getOwner()?.getEmail()!==c.owner_email)
+      throw Error('review_purpose_upgrade_book_owner_mismatch');
+    const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports),requests=receiptReviewRequests_(ports,catalog.entries);
+    if(requests.slice(1).some(r=>['受付済み','検証中','記帳照合中','結果不明・照合待ち'].includes(r[7])))
+      throw Error('review_purpose_upgrade_pending_no_retry');
+    const before=purposeReviewUpgradeObservation_(c,98);
+    if(before.width!==98)throw Error('review_purpose_upgrade_requires_98_columns');
+    const rows=before.values.slice(1),plan=purposeReviewUpgradePlan_(rows,catalog.entries);
+    const changes=purposeReviewUpgradeRequests_(plan,before.sheet_id);
+    const fence='unified_upgrade_started:'+receiptSheetsHash_(receiptCanonical_(before.prefix));
+    props.setProperty(REVIEW_STOP,fence);
+    const response=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+':batchUpdate',
+      {method:'post',contentType:'application/json',followRedirects:false,muteHttpExceptions:true,
+       headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},payload:JSON.stringify({requests:changes})});
+    // A lost response retains STOP even if some/all columns arrived. No resend.
+    if(response.getResponseCode()!==200)throw Error('review_purpose_upgrade_write_unknown');
+    const after=purposeReviewUpgradeObservation_(c,112);
+    if(after.width!==112 || after.sheet_id!==before.sheet_id ||
+       receiptCanonical_(after.prefix)!==receiptCanonical_(before.prefix) ||
+       receiptCanonical_(after.values[0]?.slice(98))!==receiptCanonical_(PURPOSE_HEADERS))
+      throw Error('review_purpose_upgrade_readback_changed');
+    purposeReviewVerifyUpgrade_(rows,after.values.slice(1));
+    receiptReviewReadback_(ports.readCases(),catalog.rows,'review_purpose_upgrade_catalog_changed',REVIEW_CASE_TAB);
+    receiptReviewReadback_(ports.readRequests(),requests,'review_purpose_upgrade_history_changed',RECEIPT_SHEETS_TAB);
+    const current=props.getProperties();delete current[REVIEW_STOP];
+    if(props.getProperty(REVIEW_STOP)!==fence || receiptCanonical_(current)!==receiptCanonical_(initial))
+      throw Error('review_purpose_upgrade_configuration_changed');
+    // Clear only THIS completed marker after exact independent readbacks.
+    props.deleteProperty(REVIEW_STOP);
+    return {ui_width:112,preserved_prefix_digest:plan.preserved_prefix_digest,
+      registration_enabled:false,financial_write_count:0,creates_sheets:false};
+  });
 }

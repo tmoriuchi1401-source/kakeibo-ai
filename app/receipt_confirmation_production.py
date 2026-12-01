@@ -126,9 +126,28 @@ def execute(env,apply,diagnostic=lambda _:None):
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
+    if apply and env.get('RECEIPT_HOSTED_REVIEW_BINDING') and 'receipt_hosted_v1' not in store.value:
+        # The actual state installation is performed by the existing hosted
+        # receipt child, under its private durable parent attempt. This scan
+        # only produces the existing runner-local plan; no owner token here.
+        if not env.get('RECEIPT_SCAN_PLAN'):
+            raise StateError('receipt_hosted_review_scan_plan_required')
+        Path(env['RECEIPT_SCAN_PLAN']).write_text(json.dumps(dict(
+            sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8')
+        return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
     if apply and 'receipt_hosted_v1' in store.value:
         from .receipt_hosted import ReceiptOwner
-        ReceiptOwner(store)  # STOP/UNKNOWN before any legacy/UI/PDF mutation.
+        owner=ReceiptOwner(store).read()  # STOP/UNKNOWN before any legacy/UI/PDF mutation.
+        if 'review_only_plan' in owner:
+            # Reuse the parent's existing receipt preflight/temp plan. Do not
+            # scan originals, run legacy medical writers or archive anything.
+            if not env.get('RECEIPT_SCAN_PLAN'):
+                raise StateError('receipt_hosted_review_scan_plan_required')
+            if not env.get('RECEIPT_HOSTED_REVIEW_BINDING'):
+                raise StateError('receipt_review_binding_required')
+            Path(env['RECEIPT_SCAN_PLAN']).write_text(json.dumps(dict(
+                sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8')
+            return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
     reader=read_only_drive_service()
     review=ReceiptConfirmation(store,db,metadata)
     # Medical is owner-confirmed only; legacy automatic/AI policy variables

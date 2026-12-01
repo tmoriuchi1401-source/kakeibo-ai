@@ -80,6 +80,217 @@ def manual_register(port,entry,*,kind='一般（非医療）',category=('食費'
     return register(port,entry,dict(kind=kind,date='2026-01-03',merchant='Owner corrected shop',amount=1368,payment='現金'))
 
 
+def review_only_plan(runtime,entry):
+    plan=dict(schema='receipt-hosted-review-only-plan-v1',entries=[deepcopy(entry)])
+    plan['digest']=p.digest(plan['entries'])
+    whole=deepcopy(runtime.owner.store.value);whole[KEY]['review_only_plan']=plan
+    runtime.owner.store.save(whole)
+    return plan
+
+
+def test_explicit_plan_stages_once_and_existing_pending_worker_returns_manual_result(monkeypatch):
+    runtime,transport,ai,port,db,args,_,entry,_,_=manual_rig(monkeypatch)
+    initial=deepcopy(db.rows);plan=review_only_plan(runtime,entry)
+    assert runtime.process_pending()==0 and runtime.last_staged_count==1
+    state=deepcopy(runtime.owner.store.value)
+    assert restored(runtime,transport,args).process_pending()==0
+    assert runtime.owner.store.value==state and len(port.state['cases'])==2
+    rid=manual_register(port,entry)
+    assert restored(runtime,transport,args).process_pending()==1
+    assert port.read(rid)['row'][7]=='検証済み・未記帳'
+    assert runtime.owner.store.value[KEY]['review_only_plan']==plan
+    assert restored(runtime,transport,args).process_pending()==0 and len(port.state['cases'])==2
+    assert db.rows==initial and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_two_case_plan_preserves_both_sources_and_histories_without_reminting(monkeypatch):
+    from app.receipt_review_migration import prepare_manual
+    from app.receipt_reimport_production import target_snapshot
+    from app import receipt_legacy_posting as legacy
+    runtime,transport,ai,port,db,args,_,first,_,case=manual_rig(monkeypatch)
+    second=deepcopy(case);sid='synthetic-second-legacy';iid='receipt:'+sid
+    second['legacy_id']=iid
+    e=second['evidence'];e['current_source'].update(source_id=sid,sha256=sha256(b'second original').hexdigest())
+    e['review_row'][0]=iid;e['import_rows'][0][0]=iid;e['import_rows'][0][3]=sid
+    second['evidence_digest']=p.digest(e)
+    imported=e['import_rows'][0]
+    db.rows['レシート'].append(['R-'+sid,imported[4],imported[5],imported[6],imported[7],
+        'https://drive.google.com/file/d/'+sid+'/view','要確認','old-time',imported[11]])
+    db.rows['取込データ'].append(deepcopy(imported));db.rows['要確認'].append(deepcopy(e['review_row'])+['']*5)
+    before=target_snapshot(legacy.planner(legacy.ConfirmationView(db,db)).tables(),sid)
+    entry=prepare_manual(second,before,db.categories(),ownership=[])
+    plan=review_only_plan(runtime,first);plan['entries'].append(entry);plan['digest']=p.digest(plan['entries'])
+    whole=deepcopy(runtime.owner.store.value);whole[KEY]['review_only_plan']=deepcopy(plan);runtime.owner.store.save(whole)
+    initial=deepcopy(db.rows)
+    assert runtime.process_pending()==0 and runtime.last_staged_count==2
+    assert {r[0] for r in port.state['ui']}=={first['case_id'],entry['case_id']} and len(port.state['cases'])==3
+    assert {r['native_ref']['key'] for r in runtime.owner.read()['requests'].values()}=={case['legacy_id'],iid}
+    assert runtime.owner.read()['review_only_plan']==plan
+    assert restored(runtime,transport,args).process_pending()==0 and len(port.state['cases'])==3
+    assert db.rows==initial and db.calls==ai.analyze_receipt.call_count==0
+
+
+def bootstrap_rig(monkeypatch):
+    from types import SimpleNamespace
+    from app import receipt_hosted as h,receipt_confirmation_production as preflight,receipt_hosted_review as review,receipt_purpose_owner as purposes
+    runtime,transport,ai,port,db,args,parent,entry,service,_=manual_rig(monkeypatch)
+    plan=review_only_plan(runtime,entry)
+    whole=deepcopy(runtime.owner.store.value);whole.pop(KEY);runtime.owner.store.save(whole)
+    settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',receipt_drive_folder_id='synthetic-folder')
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=plan)))
+    monkeypatch.setattr(h,'production_authority',lambda *a:runtime.writer.authority)
+    monkeypatch.setattr(preflight,'open_context',lambda *a,**kw:(settings,runtime.owner.store,db,Mock()))
+    monkeypatch.setattr(review,'open_review',lambda *a:port)
+    monkeypatch.setattr(purposes,'open_services',lambda *a:runtime.purpose_services)
+    pdf=Mock(return_value=True);monkeypatch.setattr(h,'pdf_source_unowned',pdf)
+    return runtime,transport,ai,port,db,args,parent,entry,service,settings,env,pdf
+
+
+def test_initial_namespace_is_installed_by_existing_cloud_parent_once_without_resetting_native_history(monkeypatch):
+    from app.receipt_hosted import ensure_review_namespace
+    runtime,transport,ai,port,db,args,_,entry,_,settings,env,_=bootstrap_rig(monkeypatch)
+    before=deepcopy(runtime.owner.store.value);rows=deepcopy(db.rows);writes=transport.writes
+    assert ensure_review_namespace(settings,env) is True
+    assert transport.writes==writes+1 and {k:v for k,v in runtime.owner.store.value.items() if k!=KEY}==before
+    assert runtime.owner.read()['financial_write_enabled'] is False and not runtime.owner.read()['requests']
+    assert not port.state.get('ui') and db.rows==rows and db.calls==ai.analyze_receipt.call_count==0
+    writes=transport.writes
+    assert ensure_review_namespace(settings,env) is False and transport.writes==writes
+    assert restored(runtime,transport,args).process_pending()==0 and len(port.state['ui'])==1
+    assert db.rows==rows and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['parent','runner','workflow','stale_sha','source','pdf_owner','pending_ui','old_unknown','existing_empty_namespace','existing_stop'])
+def test_initial_namespace_never_resets_unknown_state_or_bypasses_existing_authority(monkeypatch,change):
+    from app.receipt_hosted import ensure_review_namespace
+    runtime,transport,ai,port,db,_,_,_,service,settings,env,pdf=bootstrap_rig(monkeypatch)
+    if change=='parent':runtime.writer.authority.env['RECEIPT_PARENT_ATTEMPT']='revoked'
+    if change=='runner':runtime.writer.authority.env['RUNNER_ENVIRONMENT']='self-hosted'
+    if change=='workflow':runtime.writer.authority.env['WORKFLOW_REF']='another-workflow'
+    if change=='stale_sha':runtime.writer.authority.env['KAKEIBO_VALIDATED_MAIN_SHA']='c'*40
+    if change=='source':service['verify'].side_effect=lambda _:dict(version='8')
+    if change=='pdf_owner':pdf.return_value=False
+    if change=='pending_ui':port.pending=Mock(return_value=['unreconciled-old-request'])
+    if change=='old_unknown':next(iter(runtime.owner.store.value['records'].values()))['phase']='requested'
+    if change in {'existing_empty_namespace','existing_stop'}:
+        runtime.owner.store.value[KEY]=dict(schema=KEY,enabled=True,financial_write_enabled=False,records={},requests={},stopped=change=='existing_stop')
+    before=deepcopy(runtime.owner.store.value);writes=transport.writes
+    with pytest.raises(StateError):ensure_review_namespace(settings,env)
+    assert runtime.owner.store.value==before and transport.writes==writes and not port.state.get('ui')
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_initial_namespace_unknown_write_stays_behind_the_original_parent_fence(monkeypatch):
+    from app.receipt_hosted import ensure_review_namespace
+    runtime,transport,ai,_,db,_,parent,_,_,settings,env,_=bootstrap_rig(monkeypatch)
+    transport.fail_before=True;writes=transport.writes
+    with pytest.raises(StateError):ensure_review_namespace(settings,env)
+    assert transport.writes==writes+1 and KEY not in runtime.owner.store.value
+    parent.fail('receipts')  # Existing outer production runner, no new recovery path.
+    with pytest.raises(StateError):ensure_review_namespace(settings,env)
+    assert transport.writes==writes+1 and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_existing_google_credential_refresh_never_transmits_private_review_plan():
+    from types import SimpleNamespace
+    from google.oauth2.credentials import Credentials
+    calls=[]
+    info=dict(client_id='synthetic-client',client_secret='synthetic-secret',refresh_token='synthetic-refresh',
+        token_uri='https://oauth2.googleapis.com/token',scopes=['https://www.googleapis.com/auth/drive.readonly'],
+        review_only_plan=dict(private_case='synthetic-PRIVATE-case',owner_note='synthetic-PRIVATE-note'))
+    credentials=Credentials.from_authorized_user_info(info)
+    def request(url,method,body,headers,**kwargs):
+        assert url=='https://oauth2.googleapis.com/token' and method=='POST'
+        calls.append(body.decode() if isinstance(body,bytes) else body)
+        return SimpleNamespace(status=200,headers={},data=json.dumps(dict(access_token='synthetic-access',expires_in=3600,token_type='Bearer')).encode())
+    credentials.refresh(request)
+    assert len(calls)==1 and 'synthetic-refresh' in calls[0]
+    assert 'review_only_plan' not in calls[0] and 'PRIVATE' not in calls[0]
+
+
+@pytest.mark.parametrize('change',['digest','schema','empty','duplicate','bad_source','financial_flag','financial_factory','stopped','intake_unknown'])
+def test_review_only_plan_does_not_reset_fences_or_grant_financial_authority(monkeypatch,change):
+    runtime,transport,ai,port,db,args,_,entry,_,_=manual_rig(monkeypatch)
+    plan=review_only_plan(runtime,entry);whole=deepcopy(runtime.owner.store.value)
+    if change=='digest':whole[KEY]['review_only_plan']['digest']='f'*64
+    if change=='schema':whole[KEY]['review_only_plan']['schema']='other'
+    if change=='empty':whole[KEY]['review_only_plan']['entries']=[]
+    if change=='duplicate':whole[KEY]['review_only_plan']['entries']*=2
+    if change=='bad_source':whole[KEY]['review_only_plan']['entries'][0]['source']['version']='8'
+    if change=='financial_flag':whole[KEY]['financial_write_enabled']=True
+    if change=='financial_factory':runtime.owner.financial_apply=True
+    if change=='stopped':whole[KEY]['stopped']=True
+    if change in {'empty','duplicate','bad_source'}:
+        whole[KEY]['review_only_plan']['digest']=p.digest(whole[KEY]['review_only_plan']['entries'])
+    runtime.owner.store.save(whole)
+    if change=='intake_unknown':
+        original=port.intake
+        def lost(*a):original(*a);raise TimeoutError()
+        port.intake=lost
+        with pytest.raises(TimeoutError):runtime.process_pending()
+        before=deepcopy(runtime.owner.store.value)
+        with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args).process_pending()
+        assert runtime.owner.store.value==before
+    else:
+        with pytest.raises(StateError):runtime.process_pending()
+        assert not port.state.get('ui')
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_review_only_receipt_preflight_and_real_source_skip_legacy_ai_and_finance(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from app import receipt_confirmation_production as preflight,production_source as source,receipt_hosted
+    runtime,_,ai,port,db,_,_,entry,_,_=manual_rig(monkeypatch)
+    review_only_plan(runtime,entry);before=deepcopy((runtime.owner.store.value,db.rows))
+    settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',validate=Mock())
+    path=tmp_path/'existing-scan-plan.json'
+    env=dict(RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='existing-owner-binding')
+    monkeypatch.setattr(preflight,'open_context',lambda *a:(settings,runtime.owner.store,db,Mock()))
+    monkeypatch.setattr(preflight,'ReceiptConfirmation',Mock(side_effect=AssertionError('legacy writer/render')))
+    result=preflight.execute(env,True)
+    assert result['written']==0 and json.loads(path.read_bytes())==dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)
+    assert (runtime.owner.store.value,db.rows)==before
+    monkeypatch.setenv('RECEIPT_CONFIRMATION_BINDING','existing-bound-receipt-store')
+    for key,value in env.items():monkeypatch.setenv(key,value)
+    monkeypatch.setattr(source,'SheetsDB',Mock(return_value=SimpleNamespace(sid='synthetic-sheet',svc=Mock())))
+    monkeypatch.setattr(source,'make_receipt_pipeline',Mock(side_effect=AssertionError('AI factory')))
+    monkeypatch.setattr(source,'process_inbox',Mock(side_effect=AssertionError('new original scan')))
+    def opened(settings,pipeline,sources,env):
+        assert pipeline.ai is None and pipeline._gemini_factory is None and sources==[]
+        with pytest.raises(StateError):pipeline.db.append_raw('支出明細',[['forbidden']])
+        return runtime
+    monkeypatch.setattr(receipt_hosted,'open_pipeline',opened)
+    result=source.receipts(settings,apply=True)
+    assert result['needs_review']==1 and result['review']==result['written']==0
+    manual_register(port,entry)
+    result=source.receipts(settings,apply=True)
+    assert result['review']==1 and result['written']==0
+    assert db.rows==before[1] and db.calls==ai.analyze_receipt.call_count==0
+    # A changed marker cannot return the owner-approved review-only namespace
+    # to the ordinary AI/intake path.
+    payload=json.loads(path.read_bytes());payload['review_only']=False
+    path.write_text(json.dumps(payload))
+    monkeypatch.setattr(source,'make_receipt_pipeline',lambda *a:SimpleNamespace())
+    with pytest.raises(Exception):source.receipts(settings,apply=True)
+    assert db.rows==before[1] and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['no_temp_plan','no_binding','unknown'])
+def test_review_only_preflight_never_falls_back_to_legacy_writers(monkeypatch,tmp_path,change):
+    from types import SimpleNamespace
+    from app import receipt_confirmation_production as preflight
+    runtime,_,ai,_,db,_,_,entry,_,_=manual_rig(monkeypatch)
+    review_only_plan(runtime,entry)
+    if change=='unknown':runtime.owner.store.value[KEY]['stopped']=True
+    path=tmp_path/'existing-scan-plan.json';env=dict(RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='existing-bound-owner')
+    if change=='no_temp_plan':env.pop('RECEIPT_SCAN_PLAN')
+    if change=='no_binding':env.pop('RECEIPT_HOSTED_REVIEW_BINDING')
+    monkeypatch.setattr(preflight,'open_context',lambda *a:(SimpleNamespace(),runtime.owner.store,db,Mock()))
+    monkeypatch.setattr(preflight,'ReceiptConfirmation',Mock(side_effect=AssertionError('legacy fallback')))
+    with pytest.raises(StateError):preflight.execute(env,True)
+    assert not path.exists() and db.calls==ai.analyze_receipt.call_count==0
+
+
 @pytest.mark.parametrize('classification,kind,category',[
     ('normal','一般（非医療）',('食費','食品')),('unknown','一般（非医療）',('食費','食品')),
     ('sensitive_unknown','医療',('医療・保険','病院')),('medical','医療',('医療・保険','病院'))])

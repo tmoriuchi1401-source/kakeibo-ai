@@ -298,6 +298,76 @@ def test_upgrade_plan_appends_only_approved_fields_and_preserves_first98_and_his
     assert script([dict(action='purpose_upgrade_verify',before=before['ui'],after=after)])['errors']==['review_purpose_upgrade_readback_changed']
 
 
+def upgrade_fixture():
+    from test_receipt_hosted_connection import script,hosted
+    from test_receipt_review_migration import fixture
+    from app.receipt_review_migration import prepare
+    old=prepare(fixture())['cases'][0]
+    intake=script([hosted('intake',entry=old['entry'],row=old['row'])])
+    return dict(cases=intake['cases'],requests=intake['requests'],ui=intake['ui'],ui_width=98,
+        config=dict(enabled=False),properties=dict(RECEIPT_REVIEW_REGISTER_ENABLED='false'))
+
+
+def test_locked_upgrade_preserves_inputs_raw_formula_format_protection_catalog_and_history():
+    from test_receipt_hosted_connection import script
+    state=upgrade_fixture();before=deepcopy(state)
+    result=script([dict(action='purpose_upgrade_apply')],**state,
+        prefix_cell_metadata=dict(userEnteredValue=dict(formulaValue='="Retained formula"'),userEnteredFormat=dict(wrapStrategy='WRAP'),note='Retained note',dataValidation=dict(strict=True)),
+        protections=[dict(protectedRangeId=7,range=dict(sheetId=1,startColumnIndex=81,endColumnIndex=96))])
+    assert result['errors']==[] and result['writes']==1 and result['ui_width']==112
+    assert result['ui'][0][:98]==before['ui'][0] and result['ui'][0][98:]==['ACCOUNTING_POST']+['']*13
+    assert result['cases']==before['cases'] and result['requests']==before['requests']
+    assert result['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']=='false'
+    assert 'RECEIPT_REVIEW_STOPPED' not in result['properties']
+    assert result['outputs'][0]['preserved_prefix_digest']==digest(before['ui'])
+    assert result['outputs'][0]['financial_write_count']==0 and not result['outputs'][0]['creates_sheets']
+    assert result['driveGets']==result['gateGets']==0
+
+
+@pytest.mark.parametrize('fault',['before','after','readback'])
+def test_upgrade_response_unknown_keeps_stop_and_never_replays_column_append(fault):
+    from test_receipt_hosted_connection import script
+    state=upgrade_fixture()
+    result=script([dict(action='purpose_upgrade_apply')],**state,fault=fault)
+    assert result['errors'] and result['writes']==1
+    assert result['properties']['RECEIPT_REVIEW_STOPPED'].startswith('unified_upgrade_started:')
+    again=script([dict(action='purpose_upgrade_apply')],**{k:result[k] for k in ('cases','requests','ui','ui_width','properties')},config=dict(enabled=False))
+    assert again['errors']==['review_purpose_upgrade_requires_stopped_intake'] and again['writes']==0
+    assert again['ui_width']==result['ui_width'] and again['ui']==result['ui']
+
+
+@pytest.mark.parametrize('change',['owner_input','property','formula','format','protection','enabled','registration','stop','wrong_machine','book_owner'])
+def test_upgrade_stops_on_concurrent_edit_or_missing_preconditions(change):
+    from test_receipt_hosted_connection import script
+    state=upgrade_fixture();extra={}
+    if change=='owner_input':extra['upgrade_owner_race']=True
+    if change=='property':extra['upgrade_property_race']=True
+    if change in {'formula','format'}:extra['upgrade_prefix_race']=change
+    if change=='protection':extra['upgrade_protection_race']=True
+    if change=='enabled':state['config']['enabled']=True
+    if change=='registration':state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='true'
+    if change=='stop':state['properties']['RECEIPT_REVIEW_STOPPED']='existing permanent stop'
+    if change=='book_owner':extra['sheet_owner']='another@synthetic.invalid'
+    if change=='wrong_machine':state['ui'][0][81]='another case'
+    result=script([dict(action='purpose_upgrade_apply')],**state,**extra)
+    assert result['errors']
+    assert result['writes']==int(change in {'owner_input','property','formula','format','protection'})
+    if change in {'owner_input','property','formula','format','protection','stop'}:assert result['properties']['RECEIPT_REVIEW_STOPPED']
+
+
+def test_upgrade_does_not_displace_an_existing_pending_registration():
+    import json
+    from test_receipt_hosted_connection import script
+    from app.receipt_review_cases import snapshot_from_row
+    state=upgrade_fixture();entry=json.loads(state['cases'][1][4]);row=deepcopy(state['ui'][0])
+    row[8]='register:'+entry['request_id'];snapshot=snapshot_from_row(row,entry)
+    text=json.dumps(snapshot,ensure_ascii=True,sort_keys=True,separators=(',',':'))
+    state['requests'].append([entry['request_id'],entry['case_id'],entry['source']['source_id'],entry['source']['version'],entry['source']['sha256'],text,digest(snapshot),'受付済み','','2026-01-01T00:00:00.000Z'])
+    result=script([dict(action='purpose_upgrade_apply')],**state)
+    assert result['errors']==['review_purpose_upgrade_pending_no_retry'] and result['writes']==0
+    assert result['requests']==state['requests'] and result['ui_width']==98
+
+
 @pytest.mark.parametrize('kind',list(p.KINDS))
 def test_native_result_formula_keeps_same_case_source_purpose_and_balanced_syntax(kind,monkeypatch):
     from test_receipt_hosted_connection import script

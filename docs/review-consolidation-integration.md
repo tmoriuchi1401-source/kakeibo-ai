@@ -89,7 +89,30 @@ Google側の状態更新、AI、authority、記帳、原本操作は行わない
 既定OFFの明示的な移行モードと金融OFF、既存native権限、原本と旧会計行の再照合、
 既存所有権/PDF ownershipの独立確認を要求する。UI設置前にGoogle側へbusy意図を保存し、
 設置応答不明は新しいUUIDでやり直さない。下書き・証跡を保持し、登録や金融書込みは行わない。
-本番factoryは移行を有効化せず、環境変数による有効化経路もない。
+通常の本番factoryは移行を有効化せず、環境変数による有効化経路もない。
+後続の限定接続では、別承認で既存Google receipt stateへ固定entryとdigestを持つ
+`review_only_plan`を追加した場合だけ、2件以内の完全手入力下書きを設置する。
+この計画は金融OFFを必須とし、同じowner/request/ScriptLockを使う。既設案件は同じ
+entry digestと受付履歴がある場合だけ再利用し、started/UNKNOWNは再試行しない。
+既存の`drive_receipts`実行と親attemptを再利用し、既存preflightのrunner一時planへ
+確認専用であることを伝える。原本走査・AI factory・旧医療writer・原本移動・表示の
+金融的な更新を通らず、金融DBもread-only facadeで構成する。
+Google側の計画と一時planが不一致、またはowner binding/state欠落なら旧経路へ戻さない。
+新しいworkflow・サーバー・認証・Driveファイルは追加せず、定期設定も変更しない。
+初回namespace設置もWindowsから書かず、同じGitHub receipt childで実施する。
+別承認で既存owner SecretのJSONへ非公開の固定`review_only_plan`を含める。
+OAuthのclient/grant/scopesは維持し、計画はOAuth要求へ送らない。
+案件の受付値だけを既存のGoogle state/Scriptへ渡す。
+既存preflightは既存runner一時planだけを準備し、子は既存のprivate parent attempt・
+owner receiver・112列・未処理受付なし・両原本/旧行/各native所有権を検証する。
+既存Google stateの他キーを全て保持してnamespaceを1回だけ追加し、既存write/readbackと
+最終parent照合を行う。既設namespaceの置換や、STOP/UNKNOWNを空にする処理はない。
+state設置の応答不明も既存parentのfailed/pendingフェンスで停止し、再送しない。
+PDFの過去所有権照合は同じ会計bookに結合された既存設定・owner/SA ACL・registry anchorを
+再検証し、read-onlyの`open_ownership_registry`で全ページを読む。元のPDF inboxと現在の
+receipt inboxの違いは、原本ID/hashの所有権の有無とは区別する。PDF取込側のfolder gateは
+従来どおり一致を必須とし、この読取りからsource admission・AI・金融・Cloud権限を発行しない。
+現在は実装/合成検証のみ。Script/book/Secret/binding/Google state/dispatchは別承認が必要。
 合成テストでの接続成功は本番記帳・実移行の証明ではない。
 
 ## 同じ案件の結果とUNKNOWN

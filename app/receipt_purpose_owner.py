@@ -17,6 +17,46 @@ SCHEMA = 'receipt-native-review-request-v1'
 FIELDS = {'schema','state','phase','kind','purpose','case_id','native_ref','entry_digest','snapshot_digest'}
 
 
+def check_review_only_plan(plan):
+    """Explicit owner-approved metadata plan in the EXISTING Google store.
+
+    Installing this plan is a separate production-state approval, never a flag
+    minted from editing the visible Sheet. It grants no financial operation.
+    Initial rollout is bounded to the two verified legacy manual cases.
+    """
+    try:
+        if (set(plan)!={'schema','entries','digest'} or plan['schema']!='receipt-hosted-review-only-plan-v1'
+                or type(plan['entries']) is not list or not 1<=len(plan['entries'])<=2
+                or plan['digest']!=digest(plan['entries'])):raise ValueError()
+        seen=[set(),set(),set()]
+        for entry in plan['entries']:
+            p.check_case(entry)
+            if entry['kind']!='legacy_manual' or entry['hold_reason']:raise ValueError()
+            for used,key in zip(seen,(entry['case_id'],entry['source']['sha256'],entry['request_id'])):
+                if key in used:raise ValueError()
+                used.add(key)
+    except (ValueError,KeyError,TypeError,AttributeError,StateError):
+        raise StateError('review_only_plan_invalid') from None
+    return plan
+
+
+def stage_review_only_plan(runtime):
+    """One source owner/ScriptLock path; a started intake is never retried."""
+    state=runtime.owner.read();plan=check_review_only_plan(state['review_only_plan'])
+    if runtime.legacy_migration is not True or runtime.native_apply or state['financial_write_enabled']:
+        raise StateError('review_only_plan_requires_metadata_mode')
+    staged=0
+    for entry in plan['entries']:
+        state=runtime.owner.read()
+        previous=[r for r in state['requests'].values() if r.get('case_id')==entry['case_id']]
+        if previous:
+            if not any(r.get('schema')==SCHEMA and r.get('entry_digest')==digest(entry) for r in previous):
+                raise StateError('review_only_plan_existing_case_changed')
+            continue  # Same immutable case/history; never remint its old UUID.
+        stage(runtime,entry);staged+=1
+    return staged
+
+
 def check_request(value, rid=None):
     try:
         if (set(value) not in (FIELDS,FIELDS|{'result'}) or value['schema'] != SCHEMA
