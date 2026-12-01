@@ -539,7 +539,7 @@ def ensure_review_namespace(settings,env):
     info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
     plan=info.get('review_only_plan') if isinstance(info,dict) else None
     if plan is None:return False  # open_pipeline must still verify existing state.
-    from .receipt_purpose_owner import check_review_only_plan,open_services
+    from .receipt_purpose_owner import check_review_only_plan,open_services,review_source_folder
     from .receipt_confirmation_production import open_context
     from .receipt_hosted_review import open_review
     from .drive_receipts import normalize_folder_id
@@ -558,7 +558,7 @@ def ensure_review_namespace(settings,env):
         raise StateError('receipt_hosted_historical_unknown')
     mark('owner')
     review=open_review(env,store.value['manifest'],settings.spreadsheet_id,
-        normalize_folder_id(settings.receipt_drive_folder_id))
+        review_source_folder(settings,store,env))
     mark('catalog')
     if review.status().get('ui_width')!=112 or review.pending():
         raise StateError('receipt_hosted_review_not_ready')
@@ -603,14 +603,14 @@ def open_pipeline(settings, pipeline, sources, env):
     from .receipt_confirmation_production import open_context
     _, store, _, verify = open_context(env, apply=True)
     from .receipt_hosted_review import open_review
-    from .drive_receipts import normalize_folder_id
+    from .receipt_purpose_owner import review_source_folder
     review = open_review(env, store.value['manifest'], settings.spreadsheet_id,
-                         normalize_folder_id(settings.receipt_drive_folder_id))
+                         review_source_folder(settings,store,env))
     from .receipt_hosted_writer import NativeReceiptWriter
     writer=NativeReceiptWriter(pipeline.db,production_authority(settings,env),clock=pipeline.clock)
     by_id = {s['source_id']: s for s in sources}
     def fresh(source):
-        verify(source, settings.receipt_drive_folder_id)
+        verify(source,review_source_folder(settings,store,env,source))
         return True
     from .receipt_plan.planning import check_duplicates
     def duplicate(source, parsed):
