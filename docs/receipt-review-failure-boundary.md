@@ -72,6 +72,31 @@ using it for this historical observer incorrectly rejects legitimate evidence.
 No folder setting is rewritten and no binding check is removed. Normal intake
 keeps its live-inbox check, and the observer provides no intake/write methods.
 
+### Related legacy execution paths
+
+The historical observer correction alone does not fix migration execution.
+Namespace bootstrap, hosted runtime creation, source freshness checks and the
+native legacy validation factory also previously supplied today's inbox. They
+now share one resolver. A validated native manifest selects the historical
+folder only when a typed owner-approved review-only plan exists. The folder
+must match the configured inbox or processed location, and any source check
+must exactly match a plan entry. Conflicting installed/configured plans, an
+unrelated folder or substituted ID/hash/version stop before source access.
+Neither global folder settings nor the owner port's binding guard changes.
+
+The scope audit covers saved-candidate staging (still subject to its explicit
+migration authority), manual drafts, registration/backend validation, native
+medical entries, PDF ownership and the synthetic hosted entry. Medical entries
+retain their stored original folder; PDF and synthetic ownership keep their
+own pinned bindings. The owner Script still checks exact parents/owner/hash/
+version for each legacy original. No folder exception or AI access is added.
+An ordinary inbox run cannot borrow a historical review binding.
+
+Regressions deliberately use different inbox/processed folders and exercise
+bootstrap, the actual hosted factory, native service validation and the real
+owner port factory. Earlier migration tests replaced these factories and used
+the same synthetic folder in both roles, hiding the execution-path mismatch.
+
 It first appends an immutable copy of the exact old parent/attempt and evidence
 to the existing native file. It then uses the existing operator-only
 `release_after_reconciliation` through a one-exact-payload transport. Every old

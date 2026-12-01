@@ -28,11 +28,11 @@ def check_review_only_plan(plan):
         if (set(plan)!={'schema','entries','digest'} or plan['schema']!='receipt-hosted-review-only-plan-v1'
                 or type(plan['entries']) is not list or not 1<=len(plan['entries'])<=2
                 or plan['digest']!=digest(plan['entries'])):raise ValueError()
-        seen=[set(),set(),set()]
+        seen=[set(),set(),set(),set()]
         for entry in plan['entries']:
             p.check_case(entry)
             if entry['kind']!='legacy_manual' or entry['hold_reason']:raise ValueError()
-            for used,key in zip(seen,(entry['case_id'],entry['source']['sha256'],entry['request_id'])):
+            for used,key in zip(seen,(entry['case_id'],entry['source']['sha256'],entry['request_id'],entry['source']['source_id'])):
                 if key in used:raise ValueError()
                 used.add(key)
     except (ValueError,KeyError,TypeError,AttributeError,StateError):
@@ -49,6 +49,33 @@ def review_only_configuration(env):
     if type(info) is not dict:raise StateError('review_only_plan_invalid')
     if 'review_only_plan' not in info:return None
     return check_review_only_plan(info['review_only_plan'])
+
+
+def review_source_folder(settings, store, env, source=None):
+    """Resolve the approved legacy scope without changing ordinary inbox settings.
+
+    The validated native manifest fixes the historical folder. The typed private
+    plan bounds the sources; a caller-supplied folder never grants access. With
+    no legacy plan, the ordinary intake binding remains the current inbox.
+    """
+    from .drive_receipts import normalize_folder_id
+    inbox=normalize_folder_id(settings.receipt_drive_folder_id)
+    configured=review_only_configuration(env)
+    installed=store.value.get('receipt_hosted_v1',{}).get('review_only_plan')
+    if installed is not None:check_review_only_plan(installed)
+    if configured is not None and installed is not None and configured!=installed:
+        raise StateError('receipt_hosted_review_plan_changed')
+    plan=installed if installed is not None else configured
+    if plan is None:return inbox
+    folder=store.value['manifest'].get('folder_id')
+    processed=getattr(settings,'processed_drive_folder_id','')
+    allowed={inbox,normalize_folder_id(processed) if processed else inbox}
+    if (type(folder) is not str or not re.fullmatch('[A-Za-z0-9_-]{10,150}',folder)
+            or folder not in allowed):
+        raise StateError('receipt_review_historical_folder_unbound')
+    if source is not None and not any(source==entry['source'] for entry in plan['entries']):
+        raise StateError('receipt_review_historical_source_unbound')
+    return folder
 
 
 def stage_review_only_plan(runtime):
@@ -257,7 +284,7 @@ def open_services(settings, store, verify, env):
             return sid not in fresh.get('records',{}) and not any(
                 r.get('source',r).get('source_id')==sid or r.get('source',r).get('sha256')==source['sha256'] for r in others)
         return dict(db=db(),readers=LedgerReader(db()),owner_check=owner_check,
-            verify=lambda source:verify(source,settings.receipt_drive_folder_id))
+            verify=lambda source:verify(source,review_source_folder(settings,store,env,source)))
     factories={'medical':lambda:ReceiptConfirmation(store,db(),verify),'legacy':legacy}
     if money_enabled(env):factories['money']=lambda:MoneyReviews(money_writer(db(),env,preview_only=True))
     mode=env.get('KAKEIBO_DAILY_CORRECTIONS_MODE','')
