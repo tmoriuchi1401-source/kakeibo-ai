@@ -276,6 +276,7 @@ def test_actual_operator_factory_keeps_historical_scope_and_review_only_cloud_au
         GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=native.value[KEY]['review_only_plan'],review_draft_reconciliation=record)))
     if boundary=='wrong_actor':env['GITHUB_ACTOR']='another-owner'
     if boundary=='wrong_parent':record['parent_sha256']='f'*64;env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(review_only_plan=native.value[KEY]['review_only_plan'],review_draft_reconciliation=record))
+    if boundary=='distinct_inbox':env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(review_only_plan=native.value[KEY]['review_only_plan'],review_draft_reconciliation=d.pack_record(record)))
     authority=(ProductionReceiptAuthority if boundary=='financial_authority' else ReviewOnlyReceiptAuthority)(env,parent)
     settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id,receipt_drive_folder_id='ordinary-current-inbox')
     monkeypatch.setattr(h,'production_authority',lambda *_:authority)
@@ -300,3 +301,18 @@ def test_actual_operator_factory_keeps_historical_scope_and_review_only_cloud_au
         with pytest.raises(StateError):d.run_from_environment(settings,env)
         assert native.value==saved and calls==[]
     assert (db.rows,parent.payload)==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['none','digest','invalid_base64','trailing','oversize'])
+def test_existing_secret_record_compression_is_bounded_and_hash_verified(monkeypatch,change):
+    import base64,zlib
+    _,record,_,_,_,_,_,_,_=rig(monkeypatch)
+    packed=d.pack_record(record)
+    if change=='digest':packed['record_digest']='e'*64
+    elif change=='invalid_base64':packed['record_b64z']='!invalid!'
+    elif change=='trailing':packed['record_b64z']=base64.b64encode(base64.b64decode(packed['record_b64z'])+b'trailing').decode()
+    elif change=='oversize':packed['record_b64z']=base64.b64encode(zlib.compress(b' '*180001)).decode()
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_draft_reconciliation=packed)))
+    if change=='none':assert d.configuration(env)==record
+    else:
+        with pytest.raises(StateError):d.configuration(env)

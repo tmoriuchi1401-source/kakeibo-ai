@@ -6,8 +6,10 @@ private record and deployment require separate operator approval.
 """
 from copy import deepcopy
 from hashlib import sha256
+import base64
 import json
 import re
+import zlib
 
 from .drive_run_state import StateError
 from .page_receipt_model import digest
@@ -26,7 +28,25 @@ def require(value):
 
 def configuration(env):
     info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
-    return info.get('review_draft_reconciliation') if type(info) is dict else None
+    value=info.get('review_draft_reconciliation') if type(info) is dict else None
+    if type(value) is dict and value.get('schema')=='receipt-draft-reconciliation-config-v1':
+        try:
+            require(set(value)=={'schema','record_b64z','record_digest'} and type(value['record_b64z']) is str
+                and len(value['record_b64z'])<=44000)
+            compressed=base64.b64decode(value['record_b64z'],validate=True);require(len(compressed)<=32768)
+            decoder=zlib.decompressobj();raw=decoder.decompress(compressed,180001)
+            require(len(raw)<=180000 and decoder.eof and not decoder.unconsumed_tail and not decoder.unused_data)
+            record=json.loads(raw);require(digest(record)==value['record_digest'])
+            return validate_record(record)
+        except (ValueError,TypeError,zlib.error):raise StateError('receipt_draft_reconciliation_changed') from None
+    return value
+
+
+def pack_record(record):
+    """Fit the fixed evidence in the existing credential Secret, no new store."""
+    validate_record(record)
+    return dict(schema='receipt-draft-reconciliation-config-v1',record_digest=digest(record),
+        record_b64z=base64.b64encode(zlib.compress(encoded(record),9)).decode('ascii'))
 
 
 def replacement(old, current_source, current_before, existing_payment=None):
