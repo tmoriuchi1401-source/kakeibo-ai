@@ -465,19 +465,25 @@ def test_printed_tax_overflow_never_guesses_allocates_or_double_counts(monkeypat
     assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('change',['revision','old_judgment','owner_unknown'])
+@pytest.mark.parametrize('change',['revision','old_judgment','owner_unknown','review_link','recommendation','old_guard_result'])
 def test_printed_tax_does_not_replace_fresh_source_old_judgment_or_owner_guards(monkeypatch,change):
-    (runtime,transport,ai,port,db,args,_,entry,service,_),row=eight_product_tax_draft(monkeypatch)
+    (runtime,transport,ai,port,db,args,parent,entry,service,_),row=eight_product_tax_draft(monkeypatch)
     rid=register(port,entry,dict(kind='一般（非医療）',amount=1080))
     if change=='revision':service['verify'].side_effect=lambda _:dict(version='8')
     elif change=='old_judgment':db.rows['要確認'][1][11]='保留'
+    elif change in {'review_link','recommendation','old_guard_result'}:
+        # A restored CORE refresh/guard can legitimately change generated old
+        # display cells. That still cannot silently replace the frozen proof.
+        db.rows['要確認'][1][{'review_link':7,'recommendation':9,'old_guard_result':16}[change]]='Synthetic regenerated display'
     else:service['owner_check'].return_value=False
     before=deepcopy(db.rows)
+    parent_before=deepcopy(parent.value)
     if change=='owner_unknown':
         with pytest.raises(StateError):runtime.register(rid)
         with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
     else:assert runtime.register(rid)['state']=='保留'
     assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
+    assert parent.value==parent_before
 
 
 @pytest.mark.parametrize('change',['candidate','analysis','wrong_source','missing_version','ledger_expense','owner','judgment','permanent_hold'])
