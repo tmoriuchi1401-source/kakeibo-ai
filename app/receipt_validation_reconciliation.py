@@ -76,6 +76,27 @@ def preflight(native,record):
     for key,request in state['requests'].items():check_request(request,key)
     return state
 
+def prepare_scan(env):
+    """GET-only operator preflight in the existing parent, no credential relay.
+
+    The confirmation/medical child intentionally strips owner credentials and
+    retains its ordinary UNKNOWN guard. Only the typed exact operator can
+    produce this existing runner-local empty scan. The receipt owner child
+    repeats authority/preimage checks before any effect.
+    """
+    record=configuration(env)
+    if record is None:return None
+    validate_record(record)
+    require(record['parent_sha256']==env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256')
+        and env.get('RECEIPT_SCAN_PLAN') and env.get('RECEIPT_HOSTED_REVIEW_BINDING'))
+    from .receipt_confirmation_production import open_context
+    _,native,_,_=open_context(env,False);preflight(native,record)
+    from pathlib import Path
+    path=Path(env['RECEIPT_SCAN_PLAN'])
+    path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8')
+    path.chmod(0o600)
+    return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
+
 def reconcile(native,record,*,guard,observe,validate,port,apply):
     from .receipt_hosted import KEY,ReceiptOwner
     mark('native');preflight(native,record);guard()

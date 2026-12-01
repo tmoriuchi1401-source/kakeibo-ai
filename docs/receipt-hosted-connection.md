@@ -246,3 +246,22 @@ distinct ordinary inbox/historical source folder. A successful memory test is
 not a live recovery, financial posting or device-acceptance proof. Main,
 Hosted deployment and the fixed reconciliation record require separate owner
 approval; financial writes and asset/original operations stay excluded.
+
+The fixed validation operator prepares its empty scan in the existing parent
+before the normal confirmation subprocess is spawned. That subprocess
+deliberately strips owner OAuth/configuration and keeps its ordinary UNKNOWN
+guard. Placing an operator selector inside it cannot see the private record;
+passing the token through would widen its credential boundary. Instead, a
+GET-only parent preflight checks the exact native payload/file and READY-parent
+hash, then writes the already-existing runner-local scan plan. The receipt
+owner subprocess retains its existing owner-only credential and repeats the
+full operator checks before effects. No extra file, environment relay, Secret,
+Script deployment or financial permission is introduced.
+
+Regression coverage runs the real parent assembly, nested invoke and child
+sanitizer with the actual native store/Script protocol in memory. It also
+confirms that a direct sanitized confirmation child still rejects the started
+request, malformed operator records start no subprocess, and ordinary,
+draft-reconciliation and parent-recovery selectors do not select this scan.
+The receipt-only shared call-site delta is reversed exactly before comparing
+the entire previously reviewed bank/card control-flow contract.

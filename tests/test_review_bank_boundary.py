@@ -116,6 +116,7 @@ def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta(
 @pytest.mark.parametrize('path,old,new',[
     ('app/production_flow.py','source != "bank" or bank_apply','source != "bank" or True'),
     ('app/production_flow.py',"if source=='receipts':","if source in {'receipts','bank'}:"),
+    ('app/production_flow.py','scan=prepare_scan(prepared)','scan=prepare_scan(env)'),
     ('app/production_run.py',"if source=='receipts' and error.receipt_diagnostics:","if error.receipt_diagnostics:"),
     ('app/production_run.py','return str(error) if','return str(error) or'),
 ])
