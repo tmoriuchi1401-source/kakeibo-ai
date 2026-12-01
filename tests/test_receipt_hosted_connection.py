@@ -234,6 +234,34 @@ def test_existing_owner_oauth_scope_and_exact_receiver_binding(monkeypatch, expl
     assert factory.call_count == before
 
 
+def test_owner_observer_reads_unshared_review_book_while_receiver_remains_off(monkeypatch):
+    import google.auth.transport.requests as transport
+    from app.receipt_hosted_review import open_registration_observer
+    session=Mock();monkeypatch.setattr(transport,'AuthorizedSession',Mock(return_value=session))
+    config=dict(script_id='synthetic-script-id',deployment_id='synthetic-deployment-id',owner_email='owner@synthetic.invalid',
+        spreadsheet_id='synthetic-review-book',folder_id='synthetic-folder')
+    info=dict(type='authorized_user',token_uri='https://oauth2.googleapis.com/token',scopes=list(SCOPES),
+        refresh_token='SYNTHETIC',client_id='SYNTHETIC',client_secret='SYNTHETIC')
+    env=dict(RECEIPT_HOSTED_REVIEW_BINDING=json.dumps(config),GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(info))
+    observer=open_registration_observer(env,dict(owner_email=config['owner_email'],spreadsheet_id='synthetic-ledger-book'),
+        'synthetic-ledger-book',config['folder_id'])
+    session.get.return_value=SimpleNamespace(status_code=200,json=lambda:{'synthetic':'read-only'})
+    assert observer.book_metadata()==observer.review_grid()==observer.catalog()=={'synthetic':'read-only'}
+    assert session.post.call_count==0
+    for call in session.get.call_args_list:
+        assert call.args[0].startswith('https://sheets.googleapis.com/v4/spreadsheets/synthetic-review-book')
+        assert call.kwargs['allow_redirects'] is False
+    status=dict(registration_enabled=False,backend_enabled=False,stopped=False,financial_write_count=0)
+    session.post.return_value=SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+        '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':status}))
+    rid='11111111-1111-4111-8111-111111111111'
+    assert observer.registration_status(rid)==status
+    assert session.post.call_args.kwargs['json']==dict(function='receiptReviewRegistrationStatus',parameters=[rid,False])
+    assert not hasattr(observer,'rpc') and not hasattr(observer,'intake')
+    session.get.return_value.status_code=403
+    with pytest.raises(StateError,match='ui_read_failed'):observer.review_grid()
+
+
 def test_multipage_reuses_native_unit_engine_without_write_or_archive(monkeypatch):
     from app import pdf_intake_production as pdf
     from test_pdf_intake_runner import rig
@@ -312,14 +340,22 @@ class ScriptReview:
 
     def call(self, command):
         self.calls.append(command['command']['action'] if command['action']=='hosted' else command['action'])
-        result = script([command], **self.state, drive_bytes=list(RAW), http_ports=self.http_ports)
-        self.state = {k: result[k] for k in ('cases','requests','ui','ui_width','properties')}
+        extra={}
+        if hasattr(self,'bootstrap_transport'):
+            extra=dict(bootstrap_file_id=self.bootstrap_transport.binding.file_id,bootstrap_state_text=self.bootstrap_transport.read().decode())
+        result = script([command], **self.state, **extra, drive_bytes=list(RAW), http_ports=self.http_ports)
+        config={k:self.state[k] for k in ('config',) if k in self.state}
+        self.state = {**config,**{k: result[k] for k in ('cases','requests','ui','ui_width','properties')}}
         assert result['gateGets'] == 0
         assert not any('GITHUB_TOKEN' in k for k in result['properties'])
         if result['errors']: raise StateError(result['errors'][0])
         return result['outputs'][0]
 
     def intake(self, entry, row): return self.call(hosted('intake',entry=entry,row=row))
+    def begin_bootstrap(self,rid,plan_digest):
+        return self.call(dict(action='bootstrap',command=dict(action='begin',request_id=rid,plan_digest=plan_digest)))
+    def finish_bootstrap(self,rid,plan_digest,file_id,payload_sha256):
+        return self.call(dict(action='bootstrap',command=dict(action='finish',request_id=rid,plan_digest=plan_digest,file_id=file_id,payload_sha256=payload_sha256)))
     def lookup_source(self, sid, hashed): return self.call(hosted('lookup',source_id=sid,sha256=hashed))
     def lookup_case(self, cid, rid): return self.call(hosted('lookup_case',case_id=cid,request_id=rid))
     def read(self, rid): return self.call(hosted('read',request_id=rid))

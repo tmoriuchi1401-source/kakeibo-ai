@@ -72,6 +72,10 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     if(url.startsWith('https://www.googleapis.com/drive/v3/files/')) {
       driveGets++;
       const parsed=new URL(url),sid=decodeURIComponent(parsed.pathname.split('/').pop());
+      if(sid===input.bootstrap_file_id && typeof input.bootstrap_state_text==='string') {
+        if(options.method!=='get' || options.followRedirects!==false || parsed.searchParams.get('alt')!=='media')throw Error('forbidden bootstrap read');
+        return {getResponseCode:()=>input.bootstrap_status??200,getContentText:()=>input.bootstrap_state_text};
+      }
       const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s && s.source_id===sid);
       if(!source || options.method!=='get' || options.followRedirects!==false)throw Error('forbidden source read');
       const fault=input.drive_fault;
@@ -167,6 +171,7 @@ const errors=[],outputs=[];
 for(const command of input.commands || []) {
   try {
     if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
+    else if(command.action==='bootstrap')outputs.push(ctx.receiptHostedBootstrap(command.command));
     else if(command.action==='hosted_start')outputs.push(ctx.receiptHostedStart());
     else if(command.action==='register') {
       const range={getSheet:()=>({getName:()=> '確認',getParent:()=>({getId:()=>config.spreadsheet_id})}),

@@ -204,7 +204,7 @@ def test_new_ui_row_accepts_sheets_omitting_trailing_blank_cells():
 ])
 def test_confirmation_child_errors_only_propagate_known_codes(monkeypatch,code,expected):
     import json
-    monkeypatch.setattr(production_flow.subprocess,'run',lambda *args,**kwargs:SimpleNamespace(returncode=1,stdout=json.dumps({'error':code})))
+    monkeypatch.setattr(production_flow.subprocess,'run',lambda *args,**kwargs:SimpleNamespace(returncode=1,stdout=json.dumps({'error':code}),stderr=''))
     with pytest.raises(StateError,match='^'+expected+'$'):
         production_flow.invoke('receipt_confirmation',apply=True,env={})
 

@@ -39,6 +39,20 @@ RECEIPT_DELTA = (
 def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def without_incident_receipt_delta(path,source):
+    """Reverse only the fixed receipt-only blocks, then compare the whole file.
+
+    The fixture captures the public reviewed main before this incident change.
+    Unknown changes, including inside a declared block, fail this comparison.
+    """
+    delta=json.loads((ROOT/'tests/fixtures/receipt_incident_shared_delta.json').read_text())[path]
+    for block in delta['blocks']:
+        assert source.count(block['after'])==1,'incident receipt-only delta changed'
+        source=source.replace(block['after'],block['before'],1)
+    assert sha(source)==delta['base_sha256'],'unreviewed shared execution change'
+    return source
+
+
 def ast_shape(node):
     # ast.dump's omission of empty fields differs between Python 3.12 and
     # 3.14. Preserve ALL semantic fields explicitly instead of relaxing the
@@ -76,16 +90,17 @@ def test_shared_receipt_delta_keeps_reviewed_bank_and_card_execution_contract():
     assert digest(BASE_CODE) == 'c7a12abbfc7314e135d08e6b66330bc5ce2239f4ff22242f93322eafc8082a74'
     assert digest(BASE_CODE) in REVIEWED_BANK_CODE_SHA256 and set(BASE_CODE) == set(CODE_PATHS)
     current = code_contract()
-    for path in set(BASE_CODE) - {'app/production_flow.py', '.github/workflows/kakeibo-production.yml'}:
+    for path in set(BASE_CODE) - {'app/production_flow.py', 'app/production_run.py', '.github/workflows/kakeibo-production.yml'}:
         assert current[path] == BASE_CODE[path], path
-    source = (ROOT/'app/production_flow.py').read_text(encoding='utf-8')
+    source = without_incident_receipt_delta('app/production_flow.py',(ROOT/'app/production_flow.py').read_text(encoding='utf-8'))
+    assert sha(without_incident_receipt_delta('app/production_run.py',(ROOT/'app/production_run.py').read_text(encoding='utf-8')))==BASE_CODE['app/production_run.py']
     assert flow_without_receipt_delta(source) == BASE_FLOW_AST
     workflow = yaml.load((ROOT/'.github/workflows/kakeibo-production.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
     assert workflow_without_receipt_delta(workflow) == BASE_WORKFLOW
 
 
 def test_bank_branch_or_shared_source_change_cannot_hide_in_receipt_delta():
-    source = (ROOT/'app/production_flow.py').read_text(encoding='utf-8')
+    source = without_incident_receipt_delta('app/production_flow.py',(ROOT/'app/production_flow.py').read_text(encoding='utf-8'))
     changed = source.replace('source != "bank" or bank_apply', 'source != "bank" or True')
     assert changed != source and flow_without_receipt_delta(changed) != BASE_FLOW_AST
     changed = source.replace("source != 'receipts' or not apply", "source == 'bank' or not apply")
@@ -96,3 +111,15 @@ def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta(
     value = yaml.load((ROOT/'.github/workflows/kakeibo-production.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
     value['jobs']['production']['env']['OTHER_FINANCIAL_PERMISSION'] = 'true'
     assert workflow_without_receipt_delta(value) != BASE_WORKFLOW
+
+
+@pytest.mark.parametrize('path,old,new',[
+    ('app/production_flow.py','source != "bank" or bank_apply','source != "bank" or True'),
+    ('app/production_flow.py',"if source=='receipts':","if source in {'receipts','bank'}:"),
+    ('app/production_run.py',"if source=='receipts' and error.receipt_diagnostics:","if error.receipt_diagnostics:"),
+    ('app/production_run.py','return str(error) if','return str(error) or'),
+])
+def test_shared_mutation_cannot_hide_inside_or_outside_fixed_receipt_blocks(path,old,new):
+    source=(ROOT/path).read_text(encoding='utf-8');changed=source.replace(old,new)
+    assert changed!=source
+    with pytest.raises(AssertionError):without_incident_receipt_delta(path,changed)

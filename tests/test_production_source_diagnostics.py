@@ -52,9 +52,13 @@ def test_fixed_error_codes_survive_child_and_parent_without_private_details(monk
     monkeypatch.setattr(source,'receipts',fail)
     with pytest.raises(SystemExit):source.main()
     output=capsys.readouterr().out
-    assert json.loads(output)=={'failure':1,'error':expected}
+    value=json.loads(output);diagnostic=value.pop('receipt_diagnostic')
+    assert value=={'failure':1,'error':expected}
+    from app.receipt_execution_diagnostics import safe
+    assert safe(diagnostic)==diagnostic and diagnostic['phase']=='context'
+    assert diagnostic['site'].startswith('production_source.py:')
     assert 'private' not in output
-    monkeypatch.setattr(flow.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=1,stdout=output))
+    monkeypatch.setattr(flow.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=1,stdout=output,stderr=''))
     report=execute_serial({'receipts':lambda:flow.invoke('receipts',apply=True,env={})})
     assert report['sources']['receipts']['status']=='failed'
     assert report['sources']['receipts']['error']==expected
@@ -93,7 +97,7 @@ def test_untrusted_child_diagnostics_cannot_leak_values(monkeypatch):
     payload = {'error': 'source_timeout', 'stage': 'private receipt', 'written': 2,
                'found': 'private receipt', 'failure': True, 'amount': 123, 'filename': 'private receipt'}
     monkeypatch.setattr(flow.subprocess, 'run', lambda *a, **k:
-                        SimpleNamespace(returncode=1, stdout=json.dumps(payload)))
+                        SimpleNamespace(returncode=1, stdout=json.dumps(payload),stderr=''))
     report = execute_serial({'receipts': lambda: flow.invoke('receipts', apply=True, env={})})
     assert report['sources']['receipts']['error'] == 'source_timeout'
     assert report['sources']['receipts']['counts'] == {}
@@ -104,7 +108,7 @@ def test_valid_stage_keeps_only_completed_integer_counts(monkeypatch):
     payload = {'error': 'source_timeout', 'stage': 'receipt_processing', 'written': 6,
                'found': 'private receipt', 'unchanged': -1, 'failure': True, 'amount': 123}
     monkeypatch.setattr(flow.subprocess, 'run', lambda *a, **k:
-                        SimpleNamespace(returncode=1, stdout=json.dumps(payload)))
+                        SimpleNamespace(returncode=1, stdout=json.dumps(payload),stderr=''))
     report = execute_serial({'receipts': lambda: flow.invoke('receipts', apply=True, env={})})
     outcome = report['sources']['receipts']
     assert outcome['stage'] == 'receipt_processing'

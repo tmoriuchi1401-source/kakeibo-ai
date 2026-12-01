@@ -135,7 +135,14 @@ def bootstrap_rig(monkeypatch):
     from app import receipt_hosted as h,receipt_confirmation_production as preflight,receipt_hosted_review as review,receipt_purpose_owner as purposes
     runtime,transport,ai,port,db,args,parent,entry,service,_=manual_rig(monkeypatch)
     plan=review_only_plan(runtime,entry)
-    whole=deepcopy(runtime.owner.store.value);whole.pop(KEY);runtime.owner.store.save(whole)
+    whole=deepcopy(runtime.owner.store.value);whole.pop(KEY)
+    whole['manifest']['owner_email']='owner@synthetic.invalid'
+    from app.receipt_reimport_production import digest as manifest_digest
+    runtime.owner.store.expected_digest=manifest_digest(whole['manifest'])
+    runtime.owner.store.save(whole)
+    transport.binding=SimpleNamespace(file_id='synthetic-native-state')
+    port.bootstrap_transport=transport
+    port.state['config']=dict(owner_email=whole['manifest']['owner_email'])
     settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',receipt_drive_folder_id='synthetic-folder')
     env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=plan)))
     monkeypatch.setattr(h,'production_authority',lambda *a:runtime.writer.authority)
@@ -253,6 +260,7 @@ def test_review_only_receipt_preflight_and_real_source_skip_legacy_ai_and_financ
     monkeypatch.setenv('RECEIPT_CONFIRMATION_BINDING','existing-bound-receipt-store')
     for key,value in env.items():monkeypatch.setenv(key,value)
     monkeypatch.setattr(source,'SheetsDB',Mock(return_value=SimpleNamespace(sid='synthetic-sheet',svc=Mock())))
+    monkeypatch.setattr(source,'read_only_sheets_service',Mock(return_value=object()))
     monkeypatch.setattr(source,'make_receipt_pipeline',Mock(side_effect=AssertionError('AI factory')))
     monkeypatch.setattr(source,'process_inbox',Mock(side_effect=AssertionError('new original scan')))
     def opened(settings,pipeline,sources,env):

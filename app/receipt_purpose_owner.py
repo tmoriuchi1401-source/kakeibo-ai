@@ -40,6 +40,17 @@ def check_review_only_plan(plan):
     return plan
 
 
+def review_only_configuration(env):
+    """Only the explicitly installed typed plan selects metadata execution."""
+    raw=env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON')
+    if not raw:return None
+    try:info=json.loads(raw)
+    except (TypeError,ValueError):raise StateError('review_only_plan_invalid') from None
+    if type(info) is not dict:raise StateError('review_only_plan_invalid')
+    if 'review_only_plan' not in info:return None
+    return check_review_only_plan(info['review_only_plan'])
+
+
 def stage_review_only_plan(runtime):
     """One source owner/ScriptLock path; a started intake is never retried."""
     state=runtime.owner.read();plan=check_review_only_plan(state['review_only_plan'])

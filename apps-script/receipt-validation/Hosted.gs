@@ -36,6 +36,52 @@ function receiptHostedStart() {
     return {state:'受付ON・金融write OFF'};
   });
 }
+/** Initial metadata-store installation shares the existing durable STOP.
+ * Unknown delivery stays fenced here, independently of the financial parent.
+ * Finish reads the actual existing Drive state and clears only its own marker.
+ */
+function receiptHostedBootstrap(command) {
+  return receiptSheetsLocked_(()=>{
+    const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
+    if(!command || !['begin','finish'].includes(command.action) ||
+       Object.keys(command).sort().join(',')!==(command.action==='begin'?
+         'action,plan_digest,request_id':'action,file_id,payload_sha256,plan_digest,request_id') ||
+       typeof command.request_id!=='string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(command.request_id) ||
+       typeof command.plan_digest!=='string' || !/^[a-f0-9]{64}$/.test(command.plan_digest) || !c.enabled ||
+       props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true')throw Error('hosted_bootstrap_invalid');
+    const fence='review_state_install:'+command.request_id+':'+command.plan_digest;
+    if(command.action==='begin') {
+      receiptReviewEnabled_(c);
+      const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports);
+      const requests=receiptReviewRequests_(ports,catalog.entries);
+      if(SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認').getMaxColumns()!==112 ||
+         requests.slice(1).some(r=>['受付済み','検証中','記帳照合中','結果不明・照合待ち'].includes(r[7])))
+        throw Error('hosted_bootstrap_not_ready');
+      props.setProperty(REVIEW_STOP,fence);
+      return {request_id:command.request_id,plan_digest:command.plan_digest,financial_write_count:0};
+    }
+    if(props.getProperty(REVIEW_STOP)!==fence || typeof command.file_id!=='string' ||
+       !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) || typeof command.payload_sha256!=='string' ||
+       !/^[a-f0-9]{64}$/.test(command.payload_sha256))throw Error('hosted_bootstrap_fence_changed');
+    const response=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
+      {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+    if(response.getResponseCode()!==200)throw Error('hosted_bootstrap_readback_unknown');
+    const text=response.getContentText();
+    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('hosted_bootstrap_readback_changed');
+    const root=JSON.parse(text),state=root.receipt_hosted_v1;
+    if(root.manifest?.owner_email!==c.owner_email || !state || state.schema!=='receipt_hosted_v1' ||
+       state.enabled!==true || state.financial_write_enabled!==false || state.stopped!==false ||
+       !state.records || typeof state.records!=='object' || Array.isArray(state.records) || Object.keys(state.records).length ||
+       !state.requests || typeof state.requests!=='object' || Array.isArray(state.requests) || Object.keys(state.requests).length ||
+       state.review_only_plan?.schema!=='receipt-hosted-review-only-plan-v1' ||
+       !Array.isArray(state.review_only_plan.entries) || state.review_only_plan.entries.length<1 || state.review_only_plan.entries.length>2 ||
+       state.review_only_plan.digest!==command.plan_digest ||
+       receiptSheetsHash_(receiptCanonical_(state.review_only_plan.entries))!==command.plan_digest ||
+       props.getProperty(REVIEW_STOP)!==fence)throw Error('hosted_bootstrap_state_invalid');
+    props.deleteProperty(REVIEW_STOP);
+    return {state_install_verified:true,financial_write_count:0};
+  });
+}
 function receiptHostedBackend(command) {
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_(); // Effective owner + exact Script/book binding.

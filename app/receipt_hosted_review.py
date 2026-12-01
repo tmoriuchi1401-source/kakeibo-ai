@@ -29,9 +29,14 @@ class OwnerReviewPort:
     def rpc(self, action, **data):
         if action not in {'lookup', 'lookup_case', 'pending', 'read', 'intake', 'claim', 'writing', 'finish', 'rearm', 'status'}:
             raise StateError('receipt_review_command_forbidden')
+        return self._execute('receiptHostedBackend',[dict(action=action,**data)])
+
+    def _execute(self, function, parameters):
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus'}:
+            raise StateError('receipt_review_command_forbidden')
         response = self.session.post(
             'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
-            json={'function': 'receiptHostedBackend', 'parameters': [dict(action=action, **data)]},
+            json={'function': function, 'parameters': parameters},
             timeout=30, allow_redirects=False)
         if response.status_code != 200:
             raise StateError('receipt_review_rpc_unknown')
@@ -42,6 +47,18 @@ class OwnerReviewPort:
                 or 'result' not in body['response']):
             raise StateError('receipt_review_rpc_unknown')
         return body['response']['result']
+
+    def begin_bootstrap(self, rid, plan_digest):
+        return self._execute('receiptHostedBootstrap',[dict(action='begin',request_id=rid,plan_digest=plan_digest)])
+
+    def registration_status(self,rid):
+        if not isinstance(rid,str) or not re.fullmatch('[a-f0-9-]{36}',rid):
+            raise StateError('receipt_review_command_forbidden')
+        return self._execute('receiptReviewRegistrationStatus',[rid,False])
+
+    def finish_bootstrap(self, rid, plan_digest, file_id, payload_sha256):
+        return self._execute('receiptHostedBootstrap',[dict(action='finish',request_id=rid,plan_digest=plan_digest,
+            file_id=file_id,payload_sha256=payload_sha256)])
 
     def lookup_source(self, sid, hashed): return self.rpc('lookup', source_id=sid, sha256=hashed)
     def lookup_case(self, cid, rid): return self.rpc('lookup_case', case_id=cid, request_id=rid)
@@ -55,7 +72,7 @@ class OwnerReviewPort:
     def rearm(self, rid, before, entry): return self.rpc('rearm', request_id=rid, before=before, entry=entry)
 
 
-def open_review(env, manifest, spreadsheet_id, folder_id):
+def _open_port(env, manifest, spreadsheet_id, folder_id):
     """No token minting, interactive consent, SA fallback or broad scope upgrade."""
     from google.oauth2.credentials import Credentials
     from google.auth.transport.requests import AuthorizedSession
@@ -75,7 +92,29 @@ def open_review(env, manifest, spreadsheet_id, folder_id):
     # AuthorizedSession normally retries an RPC after refreshing a rejected
     # token. Refresh before the request instead; never replay a Sheets command.
     session = AuthorizedSession(credentials, max_refresh_attempts=0)
-    port = OwnerReviewPort(session, config['script_id'], config['deployment_id'])
+    return OwnerReviewPort(session, config['script_id'], config['deployment_id']),config
+
+
+def open_registration_observer(env,manifest,spreadsheet_id,folder_id):
+    """Existing owner status RPC while registration/backend remain OFF."""
+    port,config=_open_port(env,manifest,spreadsheet_id,folder_id)
+    class Observer:
+        def registration_status(self,rid):return port.registration_status(rid)
+        def _get(self,suffix,params):
+            response=port.session.get('https://sheets.googleapis.com/v4/spreadsheets/'+config['spreadsheet_id']+suffix,
+                params=params,timeout=30,allow_redirects=False)
+            if response.status_code!=200:raise StateError('receipt_reconciliation_ui_read_failed')
+            return response.json()
+        def book_metadata(self):return self._get('',{'fields':'spreadsheetId,properties,sheets(properties)'})
+        def review_grid(self):return self._get('',{'ranges':"'確認'!A1:DH1000",
+            'fields':'spreadsheetId,sheets(properties,protectedRanges,data(startRow,startColumn,columnMetadata,rowMetadata,rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note))))'})
+        def catalog(self):return self._get('/values:batchGet',{'ranges':["'_receipt_cases'!A1:G1000","'_receipt_requests'!A1:J1000","'_receipt_policy_reviews'!A1:G1000"],
+            'valueRenderOption':'FORMULA','dateTimeRenderOption':'SERIAL_NUMBER'})
+    return Observer()
+
+
+def open_review(env, manifest, spreadsheet_id, folder_id):
+    port,config=_open_port(env,manifest,spreadsheet_id,folder_id)
     status = port.rpc('status')
     if (type(status) is not dict or status.get('enabled') is not True or status.get('stopped') is not False
             or status.get('binding') != {k:v for k,v in config.items() if k != 'deployment_id'}
