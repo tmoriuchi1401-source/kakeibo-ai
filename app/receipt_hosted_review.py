@@ -16,6 +16,11 @@ SCOPES = (
     'https://www.googleapis.com/auth/drive.readonly',
 )
 
+# scripts.run can execute for six minutes. Allow its terminal response and a
+# small delivery margin, without retrying an uncertain command. This is the
+# official API example's 380-second read bound, not a new posting permission.
+RPC_TIMEOUT = (10, 380)
+
 
 class OwnerReviewPort:
     def __init__(self, session, script_id, deployment_id):
@@ -32,21 +37,41 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation'}:
             raise StateError('receipt_review_command_forbidden')
-        response = self.session.post(
-            'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
-            json={'function': function, 'parameters': parameters},
-            timeout=30, allow_redirects=False)
+        from .receipt_execution_diagnostics import mark
+        action=parameters[0].get('action') if function=='receiptHostedBackend' else None
+        mark('registration' if action in {'claim','writing','finish'} else 'owner')
+        from requests.exceptions import Timeout
+        try:
+            response = self.session.post(
+                'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
+                json={'function': function, 'parameters': parameters},
+                timeout=RPC_TIMEOUT, allow_redirects=False)
+        except Timeout as error:
+            error.receipt_rpc_error='transport_timeout'
+            raise  # Delivery is unknown; never refresh/replay a state command.
         if response.status_code != 200:
-            raise StateError('receipt_review_rpc_unknown')
+            self._unknown('http_rejected')
         body = response.json()
-        if (body.get('done') is not True or 'error' in body
-                or body.get('response', {}).get('@type') !=
+        if type(body) is not dict:self._unknown('invalid_response')
+        if 'error' in body:
+            error=body['error'];code=error.get('code') if type(error) is dict else None
+            details=error.get('details',[]) if type(error) is dict else []
+            busy=type(details) is list and any(type(x) is dict and type(x.get('errorMessage')) is str
+                and x['errorMessage'].startswith('Error: receipt_sheets_busy') for x in details)
+            self._unknown('remote_timeout' if code==10 else 'remote_cancelled' if code==1 else 'remote_busy' if busy else 'remote_exception')
+        payload=body.get('response')
+        if (body.get('done') is not True or type(payload) is not dict
+                or payload.get('@type') !=
                 'type.googleapis.com/google.apps.script.v1.ExecutionResponse'
-                or 'result' not in body['response']):
-            raise StateError('receipt_review_rpc_unknown')
-        return body['response']['result']
+                or 'result' not in payload):
+            self._unknown('invalid_response')
+        return payload['result']
+
+    @staticmethod
+    def _unknown(code):
+        error=StateError('receipt_review_rpc_unknown');error.receipt_rpc_error=code;raise error
 
     def begin_bootstrap(self, rid, plan_digest):
         return self._execute('receiptHostedBootstrap',[dict(action='begin',request_id=rid,plan_digest=plan_digest)])
@@ -73,6 +98,9 @@ class OwnerReviewPort:
 
     def reconcile_drafts(self, action, record, file_id, payload_sha256):
         return self._execute('receiptHostedReconcileDrafts',[dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256)])
+
+    def reconcile_validation(self, action, record, file_id, payload_sha256):
+        return self._execute('receiptHostedReconcileValidation',[dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256)])
 
 
 def _open_port(env, manifest, spreadsheet_id, folder_id):

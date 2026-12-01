@@ -22,16 +22,23 @@ def source_error_code(error):
     from .production_run import SAFE_SOURCE_ERRORS, safe_source_error
     from .monthly_projection import ProjectionError
     import ssl
+    try:
+        from requests import exceptions as request_errors
+    except ModuleNotFoundError as missing:
+        if missing.name!='requests':raise
+        request_timeouts=();request_connections=();request_tls=()
+    else:
+        request_timeouts=(request_errors.Timeout,);request_connections=(request_errors.ConnectionError,);request_tls=(request_errors.SSLError,)
     # Error reporting must not replace the original failure if a transport
     # dependency is absent. Runtime requirements still declare the direct use.
     try:
         import httpx
     except ModuleNotFoundError as missing:
         if missing.name!='httpx':raise
-        timeout_types=(TimeoutError,);connection_types=(ConnectionError,)
+        timeout_types=(TimeoutError,*request_timeouts);connection_types=(ConnectionError,*request_connections)
     else:
-        timeout_types=(TimeoutError,httpx.TimeoutException)
-        connection_types=(ConnectionError,httpx.TransportError)
+        timeout_types=(TimeoutError,httpx.TimeoutException,*request_timeouts)
+        connection_types=(ConnectionError,httpx.TransportError,*request_connections)
     if is_gemini_api_error(error):
         from .receipt_reimport_production import error_code
         return error_code(error)
@@ -46,7 +53,7 @@ def source_error_code(error):
         return str(error)
     if isinstance(error, ProjectionError) and str(error) in SAFE_SOURCE_ERRORS:
         return str(error)
-    if isinstance(error, ssl.SSLError):return 'source_tls_failed'
+    if isinstance(error, (ssl.SSLError,*request_tls)):return 'source_tls_failed'
     if isinstance(error, timeout_types):return 'source_timeout'
     if isinstance(error, connection_types):return 'source_connection_failed'
     if isinstance(error, (KeyError, TypeError, AttributeError, NameError)):return 'source_internal_error'
@@ -94,6 +101,9 @@ def receipts(settings, *, apply: bool) -> dict:
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')
+                    from .receipt_validation_reconciliation import configuration as validation_record,run_from_environment as reconcile_validation
+                    if validation_record(dict(os.environ)) is not None:
+                        return reconcile_validation(settings,dict(os.environ))
                     from .receipt_draft_reconciliation import configuration as draft_record,run_from_environment as reconcile_drafts
                     if draft_record(dict(os.environ)) is not None:
                         return reconcile_drafts(settings,dict(os.environ))

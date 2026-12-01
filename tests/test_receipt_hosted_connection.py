@@ -196,7 +196,7 @@ def test_owner_rpc_has_one_attempt_no_redirect_and_no_github_material():
     args = session.post.call_args
     assert args.args[0] == 'https://script.googleapis.com/v1/scripts/synthetic-deployment-id:run'
     assert args.kwargs == dict(json={'function':'receiptHostedBackend','parameters':[{'action':'pending'}]},
-                               timeout=30,allow_redirects=False)
+                               timeout=(10,380),allow_redirects=False)
     session.post.return_value.status_code = 401
     with pytest.raises(StateError, match='rpc_unknown'): port.pending()
     assert session.post.call_count == 2
