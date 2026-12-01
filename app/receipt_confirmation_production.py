@@ -93,7 +93,7 @@ def open_context(env,apply):
         return verify_receipt_source(source,folder,inbox,processed,
             lambda sid:fresh_reader.files().get(fileId=sid,fields='id,parents,mimeType,version,trashed').execute(num_retries=0),
             lambda sid:download_drive_file(sid,fresh_reader))
-    db=SheetsDB(settings.spreadsheet_id,service=None if apply else read_only_sheets_service(),
+    db=SheetsDB(settings.spreadsheet_id,service=None if apply and not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') else read_only_sheets_service(),
         read_pacer=SheetsReadPacer() if apply else None,read_retry_base=20)
     return settings,store,db,metadata
 
@@ -120,6 +120,8 @@ def sync_review_visibility(review):
 
 
 def execute(env,apply,diagnostic=lambda _:None):
+    from .receipt_execution_diagnostics import mark
+    mark('context')
     diagnostic('confirmation_context')
     if env.get('GEMINI_API_KEY'):raise StateError('medical_process_must_not_receive_ai_key')
     from .drive_receipts import receipt_batch
@@ -330,7 +332,9 @@ def main():
     except Exception as error:
         from .production_source import source_error_code
         from .production_run import failure_diagnostic
+        from .receipt_execution_diagnostics import failure as receipt_failure
         print(json.dumps({'failure':1,'error':source_error_code(error),'stage':stage[0],
+                          'receipt_diagnostic':receipt_failure(error),
                           **failure_diagnostic(error)}));raise SystemExit(1)
 
 if __name__=='__main__':main()

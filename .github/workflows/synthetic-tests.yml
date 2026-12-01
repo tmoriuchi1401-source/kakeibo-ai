@@ -44,6 +44,12 @@ jobs:
           sample = Image.new('RGB', (400, 80), 'white')
           ImageDraw.Draw(sample).text((16, 16), 'LOCAL OCR 1234', font=ImageFont.load_default(size=32), fill='black')
           assert read_tokens(sample)  # Normal receipt/privacy OCR, not Medical authority.
+          # This job installs production requirements only, so test extras
+          # cannot conceal a missing runtime error-handler dependency.
+          from app.production_source import source_error_code
+          from app.drive_run_state import StateError
+          assert source_error_code(StateError('source_reconciliation_required')) == 'source_reconciliation_required'
+          assert source_error_code(TimeoutError('synthetic private input')) == 'source_timeout'
           PY
   test:
     runs-on: ubuntu-latest

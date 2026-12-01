@@ -508,11 +508,12 @@ def production_authority(settings,env):
     from .drive_run_state import StateBinding,DriveStateTransport
     from .google_clients import read_only_drive_service
     from .production_ledger import ProductionLedger
-    from .receipt_hosted_writer import ProductionReceiptAuthority
+    from .receipt_hosted_writer import ProductionReceiptAuthority,ReviewOnlyReceiptAuthority
     binding=StateBinding('production_run',settings.spreadsheet_id,
         env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     ledger=ProductionLedger(DriveStateTransport(read_only_drive_service(),binding),binding)
-    return ProductionReceiptAuthority(env,ledger)
+    authority=ReviewOnlyReceiptAuthority if 'RECEIPT_REVIEW_ONLY_PARENT_SHA256' in env else ProductionReceiptAuthority
+    return authority(env,ledger)
 
 
 def pdf_source_unowned(settings,env,source):
@@ -531,8 +532,10 @@ def ensure_review_namespace(settings,env):
     The existing owner-token JSON may contain the separately approved fixed
     review_only_plan. It is configuration, never OAuth or financial authority.
     No new Secret/file is required; the original grant fields stay unchanged.
-    Parent intent is already durable before this single state installation.
+    The existing owner Script reserves its STOP before the state installation.
     """
+    from .receipt_execution_diagnostics import mark
+    mark('context')
     info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
     plan=info.get('review_only_plan') if isinstance(info,dict) else None
     if plan is None:return False  # open_pipeline must still verify existing state.
@@ -541,7 +544,7 @@ def ensure_review_namespace(settings,env):
     from .receipt_hosted_review import open_review
     from .drive_receipts import normalize_folder_id
     check_review_only_plan(plan)
-    authority=production_authority(settings,env);authority.check()
+    mark('parent');authority=production_authority(settings,env);authority.check()
     current,store,_,verify=open_context(env,apply=True)
     if (current.spreadsheet_id!=settings.spreadsheet_id or
             normalize_folder_id(current.receipt_drive_folder_id)!=normalize_folder_id(settings.receipt_drive_folder_id)):
@@ -553,21 +556,39 @@ def ensure_review_namespace(settings,env):
         return False  # Never replace/reset an existing namespace or its history.
     if any(r.get('phase') in {'requested','failed'} for r in store.value.get('records',{}).values()):
         raise StateError('receipt_hosted_historical_unknown')
+    mark('owner')
     review=open_review(env,store.value['manifest'],settings.spreadsheet_id,
         normalize_folder_id(settings.receipt_drive_folder_id))
+    mark('catalog')
     if review.status().get('ui_width')!=112 or review.pending():
         raise StateError('receipt_hosted_review_not_ready')
     services=open_services(settings,store,verify,env)
     for entry in plan['entries']:
+        mark('native')
         services.observe(entry)
+        mark('pdf_owner')
         if pdf_source_unowned(settings,env,entry['source']) is not True:
             raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
     authority.check()
     value=deepcopy(store.value)
     value[KEY]=dict(schema=KEY,enabled=True,financial_write_enabled=False,records={},requests={},
         stopped=False,review_only_plan=deepcopy(plan))
+    from uuid import uuid4
+    from .receipt_reimport_production import encoded
+    rid=str(uuid4());file_id=store.transport.binding.file_id
+    # The existing Script STOP reserves the first state write. A missing
+    # namespace can never erase this intent or make a lost write retryable.
+    reserved=review.begin_bootstrap(rid,plan['digest'])
+    if reserved!=dict(request_id=rid,plan_digest=plan['digest'],financial_write_count=0):
+        raise StateError('receipt_review_bootstrap_reservation_unknown')
+    authority.check()
+    mark('state_install')
     store.save(value)  # Existing write-once/readback store; no reset/retry.
+    mark('readback')
     authority.check();ReceiptOwner(store).read()
+    verified=review.finish_bootstrap(rid,plan['digest'],file_id,sha256(encoded(value)).hexdigest())
+    if verified!=dict(state_install_verified=True,financial_write_count=0):
+        raise StateError('receipt_review_bootstrap_readback_unknown')
     if review.status().get('ui_width')!=112:
         raise StateError('receipt_hosted_review_not_ready')
     return True

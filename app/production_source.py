@@ -22,7 +22,16 @@ def source_error_code(error):
     from .production_run import SAFE_SOURCE_ERRORS, safe_source_error
     from .monthly_projection import ProjectionError
     import ssl
-    import httpx
+    # Error reporting must not replace the original failure if a transport
+    # dependency is absent. Runtime requirements still declare the direct use.
+    try:
+        import httpx
+    except ModuleNotFoundError as missing:
+        if missing.name!='httpx':raise
+        timeout_types=(TimeoutError,);connection_types=(ConnectionError,)
+    else:
+        timeout_types=(TimeoutError,httpx.TimeoutException)
+        connection_types=(ConnectionError,httpx.TransportError)
     if is_gemini_api_error(error):
         from .receipt_reimport_production import error_code
         return error_code(error)
@@ -38,16 +47,18 @@ def source_error_code(error):
     if isinstance(error, ProjectionError) and str(error) in SAFE_SOURCE_ERRORS:
         return str(error)
     if isinstance(error, ssl.SSLError):return 'source_tls_failed'
-    if isinstance(error, (TimeoutError, httpx.TimeoutException)):return 'source_timeout'
-    if isinstance(error, (ConnectionError, httpx.TransportError)):return 'source_connection_failed'
+    if isinstance(error, timeout_types):return 'source_timeout'
+    if isinstance(error, connection_types):return 'source_connection_failed'
     if isinstance(error, (KeyError, TypeError, AttributeError, NameError)):return 'source_internal_error'
     if isinstance(error, ValueError) and not isinstance(error, ProjectionError):return 'source_invalid_data'
     return safe_source_error(error)
 
 
 def receipts(settings, *, apply: bool) -> dict:
+    from .receipt_execution_diagnostics import mark,failure as receipt_failure
+    mark('context')
     settings.validate(need_drive=True, need_sheet=True)
-    db = SheetsDB(settings.spreadsheet_id, service=None if apply else read_only_sheets_service())
+    db = SheetsDB(settings.spreadsheet_id, service=None if apply and not os.environ.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') else read_only_sheets_service())
     counts = {"found": 0, "written": 0, "needs_review": 0, "unchanged": 0, "failure": 0}
     if apply:
         stage = 'receipt_preflight'
@@ -86,7 +97,7 @@ def receipts(settings, *, apply: bool) -> dict:
                     from .receipt_hosted import open_pipeline,ensure_review_namespace
                     from .receipt_hosted_writer import ReadOnlyFinancialDB
                     from .receipt_pipeline import ReceiptPipeline
-                    readonly=ReadOnlyFinancialDB(db)
+                    readonly=ReadOnlyFinancialDB(SheetsDB(settings.spreadsheet_id,service=read_only_sheets_service()))
                     ensure_review_namespace(settings,dict(os.environ))
                     runtime=open_pipeline(settings,ReceiptPipeline(readonly,None),[],dict(os.environ))
                     if 'review_only_plan' not in runtime.owner.read():
@@ -125,6 +136,7 @@ def receipts(settings, *, apply: bool) -> dict:
         except Exception as error:
             from .production_run import SourceFailure,failure_diagnostic
             raise SourceFailure(source_error_code(error), stage, counts,
+                                receipt_diagnostics=receipt_failure(error),
                                 **failure_diagnostic(error)) from None
         return counts
     # Read-only preview inspects identities and the existing local privacy gate.
@@ -192,13 +204,19 @@ def main():
     parser.add_argument("source", choices=("receipts", "paypay"))
     parser.add_argument("mode", choices=("preview", "apply"))
     args = parser.parse_args()
+    if args.source=='receipts':
+        from .receipt_execution_diagnostics import mark
+        mark('context')
     result = {"failure": 1}
     try:
         result = {"receipts": receipts, "paypay": paypay}[args.source](Settings(), apply=args.mode == "apply")
     except Exception as error:
         from .production_run import SourceFailure
         if isinstance(error, SourceFailure):result = error.report()
-        else:result['error'] = source_error_code(error)
+        else:
+            result['error'] = source_error_code(error)
+            from .receipt_execution_diagnostics import failure as receipt_failure
+            if args.source=='receipts':result['receipt_diagnostic']=receipt_failure(error)
     print(json.dumps(result, sort_keys=True))
     if result.get("failure") or result.get("failed_files"):
         raise SystemExit(1)

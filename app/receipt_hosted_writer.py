@@ -58,8 +58,17 @@ this operation. Drive ACL/bindings are verified by the existing context opener.
         self.attempt = ledger.value['sources']['receipts']['attempt']
 
     def check(self):
-        from .production_flow import verify_execution_boundary
+        self._execution_boundary()
         from .production_ledger import validate_ledger
+        value = validate_ledger(self.ledger.transport.read(), self.ledger.binding)
+        current = value['sources']['receipts']
+        if (not self.attempt or self.env.get('RECEIPT_PARENT_ATTEMPT') != self.attempt
+                or current['phase'] != 'pending' or current['attempt'] != self.attempt
+                or current['error'] or self.ledger.transport.read() != self.ledger.payload):
+            raise StateError('receipt_native_parent_attempt_required')
+
+    def _execution_boundary(self):
+        from .production_flow import verify_execution_boundary
         verify_execution_boundary(self.env, self.env.get('GITHUB_SHA', ''))
         if self.env.get('RUNNER_ENVIRONMENT') != 'github-hosted' or self.env.get('RUNNER_OS') != 'Linux':
             raise StateError('receipt_hosted_runner_required')
@@ -67,12 +76,28 @@ this operation. Drive ACL/bindings are verified by the existing context opener.
                 or self.env.get('WORKFLOW_SHA') != self.env.get('GITHUB_SHA')
                 or self.env.get('KAKEIBO_LEGACY_DISABLED') != 'true' or self.env.get('RUNNER_DEBUG') == '1'):
             raise StateError('receipt_native_workflow_required')
-        value = validate_ledger(self.ledger.transport.read(), self.ledger.binding)
-        current = value['sources']['receipts']
-        if (not self.attempt or self.env.get('RECEIPT_PARENT_ATTEMPT') != self.attempt
-                or current['phase'] != 'pending' or current['attempt'] != self.attempt
-                or current['error'] or self.ledger.transport.read() != self.ledger.payload):
-            raise StateError('receipt_native_parent_attempt_required')
+
+
+class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
+    """Same hosted owner/lock, but zero financial/parent write authority.
+
+    The exact READY parent is an upstream dependency, never a claimable pending
+    attempt. Metadata intents stay in the existing receipt store/ScriptLock.
+    """
+    def check(self):
+        from hashlib import sha256
+        from .production_ledger import validate_ledger
+        from .receipt_purpose_owner import review_only_configuration
+        self._execution_boundary()
+        if review_only_configuration(self.env) is None or self.env.get('RECEIPT_PARENT_ATTEMPT'):
+            raise StateError('receipt_review_metadata_authority_required')
+        expected=self.env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256','')
+        if expected!=sha256(self.ledger.payload).hexdigest():
+            raise StateError('receipt_review_parent_snapshot_changed')
+        value=validate_ledger(self.ledger.transport.read(),self.ledger.binding)
+        if (any(r['phase']!='ready' or r['attempt'] or r['error'] for r in value['sources'].values())
+                or self.ledger.transport.read()!=self.ledger.payload):
+            raise StateError('receipt_review_parent_not_ready')
 
 
 class NativeReceiptWriter:
@@ -122,6 +147,8 @@ class NativeReceiptWriter:
         On any write error, stop the materializer and reconcile the entire
         ledger, including old values/formulas, instead of sending another row.
         """
+        if isinstance(self.authority,ReviewOnlyReceiptAuthority):
+            raise StateError('receipt_review_financial_write_forbidden')
         self._binding(plan)
         self.authority.check()
         verify_intent(plan)

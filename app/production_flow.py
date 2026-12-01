@@ -193,6 +193,10 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
                 raise StateError(match.group(1))
         if source in {"receipt_confirmation", "receipts", "paypay", "auto_expense"}:
             from .production_run import SAFE_SOURCE_ERRORS, SourceFailure
+            receipt_diagnostic=None
+            if source in {'receipt_confirmation','receipts'}:
+                from .receipt_execution_diagnostics import child_failure
+                receipt_diagnostic=child_failure(result.stdout,result.stderr,default_phase='context')
             try:
                 failure=json.loads(result.stdout)
                 code=failure.get("error")
@@ -201,7 +205,10 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             if isinstance(code,str) and code in SAFE_SOURCE_ERRORS:
                 raise SourceFailure(code, failure.get('stage', ''), failure,
                                     failure_class=failure.get('failure_class',''),failure_site=failure.get('failure_site',''),
-                                    card_diagnostics=failure.get('diagnostic') if source=='auto_expense' else None)
+                                    card_diagnostics=failure.get('diagnostic') if source=='auto_expense' else None,
+                                    receipt_diagnostics=receipt_diagnostic)
+            if receipt_diagnostic:
+                raise SourceFailure('source_command_failed','confirmation_context' if source=='receipt_confirmation' else 'receipt_preflight',receipt_diagnostics=receipt_diagnostic)
         if source == "receipt_reimport":
             try:
                 code=json.loads(result.stdout).get("error")
@@ -346,6 +353,22 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
             return execute(source)
         if ledger is None:
             raise StateError("production_ledger_required")
+        if source=='receipts':
+            from .receipt_purpose_owner import review_only_configuration
+            if review_only_configuration(env) is not None:
+                from hashlib import sha256
+                from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
+                prepared=dict(env,RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())
+                for name in ('GEMINI_API_KEY','GOOGLE_GMAIL_TOKEN_JSON','BANK_PDF_RECURRING_AUTHORITY_JSON',
+                             'AUPAY_CARD_RECURRING_AUTHORITY_JSON','BANK_AUDIT_KEY_JSON','AUPAY_CARD_AUDIT_KEY_JSON'):
+                    prepared.pop(name,None)
+                authority=ReviewOnlyReceiptAuthority(prepared,ledger);authority.check()
+                # This path can write only existing review metadata. Its own
+                # durable intents/UNKNOWN remain fenced; the financial parent
+                # is never begun, completed, failed or automatically released.
+                result=invoke(source,apply=True,env=prepared)
+                authority.check()
+                return result
         # Validate selected card contracts inside the shared lock, before pending.
         # The existing child repeats the check after reservation, before finance.
         if source == 'auto_expense' and env.get('CARD_EXPENSE_REQUEST'):
@@ -520,6 +543,10 @@ def main():
             raise StateError('receipt_manual_scope_required')
         if args.scope=='receipt_confirmation':
             if env.get('GITHUB_EVENT_NAME')!='workflow_dispatch':raise StateError('confirmation_manual_scope_required')
+            from .receipt_parent_recovery import configuration,run_from_environment
+            if configuration(env) is not None:
+                print(json.dumps(run_from_environment(env,apply=args.mode=='apply'),sort_keys=True))
+                return
             result=invoke('receipt_confirmation',apply=args.mode=='apply',env=env)
             result=finish_ledger_updates(env,result,apply=args.mode=="apply")
             print(json.dumps({'success':True,'scope':args.scope,'counts':result},sort_keys=True))
