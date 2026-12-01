@@ -114,3 +114,24 @@ def test_valid_stage_keeps_only_completed_integer_counts(monkeypatch):
     assert outcome['stage'] == 'receipt_processing'
     assert outcome['counts'] == {'written': 6, 'failure': 1}
     assert 'private' not in json.dumps(report)
+
+
+@pytest.mark.parametrize('error,expected',[(TimeoutError('PRIVATE'),'source_timeout'),
+    (ConnectionError('PRIVATE'),'source_connection_failed'),(StateError('source_reconciliation_required'),'source_reconciliation_required'),
+    (RuntimeError('PRIVATE'),'source_execution_failed')])
+def test_missing_classic_httpx_never_masks_the_original_receipt_error(monkeypatch,capsys,error,expected):
+    # Load the SDK's separate error family before removing only classic httpx.
+    # Production SDK releases may use httpx2, while the old test extras supplied
+    # httpx implicitly. Exercise the real CLI exception/JSON path, no network.
+    from app.gemini_errors import is_gemini_api_error
+    is_gemini_api_error(error)
+    monkeypatch.setitem(sys.modules,'httpx',None)
+    def fail(*a,**kw):raise error
+    monkeypatch.setattr(source,'receipts',fail);monkeypatch.setattr(source,'Settings',lambda:None)
+    monkeypatch.setattr(sys,'argv',['source','receipts','apply'])
+    with pytest.raises(SystemExit) as stopped:source.main()
+    output=capsys.readouterr().out;result=json.loads(output)
+    assert stopped.value.code==1 and result['error']==expected and result['failure']==1
+    assert result['receipt_diagnostic']['exception_class']==type(error).__name__
+    assert result['receipt_diagnostic']['site'].startswith('production_source.py:')
+    assert 'PRIVATE' not in output and 'ModuleNotFoundError' not in output

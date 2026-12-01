@@ -13,6 +13,17 @@ later are not proof of the earlier failure's cause. The regression reproduces
 the observed process-failure/pending/readiness sequence; its injected exception
 is synthetic, not an attribution of a historical exception.
 
+A concrete production/test dependency gap was also found: the production
+install supplied `httpx2`, while `source_error_code` unconditionally imported
+classic `httpx`. Only the test requirements supplied classic `httpx`. That
+handler can replace an original error with `ModuleNotFoundError`, leaving the
+parent without its JSON failure. Declare the direct runtime dependency and
+keep the handler's built-in/fixed-code reporting usable if it is absent. The
+existing OCR runtime CI job now exercises the real error mapper after installing
+production requirements only, with network access denied. Tests also remove
+classic `httpx` and exercise the actual CLI error/JSON path. This establishes
+the diagnostic defect; it does not recover the lost original exception.
+
 ## Minimal boundary change
 
 Only the existing typed, bounded review-only plan selects the metadata branch.

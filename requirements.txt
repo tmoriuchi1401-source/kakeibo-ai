@@ -1,4 +1,7 @@
 google-genai>=1.0.0
+# The production error mapper directly supports classic httpx exceptions;
+# current GenAI releases may depend on httpx2 instead.
+httpx==0.28.1
 pydantic>=2.7
 python-dotenv>=1.0
 google-api-python-client>=2.0

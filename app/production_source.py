@@ -22,7 +22,16 @@ def source_error_code(error):
     from .production_run import SAFE_SOURCE_ERRORS, safe_source_error
     from .monthly_projection import ProjectionError
     import ssl
-    import httpx
+    # Error reporting must not replace the original failure if a transport
+    # dependency is absent. Runtime requirements still declare the direct use.
+    try:
+        import httpx
+    except ModuleNotFoundError as missing:
+        if missing.name!='httpx':raise
+        timeout_types=(TimeoutError,);connection_types=(ConnectionError,)
+    else:
+        timeout_types=(TimeoutError,httpx.TimeoutException)
+        connection_types=(ConnectionError,httpx.TransportError)
     if is_gemini_api_error(error):
         from .receipt_reimport_production import error_code
         return error_code(error)
@@ -38,8 +47,8 @@ def source_error_code(error):
     if isinstance(error, ProjectionError) and str(error) in SAFE_SOURCE_ERRORS:
         return str(error)
     if isinstance(error, ssl.SSLError):return 'source_tls_failed'
-    if isinstance(error, (TimeoutError, httpx.TimeoutException)):return 'source_timeout'
-    if isinstance(error, (ConnectionError, httpx.TransportError)):return 'source_connection_failed'
+    if isinstance(error, timeout_types):return 'source_timeout'
+    if isinstance(error, connection_types):return 'source_connection_failed'
     if isinstance(error, (KeyError, TypeError, AttributeError, NameError)):return 'source_internal_error'
     if isinstance(error, ValueError) and not isinstance(error, ProjectionError):return 'source_invalid_data'
     return safe_source_error(error)
