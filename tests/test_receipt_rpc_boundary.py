@@ -1,0 +1,91 @@
+"""Delayed/lost claim response through real Script; all data synthetic."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from requests.exceptions import ReadTimeout,ConnectTimeout,SSLError
+
+from app.drive_run_state import StateError
+from app.receipt_hosted_review import OwnerReviewPort,RPC_TIMEOUT
+from app.receipt_execution_diagnostics import failure
+from app.production_ledger import initial_ledger,ProductionLedger
+from test_receipt_reimport_production import MemoryTransport
+from test_receipt_hosted_connection import script,hosted
+from test_receipt_purpose_owner import manual_rig,manual_register,review_only_plan
+
+
+def test_execution_api_allows_official_runtime_without_a_second_post():
+    calls=[]
+    def post(url,**kwargs):
+        calls.append((url,kwargs))
+        # Model a 35s remote completion without sleeping in synthetic CI.
+        if kwargs['timeout'][1]<35:raise ReadTimeout('PRIVATE request')
+        return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+            '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':[]}))
+    port=OwnerReviewPort(SimpleNamespace(post=post),'synthetic-script-id','synthetic-deployment-id')
+    assert port.pending()==[] and len(calls)==1 and calls[0][1]['timeout']==(10,380)
+    assert calls[0][1]['allow_redirects'] is False
+
+
+@pytest.mark.parametrize('error',[ReadTimeout,ConnectTimeout,SSLError])
+def test_real_transport_exception_class_and_registration_phase_are_safe(error):
+    from app.production_source import source_error_code
+    session=Mock();session.post.side_effect=error('PRIVATE original, credential, snapshot')
+    port=OwnerReviewPort(session,'synthetic-script-id','synthetic-deployment-id')
+    try:port.claim('synthetic-request',[])
+    except error as exception:
+        report=failure(exception);code=source_error_code(exception)
+    else:raise AssertionError('expected failure')
+    assert session.post.call_count==1
+    assert report['exception_class']==error.__name__ and report['phase']=='registration'
+    assert report['site'].startswith('receipt_hosted_review.py:') and 'PRIVATE' not in json.dumps(report)
+    assert code==('source_tls_failed' if error is SSLError else 'source_timeout')
+
+
+@pytest.mark.parametrize('body,code',[
+    ({'done':True,'error':{'code':10,'details':[{'errorMessage':'PRIVATE remote detail'}]}},'remote_timeout'),
+    ({'done':True,'error':{'code':1}},'remote_cancelled'),
+    ({'done':True,'error':{'code':3,'details':[{'errorMessage':'Error: receipt_sheets_busy'}]}},'remote_busy'),
+    ({'done':True,'error':{'code':3,'details':[{'errorMessage':'PRIVATE exception'}]}},'remote_exception'),
+    ({'done':True,'response':None},'invalid_response'),
+    ([], 'invalid_response')])
+def test_execution_api_failure_reason_is_bounded_and_never_replayed(body,code):
+    session=Mock();session.post.return_value=SimpleNamespace(status_code=200,json=lambda:body)
+    port=OwnerReviewPort(session,'synthetic-script-id','synthetic-deployment-id')
+    with pytest.raises(StateError,match='rpc_unknown') as raised:port.claim('synthetic-request',[])
+    report=failure(raised.value)
+    assert report['rpc_error']==code and report['phase']=='registration' and 'PRIVATE' not in json.dumps(report)
+    assert session.post.call_count==1
+
+
+def test_lost_real_claim_response_keeps_native_fence_and_ready_parent(monkeypatch):
+    runtime,transport,ai,port,db,args,old_parent,entry,_,_=manual_rig(monkeypatch)
+    review_only_plan(runtime,entry);runtime.stage_native(entry);rid=manual_register(port,entry)
+    parent=ProductionLedger(MemoryTransport(initial_ledger(old_parent.binding)),old_parent.binding)
+    before=deepcopy(db.rows);parent_raw=parent.payload;frozen=port.read(rid)['row'][:7]
+    real_claim=port.claim;session=Mock()
+    def post(*_,**kwargs):
+        command=kwargs['json']['parameters'][0]
+        real_claim(command['request_id'],command['before'])
+        raise ReadTimeout('PRIVATE response lost after accepted claim')
+    session.post.side_effect=post
+    remote=OwnerReviewPort(session,'synthetic-script-id','synthetic-deployment-id')
+    port.claim=remote.claim
+    with pytest.raises(ReadTimeout):runtime.register(rid)
+    state=runtime.owner.store.value['receipt_hosted_v1']
+    assert state['requests'][rid]['state']=='started' and state['requests'][rid]['phase']=='registration'
+    actual=port.read(rid)['row'];assert actual[:7]==frozen and actual[7:9]==['検証中','']
+    with pytest.raises(StateError,match='unknown_no_retry'):runtime.owner.read()
+    assert session.post.call_count==1 and db.rows==before and db.calls==ai.analyze_receipt.call_count==0
+    assert parent.transport.read()==parent_raw and all(x['phase']=='ready' for x in parent.value['sources'].values())
+
+
+def test_actual_script_traces_static_phases_and_no_private_payload():
+    value=script([hosted('status')],http_ports=True)
+    assert not value['errors']
+    assert [x['phase'] for x in value['traces']]==['before_lock','locked','read_cases','read_cases_done','read_requests','read_requests_done','after_lock']
+    assert all(set(x)=={'event','action','phase'} and x['event']=='hosted_command_phase' and x['action']=='status' for x in value['traces'])
+    invalid=script([hosted('PRIVATE patient or credential')],http_ports=True)
+    assert invalid['errors']==['hosted_command_forbidden'] and invalid['traces']==[]

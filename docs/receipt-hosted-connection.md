@@ -205,3 +205,44 @@ PayPay単独成功だけではcoreの後続reconcile/auto_expense/表示更新�
 
 この基準記録の後に許可された実接続・実認証・hotfixの結果は
 [live connection status](receipt-live-connection-status.md) を参照する。
+
+## Validation claim timeout and bounded reconciliation
+
+The owner transport previously stopped waiting after 30 seconds although an
+Apps Script execution can continue for six minutes. The transport now uses a
+10-second connection bound and the [official execution API example's
+380-second read bound](https://developers.google.com/apps-script/api/how-tos/execute).
+There is still one POST, no redirect, no credential-refresh replay and no
+automatic retry. The enclosing child remains bounded by its existing 900 seconds.
+Requests timeout/TLS classes and the owner call phase are retained as static
+diagnostics. Remote timeout, cancellation, busy lock and invalid response are
+distinct allowlisted reasons. Messages, source IDs, payloads and credentials
+never enter those diagnostics.
+
+Hosted logs only static action/phase names around the lock and independent
+REST reads/writes. This identifies future stalls without asserting the exact
+unlogged remote instruction of a past timeout. A lost claim response remains
+native `started`; an accepted Script claim is not a completed validation.
+The existing metadata-only parent boundary remains intact.
+
+`receipt_validation_reconciliation` is a separately approved operator for one
+already-claimed **nonmedical manual, zero-write** validation. It requires an
+exact native/file/parent/UI/business/source record, unchanged registered input,
+the existing owner-only API, receipt metadata authority and both reception
+switches OFF. It archives the failed request, original accepted row, claimed
+row and frozen input in the existing native store before any Script effect.
+It invokes no new claim or writer. Existing native validation must succeed
+again before the same frozen request receives a zero-write result. The actual
+terminal row is archived; only then may native completion and removal of the
+operator's own temporary STOP occur. Existing STOP, other started requests,
+financial authority, changed source/input and replay all deny the operator.
+Ordinary UNKNOWN handling is unchanged. No Sheet/file/workflow/authentication
+resource or financial permission is created.
+
+Synthetic tests include a delivered claim with a lost response, a delayed
+completion beyond the former deadline, the actual Script receiver/store,
+partial delivery, response loss, concurrent/freshness boundaries and a
+distinct ordinary inbox/historical source folder. A successful memory test is
+not a live recovery, financial posting or device-acceptance proof. Main,
+Hosted deployment and the fixed reconciliation record require separate owner
+approval; financial writes and asset/original operations stay excluded.

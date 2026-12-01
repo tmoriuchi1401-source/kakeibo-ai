@@ -128,6 +128,18 @@ def execute(env,apply,diagnostic=lambda _:None):
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
+    if apply:
+        from .receipt_validation_reconciliation import configuration as validation_record,preflight as validation_preflight
+        recovery=validation_record(env)
+        if recovery is not None:
+            # Operator-only exact preimage, not the ordinary owner's UNKNOWN
+            # guard. No state/Sheet/parent effect in this existing scan step.
+            validation_preflight(store,recovery)
+            if not env.get('RECEIPT_SCAN_PLAN') or not env.get('RECEIPT_HOSTED_REVIEW_BINDING'):
+                raise StateError('receipt_hosted_review_scan_plan_required')
+            Path(env['RECEIPT_SCAN_PLAN']).write_text(json.dumps(dict(
+                sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8')
+            return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
     if apply and env.get('RECEIPT_HOSTED_REVIEW_BINDING') and 'receipt_hosted_v1' not in store.value:
         # The actual state installation is performed by the existing hosted
         # receipt child, under its private durable parent attempt. This scan
