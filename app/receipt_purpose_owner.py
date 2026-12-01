@@ -147,7 +147,7 @@ class NativePurposeServices:
         p.check_case(entry)
         kind,key=entry['kind'],entry['native_ref']['key']
         if kind=='legacy_manual':
-            from .receipt_legacy_posting import check_manual_evidence,planner,ConfirmationView
+            from .receipt_legacy_posting import check_manual_evidence,planner,ConfirmationView,current_existing_payment
             from .receipt_reimport_production import target_snapshot
             proof=json.loads(entry['native_snapshot_json'])
             if check_manual_evidence(proof)!=entry['source'] or key!=proof['before']['import_rows'][0][0]:
@@ -159,8 +159,10 @@ class NativePurposeServices:
             metadata=service['verify'](entry['source'])
             if metadata.get('version')!=entry['source']['version']:
                 raise StateError('review_purpose_native_source_changed')
-            if target_snapshot(planner(ConfirmationView(service['db'],service['readers'])).tables(),entry['source']['source_id'])!=proof['before']:
+            tables=planner(ConfirmationView(service['db'],service['readers'])).tables()
+            if target_snapshot(tables,entry['source']['source_id'])!=proof['before']:
                 raise StateError('review_purpose_native_snapshot_changed')
+            current_existing_payment(tables,proof)
         elif kind=='medical':
             service=self._medical_current()
             old=service.items.get(key)
