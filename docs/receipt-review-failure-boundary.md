@@ -78,11 +78,12 @@ The historical observer correction alone does not fix migration execution.
 Namespace bootstrap, hosted runtime creation, source freshness checks and the
 native legacy validation factory also previously supplied today's inbox. They
 now share one resolver. A validated native manifest selects the historical
-folder only when a typed owner-approved review-only plan exists. The folder
-must match the configured inbox or processed location, and any source check
-must exactly match a plan entry. Conflicting installed/configured plans, an
-unrelated folder or substituted ID/hash/version stop before source access.
-Neither global folder settings nor the owner port's binding guard changes.
+folder only when a typed owner-approved review-only plan exists. The existing
+owner port must still agree with that folder, and any source check must exactly
+match a plan entry. Conflicting installed/configured plans, a changed financial
+book or substituted ID/hash/version stop before source access. Historical
+evidence does not follow changes to today's inbox/processed settings. Neither
+global folder settings nor the owner port's binding guard changes.
 
 The scope audit covers saved-candidate staging (still subject to its explicit
 migration authority), manual drafts, registration/backend validation, native

@@ -64,12 +64,12 @@ def test_legacy_native_validation_uses_bound_processed_scope(monkeypatch):
     assert verify.call_count==1 and db.calls==0
 
 
-@pytest.mark.parametrize('change',['folder','processed_setting','source_id','hash','version','installed_plan'])
+@pytest.mark.parametrize('change',['folder','financial_book','source_id','hash','version','installed_plan'])
 def test_historical_scope_substitution_fails_before_any_source_or_state_write(monkeypatch,change):
     runtime,transport,_,_,_,_,_,entry,_,settings,env,_=historical(monkeypatch)
     source=deepcopy(entry['source'])
     if change=='folder':runtime.owner.store.value['manifest']['folder_id']='synthetic-unrelated-folder'
-    if change=='processed_setting':settings.processed_drive_folder_id='synthetic-other-processed'
+    if change=='financial_book':settings.spreadsheet_id='synthetic-other-ledger'
     if change=='source_id':source['source_id']='synthetic-unrelated-source'
     if change=='hash':source['sha256']='f'*64
     if change=='version':source['version']='999'
@@ -98,6 +98,14 @@ def test_ordinary_intake_keeps_current_inbox_and_existing_port_guard(monkeypatch
             purposes.review_source_folder(settings,store,env))
 
 
+def test_historical_scope_does_not_follow_changed_current_folder_settings(monkeypatch):
+    runtime,_,_,_,_,_,_,entry,_,settings,env,_=historical(monkeypatch)
+    original=runtime.owner.store.value['manifest']['folder_id']
+    settings.receipt_drive_folder_id='synthetic-new-inbox'
+    settings.processed_drive_folder_id='synthetic-new-processed'
+    assert purposes.review_source_folder(settings,runtime.owner.store,env,entry['source'])==original
+
+
 def test_historical_scope_passes_actual_owner_factory_without_relaxing_owner_or_folder(monkeypatch):
     import google.auth.transport.requests as transport
     from app.receipt_hosted_review import SCOPES,OwnerReviewPort
@@ -124,3 +132,9 @@ def test_historical_scope_passes_actual_owner_factory_without_relaxing_owner_or_
     with pytest.raises(StateError,match='binding_required'):
         actual_open_review(env,store.value['manifest'],settings.spreadsheet_id,folder)
     assert factory.call_count==session.post.call_count==1
+    config['owner_email']=store.value['manifest']['owner_email']
+    config['folder_id']='synthetic-unrelated-folder'
+    env['RECEIPT_HOSTED_REVIEW_BINDING']=json.dumps(config)
+    with pytest.raises(StateError,match='binding_required'):
+        actual_open_review(env,store.value['manifest'],settings.spreadsheet_id,folder)
+    assert factory.call_count==1

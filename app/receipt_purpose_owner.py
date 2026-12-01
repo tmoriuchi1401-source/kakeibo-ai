@@ -67,11 +67,11 @@ def review_source_folder(settings, store, env, source=None):
         raise StateError('receipt_hosted_review_plan_changed')
     plan=installed if installed is not None else configured
     if plan is None:return inbox
+    from .receipt_reimport_production import digest as manifest_digest
     folder=store.value['manifest'].get('folder_id')
-    processed=getattr(settings,'processed_drive_folder_id','')
-    allowed={inbox,normalize_folder_id(processed) if processed else inbox}
     if (type(folder) is not str or not re.fullmatch('[A-Za-z0-9_-]{10,150}',folder)
-            or folder not in allowed):
+            or manifest_digest(store.value['manifest'])!=store.expected_digest
+            or store.value['manifest'].get('spreadsheet_id')!=settings.spreadsheet_id):
         raise StateError('receipt_review_historical_folder_unbound')
     if source is not None and not any(source==entry['source'] for entry in plan['entries']):
         raise StateError('receipt_review_historical_source_unbound')
