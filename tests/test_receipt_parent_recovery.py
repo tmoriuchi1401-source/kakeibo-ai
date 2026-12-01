@@ -142,4 +142,20 @@ def test_operator_record_cannot_substitute_originals_from_another_review_plan(mo
     record=fixture()['record'];env={'GOOGLE_RECEIPT_OWNER_TOKEN_JSON':json.dumps({'receipt_parent_reconciliation':record})}
     plan=dict(digest=record['plan_digest'],entries=[dict(source=dict(source_id='wrong-synthetic-source',sha256='a'*64,version='1',mime_type='image/png'))])
     monkeypatch.setattr(receipt_purpose_owner,'review_only_configuration',lambda _:plan)
-    with pytest.raises(StateError,match='original_plan_changed'):recovery.run_from_environment(env,apply=True)
+    with pytest.raises(StateError,match='original_plan_changed'):recovery._run_from_environment(env,apply=True)
+
+
+def test_operator_failure_keeps_safe_phase_site_and_failure_exit_without_private_error(monkeypatch,capsys):
+    import json
+    def fail(*a,**kw):
+        recovery.mark('parent')
+        raise TimeoutError('SYNTHETIC_PRIVATE_ORIGINAL_TOKEN')
+    monkeypatch.setattr(recovery,'_run_from_environment',fail)
+    with pytest.raises(SystemExit) as stopped:recovery.run_from_environment({},apply=True)
+    output=capsys.readouterr().out;report=json.loads(output)
+    assert stopped.value.code==1 and report['success'] is False and report['automatic_retry'] is False
+    assert report['partial_or_unknown'] is True and report['financial_write_requests']==0
+    assert report['receipt_diagnostic']['phase']=='parent'
+    assert report['receipt_diagnostic']['exception_class']=='TimeoutError'
+    assert report['receipt_diagnostic']['site'].startswith('receipt_parent_recovery.py:')
+    assert 'SYNTHETIC_PRIVATE' not in output

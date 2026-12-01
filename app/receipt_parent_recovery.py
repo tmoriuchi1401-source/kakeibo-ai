@@ -14,6 +14,7 @@ from .drive_run_state import StateError
 from .page_receipt_model import digest
 from .production_ledger import ProductionLedger,validate_ledger
 from .receipt_reimport_production import encoded
+from .receipt_execution_diagnostics import mark
 
 HISTORY='receipt_parent_reconciliation_history'
 SCHEMA='receipt-parent-reconciliation-v1'
@@ -82,7 +83,7 @@ def proposed_parent(raw,binding,record):
 
 def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
     """One immutable archive first, then one exact existing operator release."""
-    validate_record(record);guard()
+    mark('native');validate_record(record);guard()
     raw=parent.read();proposed=proposed_parent(raw,binding,record)
     require(sha256(native.payload).hexdigest()==record['native_sha256'],'receipt_reconciliation_native_changed')
     require(digest(native.value['manifest'])==record['manifest_digest']
@@ -110,14 +111,16 @@ def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
     from .bank_pending_recovery import ReleaseOnlyTransport
     original_transport=native.transport
     native.transport=ReleaseOnlyTransport(original_transport,sha256(encoded(value)).hexdigest())
+    mark('state_install')
     native.save(value) # Existing write/readback; never overwrite any old key/history.
     require(native.value.get(HISTORY,{}).get(key)==archive and native.transport.read()==encoded(value),
         'receipt_reconciliation_archive_unconfirmed')
     guard();require(observe()==before,'receipt_reconciliation_snapshot_changed')
+    mark('parent')
     store=ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding)
     require(store.payload==raw,'receipt_reconciliation_parent_changed')
     store.release_after_reconciliation('receipts',observed_digest=record['parent_sha256'],evidence_reference=key)
-    guard()
+    mark('readback');guard()
     require(parent.read()==proposed and native.transport.read()==encoded(value) and observe()==before,
         'receipt_reconciliation_readback_failed')
     return dict(success=True,mode='reconciled_stop',parent_write_requests=1,native_archive_write_requests=1,
@@ -198,6 +201,17 @@ def execution_guard(env,record,github):
 
 
 def run_from_environment(env,*,apply):
+    """Keep operator failures observable without publishing raw exceptions."""
+    mark('context')
+    try:return _run_from_environment(env,apply=apply)
+    except Exception as error:
+        from .receipt_execution_diagnostics import failure
+        print(json.dumps(dict(success=False,error='receipt_parent_reconciliation_stopped',
+            receipt_diagnostic=failure(error),partial_or_unknown=True,automatic_retry=False,financial_write_requests=0),sort_keys=True))
+        raise SystemExit(1) from None
+
+
+def _run_from_environment(env,*,apply):
     """Receipt-confirmation operator branch; no source rerun or financial client."""
     record=validate_record(configuration(env))
     from .aupay_card_window_preview import GitHub
@@ -218,6 +232,7 @@ def run_from_environment(env,*,apply):
     settings,native,_,_=open_context(env,False) # Existing ACL/manifest verification; no writable Sheets service.
     reader=read_only_drive_service();sheets=read_only_sheets_service()
     from .drive_receipts import normalize_folder_id
+    mark('owner')
     owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,
         normalize_folder_id(settings.receipt_drive_folder_id))
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
