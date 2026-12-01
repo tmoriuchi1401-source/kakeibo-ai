@@ -1,7 +1,9 @@
 """Exact archive/release contract, with synthetic snapshots and injected faults."""
 import base64
+import json
 from copy import deepcopy
 from hashlib import sha256
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -15,9 +17,10 @@ from test_receipt_reimport_production import fixtures,MemoryTransport
 
 def fixture():
     native,transport,kwargs=fixtures();value=deepcopy(native.value)
+    value['manifest']['owner_email']='owner@synthetic.invalid'
     for item in value['records'].values():item.update(phase='complete',parsed=kwargs['pipeline'].reanalyze_bytes.return_value['parsed'])
     transport.payload=encoded(value)
-    native=ReimportStore(transport,native.expected_digest,native.spreadsheet_id)
+    native=ReimportStore(transport,digest(value['manifest']),native.spreadsheet_id)
     binding=StateBinding('production_run','synthetic-sheet','synthetic-folder','synthetic-parent')
     parent=MemoryTransport(initial_ledger(binding));ledger=ProductionLedger(parent,binding)
     ledger.begin('receipts','c'*32);ledger.fail('receipts')
@@ -159,3 +162,46 @@ def test_operator_failure_keeps_safe_phase_site_and_failure_exit_without_private
     assert report['receipt_diagnostic']['exception_class']=='TimeoutError'
     assert report['receipt_diagnostic']['site'].startswith('receipt_parent_recovery.py:')
     assert 'SYNTHETIC_PRIVATE' not in output
+
+
+@pytest.mark.parametrize('change',[None,'source_parent','source_owner','manifest_folder','ui_binding_folder'])
+def test_operator_preview_uses_bound_historical_originals_without_loosening_live_intake(monkeypatch,change):
+    from app import receipt_confirmation_production as preflight,receipt_hosted_review as review,receipt_purpose_owner as purposes
+    from app import google_clients,drive_run_state,aupay_card_window_preview
+    import google.auth.transport.requests as auth
+    k=fixture();env=operator_environment();env.update(KAKEIBO_STATE_FOLDER_ID='synthetic-folder',KAKEIBO_RUN_LEDGER_FILE_ID='synthetic-parent')
+    config=dict(script_id='synthetic-script-id',deployment_id='synthetic-deployment-id',owner_email='owner@synthetic.invalid',
+        spreadsheet_id='synthetic-review-book',folder_id='synthetic-folder')
+    if change=='source_parent':k['record']['sources'][0]['parents']=['synthetic-other-folder']
+    if change=='source_owner':k['record']['sources'][0]['owners']=[{'emailAddress':'other@synthetic.invalid'}]
+    if change=='manifest_folder':k['native'].value['manifest']['folder_id']='synthetic-other-folder'
+    if change=='ui_binding_folder':config['folder_id']='synthetic-current-inbox'
+    k['record']['evidence_reference']=digest({key:v for key,v in k['record'].items() if key!='evidence_reference'})
+    info=dict(type='authorized_user',token_uri='https://oauth2.googleapis.com/token',scopes=list(review.SCOPES),
+        refresh_token='SYNTHETIC',client_id='SYNTHETIC',client_secret='SYNTHETIC',receipt_parent_reconciliation=k['record'])
+    env.update(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(info),RECEIPT_HOSTED_REVIEW_BINDING=json.dumps(config))
+    settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',receipt_drive_folder_id='synthetic-current-inbox')
+    plan=dict(digest=k['record']['plan_digest'],entries=[dict(source=dict(source_id=s['id'],sha256=s['sha256Checksum'],
+        version=s['version'],mime_type=s['mimeType'])) for s in k['record']['sources']])
+    monkeypatch.setattr(purposes,'review_only_configuration',lambda _:plan)
+    monkeypatch.setattr(aupay_card_window_preview,'GitHub',lambda _:github_fixture(env))
+    monkeypatch.setattr(preflight,'open_context',lambda *a:(settings,k['native'],None,None))
+    monkeypatch.setattr(google_clients,'read_only_drive_service',lambda:object())
+    monkeypatch.setattr(google_clients,'read_only_sheets_service',lambda:object())
+    monkeypatch.setattr(drive_run_state,'DriveStateTransport',lambda *a:k['parent'])
+    monkeypatch.setattr(google_clients,'drive_service',lambda:pytest.fail('preview created a write client'))
+    monkeypatch.setattr(recovery,'observation',lambda *a:k['observe']())
+    session=Mock();factory=Mock(return_value=session);monkeypatch.setattr(auth,'AuthorizedSession',factory)
+    parent_before=k['parent'].read();native_before=k['native'].transport.read();writes=k['parent'].writes
+    if change is None:
+        result=recovery._run_from_environment(env,apply=False)
+        assert result['success'] and result['parent_write_requests']==result['native_archive_write_requests']==0
+        # Normal intake still requires its own live inbox. The observer's
+        # historical folder is not a replacement authority for that path.
+        with pytest.raises(StateError,match='binding_required'):
+            review.open_review(env,k['native'].value['manifest'],settings.spreadsheet_id,settings.receipt_drive_folder_id)
+    else:
+        with pytest.raises(StateError):recovery._run_from_environment(env,apply=False)
+    assert k['parent'].read()==parent_before and k['parent'].writes==writes
+    assert k['native'].transport.read()==native_before and k['native'].transport.writes==0
+    assert session.post.call_count==session.get.call_count==0
