@@ -134,3 +134,12 @@ def test_operator_reconciliation_requires_fresh_existing_execution_and_exclusive
     if change is None:recovery.execution_guard(env,record,github)
     else:
         with pytest.raises(StateError):recovery.execution_guard(env,record,github)
+
+
+def test_operator_record_cannot_substitute_originals_from_another_review_plan(monkeypatch):
+    import json
+    from app import receipt_purpose_owner
+    record=fixture()['record'];env={'GOOGLE_RECEIPT_OWNER_TOKEN_JSON':json.dumps({'receipt_parent_reconciliation':record})}
+    plan=dict(digest=record['plan_digest'],entries=[dict(source=dict(source_id='wrong-synthetic-source',sha256='a'*64,version='1',mime_type='image/png'))])
+    monkeypatch.setattr(receipt_purpose_owner,'review_only_configuration',lambda _:plan)
+    with pytest.raises(StateError,match='original_plan_changed'):recovery.run_from_environment(env,apply=True)

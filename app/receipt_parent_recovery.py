@@ -209,6 +209,9 @@ def run_from_environment(env,*,apply):
     from .receipt_reimport_production import ReimportStore
     plan=review_only_configuration(env)
     require(plan is not None and plan['digest']==record['plan_digest'],'receipt_reconciliation_plan_changed')
+    require({(s['id'],s['sha256Checksum'],s['version'],s['mimeType']) for s in record['sources']}==
+        {(e['source']['source_id'],e['source']['sha256'],e['source']['version'],e['source']['mime_type']) for e in plan['entries']},
+        'receipt_reconciliation_original_plan_changed')
     github=GitHub(env)
     def guard():execution_guard(env,record,github)
     guard()
