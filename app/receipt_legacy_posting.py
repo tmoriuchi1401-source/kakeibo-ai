@@ -329,13 +329,47 @@ def verify_review(db, readers, legacy):
 
 
 def prepare(db, readers, parsed, source, legacy, *, stamp):
-    categories = db.categories()
     # Exact historical judgments are retained as provenance. They are not the
     # new registration, and are never cleared to trick the old planner.
     try:
         rows = checked_plan(db, readers, parsed, source, legacy)
     except ValueError:
         raise StateError('receipt_legacy_native_review_required') from None
+    return _prepare_rows(db, readers, parsed, source, legacy, rows, stamp=stamp)
+
+
+def prepare_manual(db, readers, entry, snapshot, *, stamp):
+    """Prepare the same native writer from a verified frozen manual request.
+
+    This grants no posting permission and consumes no registration. The outer
+    owner must retain the request and reserve its exact financial intent before
+    NativeReceiptWriter.apply. Historical analysis is kept as evidence, never
+    substituted for this separately validated owner input.
+    """
+    from . import receipt_review_purposes as purposes
+    from .models import ReceiptResult
+    import json
+    purposes.check_case(entry)
+    if entry['kind'] != 'legacy_manual' or entry['hold_reason']:
+        raise StateError('receipt_manual_native_case_required')
+    inputs = purposes.validate_snapshot(snapshot, entry)
+    try:
+        validated = manual_plan(entry, inputs, db, readers)
+    except ValueError:
+        raise StateError('receipt_legacy_native_review_required') from None
+    if validated['state'] != '検証済み・未記帳' or validated['issues'] or validated['native_plan'] is None:
+        raise StateError('receipt_legacy_native_review_required')
+    proof = json.loads(entry['native_snapshot_json'])
+    result = _prepare_rows(db, readers, ReceiptResult.model_validate(validated['parsed']),
+                           entry['source'], proof, validated['native_plan'], stamp=stamp)
+    result.update(manual_entry=deepcopy(entry), manual_snapshot=deepcopy(snapshot))
+    result['digest'] = digest({k: v for k, v in result.items() if k != 'digest'})
+    return result
+
+
+def _prepare_rows(db, readers, parsed, source, legacy, rows, *, stamp):
+    """Share the exact update/append scope and full-ledger reconciliation."""
+    categories = db.categories()
     before = read_ledger(readers)
     steps = []
     for title, expected in rows:

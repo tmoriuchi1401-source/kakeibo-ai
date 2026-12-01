@@ -265,3 +265,27 @@ request, malformed operator records start no subprocess, and ordinary,
 draft-reconciliation and parent-recovery selectors do not select this scan.
 The receipt-only shared call-site delta is reversed exactly before comparing
 the entire previously reviewed bank/card control-flow contract.
+
+## Approval wait and unrelated scheduled updates
+
+The fixed validation record also binds the global financial snapshot and READY
+parent. A legitimate scheduled card import after record preparation invalidates
+those hashes even when the target's native request, original, UUID and input
+are unchanged. Current v1 deliberately refuses that stale record before effects;
+it does not silently refresh it or retry a previously claimed request.
+
+For a future change, prefer fixing the approved target/intent separately from
+the execution observation. After approval, the existing `kakeibo-production`
+concurrency group can serialize fresh evidence preparation, archive, limited
+effect and readback in one run. Do not hold the group while awaiting human
+approval or disable schedules. Explain and reconcile intervening non-target
+updates against completed scheduled-run/native/accounting evidence; unknown
+changes still stop before effects. Preserve every target-related fixed field
+and archive both the approval digest and execution observation in the existing
+receipt store. Do not treat the Drive read/write/read store as atomic CAS.
+
+This is a design proposal, not an implemented v2 selector or permission to
+replace v1 hashes. Its approval/schema and full-launch concurrency regression
+must be reviewed before activation. The existing exact checks stay in place.
+Actions concurrency does not serialize direct external edits: fresh source,
+native and input checks plus the existing ScriptLock are still required.
