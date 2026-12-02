@@ -46,6 +46,13 @@ def without_incident_receipt_delta(path,source):
     Unknown changes, including inside a declared block, fail this comparison.
     """
     if path=='app/production_flow.py':
+        preview=json.loads((ROOT/'tests/fixtures/receipt_column_preview_shared_delta.json').read_text())
+        assert preview['base_git_sha']=='a78f06a4fe5c62a042a3fdf65b67277f51827b5f'
+        assert preview['base_sha256']=='3de397b78a174e39a5627a44904160c6b614484020191eee07b1e00f07f556cf'
+        for block in preview['blocks']:
+            assert source.count(block['after'])==1,'fixed column preview delta changed'
+            source=source.replace(block['after'],block['before'],1)
+        assert sha(source)==preview['base_sha256'],'unreviewed main237 execution change'
         fixed=json.loads((ROOT/'tests/fixtures/receipt_manual_posting_shared_delta.json').read_text())
         assert fixed['base_git_sha']=='560a3870aea2153eeb013a0930055212f2f3638e'
         assert fixed['base_sha256']=='5e54fe4ffb1648163804fd93fda66a1dbd7e0208c581c16a97c954794f2462eb'
@@ -98,6 +105,7 @@ def test_shared_receipt_delta_keeps_reviewed_bank_and_card_execution_contract():
     assert digest(BASE_CODE) == 'c7a12abbfc7314e135d08e6b66330bc5ce2239f4ff22242f93322eafc8082a74'
     assert digest(BASE_CODE) in REVIEWED_BANK_CODE_SHA256 and set(BASE_CODE) == set(CODE_PATHS)
     current = code_contract()
+    assert digest(current) in REVIEWED_BANK_CODE_SHA256
     for path in set(BASE_CODE) - {'app/production_flow.py', 'app/production_run.py', '.github/workflows/kakeibo-production.yml'}:
         assert current[path] == BASE_CODE[path], path
     source = without_incident_receipt_delta('app/production_flow.py',(ROOT/'app/production_flow.py').read_text(encoding='utf-8'))
@@ -125,6 +133,8 @@ def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta(
     ('app/production_flow.py','source != "bank" or bank_apply','source != "bank" or True'),
     ('app/production_flow.py',"if source=='receipts':","if source in {'receipts','bank'}:"),
     ('app/production_flow.py','scan=prepare_scan(prepared)','scan=prepare_scan(env)'),
+    ('app/production_flow.py','not (apply or column_preview)','not apply'),
+    ('app/production_flow.py',"source=='receipts' and not apply and column_configuration(env)","source in {'receipts','bank'} and not apply and column_configuration(env)"),
     ('app/production_run.py',"if source=='receipts' and error.receipt_diagnostics:","if error.receipt_diagnostics:"),
     ('app/production_run.py','return str(error) if','return str(error) or'),
 ])

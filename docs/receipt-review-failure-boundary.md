@@ -139,3 +139,11 @@ CLI/environment mode mismatch stops before any context or authority is opened.
 Unknown apply/restore deliveries keep their existing permanent no-replay guard.
 Synthetic composition and local owner metadata reads do not establish live
 Cloud preview, Google cutover calculation or iPhone acceptance.
+
+The receipt-only shared-flow preview delta has an exact six-block reversal to
+approved main237. The remainder must then pass the existing whole-file/AST
+comparison with the reviewed bank/card contract. Its new exact code digest is
+listed without changing historical proofs, business records, bank/card control
+flow, schedules or authority. Modified preview scoping/credential conditions,
+bank branches or unrelated shared lines fail the reversal and mutation tests.
+This candidate digest remains subject to the fixed-head main approval gate.
