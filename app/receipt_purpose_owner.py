@@ -147,7 +147,14 @@ class NativePurposeServices:
         fresh=ReimportStore(old.transport,old.expected_digest,old.spreadsheet_id)
         def denied(*_,**__):raise StateError('review_purpose_native_write_forbidden')
         fresh.save=denied
-        return ReceiptConfirmation(fresh,service.db,service.verify_source)
+        def verify_exact(source,folder):
+            metadata=service.verify_source(source,folder)
+            if type(metadata) is not dict or type(metadata.get('version')) is not str:
+                raise StateError('review_purpose_native_connection_unavailable')
+            if metadata['version']!=source['version']:
+                raise StateError('review_purpose_native_source_changed')
+            return metadata
+        return ReceiptConfirmation(fresh,service.db,verify_exact)
 
     def observe(self, entry):
         p.check_case(entry)
@@ -185,7 +192,11 @@ class NativePurposeServices:
             if digest(p.observe_money(self._get('money'),key,choices,allow_hold=bool(entry['hold_reason'])))!=entry['native_ref']['snapshot_digest']:
                 raise StateError('review_purpose_native_snapshot_changed')
         elif kind.startswith('pdf_'):
-            if digest(observe_pdf(self._get('pdf'),kind,key))!=entry['native_ref']['snapshot_digest']:
+            from .receipt_pdf_review import PDFReviews
+            service=self._get('pdf')
+            observed=service.observe(entry) if type(service) is PDFReviews and not entry['hold_reason'] else observe_pdf(
+                service.store if type(service) is PDFReviews else service,kind,key)
+            if digest(observed)!=entry['native_ref']['snapshot_digest']:
                 raise StateError('review_purpose_native_snapshot_changed')
         elif kind=='hold':
             if self.legacy_reader is None or digest(self.legacy_reader(key))!=entry['native_ref']['snapshot_digest']:
@@ -200,6 +211,11 @@ class NativePurposeServices:
         if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current())
         if entry['kind']=='correction': return p.validate_correction(snapshot,entry,self._get('corrections'))
         if entry['kind']=='money': return p.validate_money(snapshot,entry,self._get('money'))
+        if entry['kind'].startswith('pdf_'):
+            from .receipt_pdf_review import PDFReviews
+            service=self._get('pdf')
+            if type(service) is not PDFReviews:raise StateError('review_purpose_native_connection_unavailable')
+            return service.validate(snapshot,entry)
         raise StateError('review_purpose_native_connection_unavailable')
 
 
@@ -228,15 +244,28 @@ def observe_pdf(store, kind, key):
 
 
 def make_pdf_case(store,kind,key):
+    from .receipt_pdf_review import PDFReviews
+    service=store if type(store) is PDFReviews else None
+    if service is not None:store=service.store
     observed=observe_pdf(store,kind,key)
     pages=observed.get('pages',[observed.get('page')])
     source=pages[0]['source']
     # Current native SourceRef intentionally has no Drive version. Preserve it
     # exactly and display a hold instead of synthesizing a version/authority.
     reason='native_pdf_connection_and_source_version_required'
+    verified_source=None
+    if service is not None:
+        try:verified_source=service.source(source)
+        except StateError as error:
+            if str(error)!='review_purpose_pdf_registration_owner_unbound':raise
+            reason='native_pdf_registration_owner_binding_required'
+        else:
+            # Source verification does not connect Unit-item editing/posting.
+            reason='native_pdf_unit_item_connection_required' if kind=='pdf_accounting' else ''
     if kind=='pdf_structure' and [p['page_number'] for p in pages]!=list(range(1,source['page_count']+1)):
         reason='native_pdf_complete_page_inventory_required'
-    return p.make_case(kind,key,observed,source=None,hold_reason=reason,
+    return p.make_case(kind,key,observed,source=verified_source,hold_reason=reason,
+        choices=['種類を確認'] if kind=='pdf_metadata' else [],
         original_url='https://drive.google.com/file/d/'+source['source_file_id']+'/view',
         display=dict(existing_id=observed.get('unit_id',''),before='PDF native確認の接続待ち',
                      pages=json.dumps([[r['page_number'],r['stable_page_identity']] for r in pages],separators=(',',':'))))
@@ -301,10 +330,9 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
     if mode not in {'','fixed-id-v1'}:raise StateError('review_purpose_correction_mode_invalid')
     if mode:factories['corrections']=lambda:DailyCorrections(projection(),db())
     if env.get('PDF_INTAKE_CONFIG_FILE_ID'):
-        from .pdf_intake_production import Context
+        from .receipt_pdf_review import open_reviews
         def pdf():
-            try:return Context(env,settings,db(),writable=False,remote_proof=False).store
-            except StateError:return None  # Keep these PDFs held; no Cloud/auth fallback.
+            return open_reviews(env,settings)
         factories['pdf']=pdf
     return NativePurposeServices(factories=factories)
 

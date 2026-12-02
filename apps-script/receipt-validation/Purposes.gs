@@ -18,7 +18,9 @@ function purposeHoldLabel_(reason) {
   return {native_pending_unknown_no_retry:'旧処理の結果不明・再送禁止（登録不可）',
     native_source_revision_hold:'原本版が変わったため保留（登録不可）',
     native_pdf_connection_and_source_version_required:'PDFの原本版・既存認証接続を確認待ち（登録不可）',
-    native_pdf_complete_page_inventory_required:'PDFの全ページ対応を確認待ち（登録不可）'}[reason] || reason;
+    native_pdf_complete_page_inventory_required:'PDFの全ページ対応を確認待ち（登録不可）',
+    native_pdf_registration_owner_binding_required:'PDFの原本所有者と既存受付の対応を確認待ち（登録不可）',
+    native_pdf_unit_item_connection_required:'PDFの商品別入力・既存記帳接続を確認待ち（登録不可）'}[reason] || reason;
 }
 function purposeLiteral_(v) {
   return typeof v==='string' && v.length<=4000 && !v.startsWith('=') ||
