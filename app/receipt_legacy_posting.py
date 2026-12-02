@@ -150,9 +150,12 @@ def manual_plan(entry, inputs, db, readers):
     allowed=set(map(tuple,categories)) & {tuple(c.split('｜')) for c in entry['categories']}
     if kind=='医療':allowed &= set(map(tuple,medical_categories(categories)))
     cells=[]
-    for n in range(8):
+    from .receipt_review_layout import MAX_ITEMS, LEGACY_ITEMS
+    capacity=len(inputs['items'])//9
+    if len(inputs['items']) not in (LEGACY_ITEMS*9,MAX_ITEMS*9):raise ValueError('manual_item_capacity_exceeded')
+    for n in range(capacity):
         name,qty,amount,major,minor,item_kind,target,mode,_=inputs['items'][n*9:n*9+9]
-        if item_kind not in {'商品','外税','値引き'} or mode not in {'採用','除外'} or target not in {'','指定なし',*[f'商品{k}' for k in range(1,9)]}:
+        if item_kind not in {'商品','外税','値引き'} or mode not in {'採用','除外'} or target not in {'','指定なし',*[f'商品{k}' for k in range(1,capacity+1)]}:
             raise ValueError('manual_item_controls_invalid')
         if mode=='除外':continue  # Retained in frozen input; no invented original/remove operation.
         if name==qty==amount=='':

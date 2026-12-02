@@ -52,6 +52,10 @@ version control. Never infer an exception from credentials being available.
 * **Implementation choices:** prefer existing receipt scope, workflow, validator,
   writer, category master, Google store and UI. Polling interval/workflow split
   is a measured choice, not a new invariant. Do not fix a 30-minute interval.
+  The 2026-12-02 owner-approved UI amendment uses one case per column, with
+  labels/actions/products vertically and a presentation adapter to the existing
+  backend. It changes no A01–A15 requirement or financial/authority boundary.
+  See [iPhone UI spec section 10.9](iphone-receipt-review-mvp-spec.md#109-縦型1列1案件への変更承認2026-12-02).
 * **Separate approvals:** main merge, production connection/deployment/state
   migration, scope/new credential changes, real canary financial authority and
   scheduled activation. The fixed isolated connection authorization is recorded

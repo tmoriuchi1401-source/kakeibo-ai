@@ -17,6 +17,7 @@ function receiptHostedResult_(r) {
  * durably in the EXISTING native store. No UUID/history/financial grant reset.
  */
 function receiptHostedReconcileDrafts(command) {
+  receiptColumnRequireLegacy_();
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     const keys=['action','record','file_id','payload_sha256'];
@@ -102,8 +103,8 @@ function receiptHostedReconcileDrafts(command) {
     return {record_digest:key,drafts:2,financial_write_count:0};
   });
 }
-function receiptHostedDraftResultFormula_(e) {
-  const base='=SUBSTITUTE('+purposeReviewResultFormula_(e).slice(1)+',"existing_receipt_duplicate","既存支出があります。追加記帳せず照合してください")';
+function receiptHostedDraftResultFormula_(e,at) {
+  const base='=SUBSTITUTE('+purposeReviewResultFormula_(e,at).slice(1)+',"existing_receipt_duplicate","既存支出があります。追加記帳せず照合してください")';
   const linked=!!JSON.parse(e.native_snapshot_json).evidence?.verified_existing_payment;
   const validated='=SUBSTITUTE('+base.slice(1)+',"入力を検証済み・未記帳",'+(linked?
     '"登録時の入力を検証済み・既存支出と同一（追加支出なし・未反映）")':'"登録時の入力を検証済み・未記帳")');
@@ -186,7 +187,7 @@ function receiptHostedBootstrap(command) {
       receiptReviewEnabled_(c);
       const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports);
       const requests=receiptReviewRequests_(ports,catalog.entries);
-      if(SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認').getMaxColumns()!==112 ||
+      if(![112,REVIEW_COLUMN_LAYOUT.width].includes(ports.uiWidth()) ||
          requests.slice(1).some(r=>['受付済み','検証中','記帳照合中','結果不明・照合待ち'].includes(r[7])))
         throw Error('hosted_bootstrap_not_ready');
       props.setProperty(REVIEW_STOP,fence);
@@ -219,6 +220,7 @@ function receiptHostedBootstrap(command) {
  * BEFORE effects. No claim, nonce, financial writer or existing STOP release.
  */
 function receiptHostedReconcileValidation(command) {
+  receiptColumnRequireLegacy_();
   const action='validation_reconcile';receiptHostedTrace_(action,'before_lock');
   const response=receiptSheetsLocked_(()=>{
     receiptHostedTrace_(action,'locked');
@@ -314,6 +316,7 @@ function receiptHostedTracedPorts_(ports,action) {
 
 /** Same existing owner, same request UUID. No claim or accounting API. */
 function receiptHostedPostValidated(command) {
+  receiptColumnRequireLegacy_();
   const action='manual_'+command?.action;receiptHostedTrace_(action,'before_lock');
   const answer=receiptSheetsLocked_(()=>{
     receiptHostedTrace_(action,'locked');
@@ -400,8 +403,7 @@ function receiptHostedPostValidated(command) {
   receiptHostedTrace_(action,'after_lock');return answer;
 }
 
-function receiptHostedManualTotalFormulas_() {
-  const at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())';
+function receiptHostedManualTotalFormulas_(at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())') {
   const sum=Array.from({length:8},(_,i)=>'IF(AND('+at(10+i*9)+'<>"",'+at(17+i*9)+'="採用"),'+at(12+i*9)+',0)').join('+');
   const checks=[];
   for(let i=0;i<8;i++) {
@@ -509,8 +511,9 @@ function receiptHostedRearm_(command,ports,c,acceptance) {
   // Refresh only the existing register checkbox validation, preserving drafts.
   const ss=SpreadsheetApp.openById(c.spreadsheet_id),sheet=ss.getSheetByName('確認');
   PropertiesService.getScriptProperties().setProperty(REVIEW_STOP,'rearm_decoration_unconfirmed');
-  sheet.getRange(number,9).setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireCheckbox('register:'+e.request_id,'ready:'+e.request_id).setAllowInvalid(false).build());
+  if(receiptColumnActive_())receiptColumnDecorate_(ss,number,e,ports);
+  else sheet.getRange(number,9).setDataValidation(SpreadsheetApp.newDataValidation()
+      .requireCheckbox('register:'+e.request_id,'ready:'+e.request_id).setAllowInvalid(false).build());
   PropertiesService.getScriptProperties().deleteProperty(REVIEW_STOP);
   return {request_id:e.request_id,previous_request_id:old.request_id};
 }

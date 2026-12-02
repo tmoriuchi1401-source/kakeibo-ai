@@ -66,6 +66,7 @@ function receiptReviewPolicyCommand_(cmd,ports,c,entries,table) {
 }
 /** Explicit setup while both gates are OFF. Never called by edit/GET/register. */
 function receiptReviewPreparePolicyRecheck() {
+  receiptColumnRequireLegacy_();
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     if(c.enabled || props.getProperty(REVIEW_STOP))throw Error('policy_prepare_requires_off');

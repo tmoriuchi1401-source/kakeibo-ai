@@ -565,7 +565,8 @@ def ensure_review_namespace(settings,env):
     review=open_review(env,store.value['manifest'],settings.spreadsheet_id,
         review_source_folder(settings,store,env))
     mark('catalog')
-    if review.status().get('ui_width')!=112 or review.pending():
+    from .receipt_review_layout import supported_status
+    if not supported_status(review.status()) or review.pending():
         raise StateError('receipt_hosted_review_not_ready')
     services=open_services(settings,store,verify,env)
     for entry in plan['entries']:
@@ -594,7 +595,7 @@ def ensure_review_namespace(settings,env):
     verified=review.finish_bootstrap(rid,plan['digest'],file_id,sha256(encoded(value)).hexdigest())
     if verified!=dict(state_install_verified=True,financial_write_count=0):
         raise StateError('receipt_review_bootstrap_readback_unknown')
-    if review.status().get('ui_width')!=112:
+    if not supported_status(review.status()):
         raise StateError('receipt_hosted_review_not_ready')
     return True
 

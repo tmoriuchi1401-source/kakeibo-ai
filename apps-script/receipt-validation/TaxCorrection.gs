@@ -80,6 +80,7 @@ function receiptReviewTaxCommand_(cmd,ports,c,entries,table) {
 }
 /** Future explicit setup while OFF. Never executed by a GET or registration. */
 function receiptReviewPrepareTaxCorrections() {
+  receiptColumnRequireLegacy_();
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_();
     if(c.enabled || PropertiesService.getScriptProperties().getProperty(REVIEW_STOP))throw Error('tax_prepare_requires_off');

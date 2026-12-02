@@ -357,7 +357,8 @@ def stage(runtime, entry):
     if entry['kind']=='legacy_manual' and (runtime.pdf_owner_check is None or runtime.pdf_owner_check(entry['source']) is not True):
         raise StateError('review_purpose_native_unknown_no_retry')
     runtime.purpose_services.observe(entry)
-    if runtime.review.status().get('ui_width')!=112: raise StateError('review_purpose_upgrade_required')
+    from .receipt_review_layout import supported_status
+    if not supported_status(runtime.review.status()): raise StateError('review_purpose_upgrade_required')
     request=dict(schema=SCHEMA,state='started',phase='intake',kind=entry['kind'],purpose=entry['purpose'],
         case_id=entry['case_id'],native_ref=deepcopy(entry['native_ref']),entry_digest=digest(entry),snapshot_digest=entry['baseline_digest'])
     state['requests'][rid]=request
