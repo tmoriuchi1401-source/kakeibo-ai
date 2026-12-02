@@ -113,6 +113,8 @@ def command(source: str, *, apply: bool, canary_target: str = "", money_canary: 
 
 def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", money_canary: bool = False,
            amazon_catchup: bool = False) -> dict:
+    from .receipt_review_column_cutover import selected_configuration as column_configuration
+    column_preview=source=='receipts' and not apply and column_configuration(env) is not None
     if source == 'receipts':
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
         if manual_posting(env) is not None:
@@ -120,7 +122,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             if not apply:return preview_from_environment(env)
     if source=='receipts' and apply and env.get('GITHUB_ACTIONS')=='true' and not env.get('RECEIPT_CONFIRMATION_BINDING'):
         raise StateError('receipt_confirmation_binding_required')
-    if source=='receipts' and apply and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
+    if source=='receipts' and (apply or column_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
         with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:
             prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))
             # The ordinary confirmation child deliberately has no owner token.
@@ -135,7 +137,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             if any(type(scan.get(key)) is not int or scan[key] < 0 for key in
                    ('found','medical_pending','blocked','medical_detected','written')):
                 raise StateError('receipt_intake_summary_invalid')
-            result=invoke('receipts',apply=True,env=prepared)
+            result=invoke('receipts',apply=apply,env=prepared)
             result['found']=scan['found']
             result['needs_review']=result.get('needs_review',0)+scan['medical_pending']+scan['blocked']
             result['medical_detected']=scan['medical_detected']
@@ -149,7 +151,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     # Keep both in memory, never tee/upload/cache them. Disable legacy job summary.
     child_env = dict(env)
     child_env.pop("GITHUB_STEP_SUMMARY", None)
-    if source != 'receipts' or not apply:
+    if source != 'receipts' or not (apply or column_preview):
         child_env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON', None)
     if source in {"receipt_reimport", "receipt_confirmation"}:
         for name in ("GOOGLE_GMAIL_TOKEN_JSON", "AUPAY_CARD_AUDIT_KEY_JSON",
@@ -361,7 +363,9 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         if amazon_catchup and source == "amazon":extra["amazon_catchup"]=True
         return run_durable_source(store, local, lambda _path: invoke(source, apply=effective_apply, env=prepared, **extra), apply=effective_apply)
     def run(source):
-        if not apply:
+        from .receipt_review_column_cutover import selected_configuration as column_configuration
+        column_preview=source=='receipts' and not apply and column_configuration(env) is not None
+        if not apply and not column_preview:
             return execute(source)
         if ledger is None:
             raise StateError("production_ledger_required")
@@ -385,9 +389,10 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
                 # This path can write only existing review metadata. Its own
                 # durable intents/UNKNOWN remain fenced; the financial parent
                 # is never begun, completed, failed or automatically released.
-                result=invoke(source,apply=True,env=prepared)
+                result=invoke(source,apply=apply,env=prepared)
                 authority.check()
                 return result
+        if not apply:return execute(source)
         # Validate selected card contracts inside the shared lock, before pending.
         # The existing child repeats the check after reservation, before finance.
         if source == 'auto_expense' and env.get('CARD_EXPENSE_REQUEST'):

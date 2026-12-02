@@ -67,7 +67,9 @@ def receipts(settings, *, apply: bool) -> dict:
     settings.validate(need_drive=True, need_sheet=True)
     db = SheetsDB(settings.spreadsheet_id, service=None if apply and not os.environ.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') else read_only_sheets_service())
     counts = {"found": 0, "written": 0, "needs_review": 0, "unchanged": 0, "failure": 0}
-    if apply:
+    from .receipt_review_column_cutover import selected_configuration as column_config
+    column_preview=not apply and column_config(dict(os.environ)) is not None
+    if apply or column_preview:
         stage = 'receipt_preflight'
         def progress(current, result=None):
             nonlocal stage
@@ -97,6 +99,8 @@ def receipts(settings, *, apply: bool) -> dict:
             if os.environ.get('RECEIPT_CONFIRMATION_BINDING'):
                 if not os.environ.get('RECEIPT_SCAN_PLAN'):raise RuntimeError('receipt_preflight_required')
                 scan_plan=json.loads(Path(os.environ['RECEIPT_SCAN_PLAN']).read_bytes())
+                if column_preview and scan_plan.get('review_only') is not True:
+                    raise ValueError('receipt_review_only_scan_invalid')
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
                 from .receipt_manual_posting import configuration as manual_posting, run_from_environment as post_manual
                 if manual_posting(dict(os.environ)) is not None or scan_plan.get('manual_posting'):
@@ -109,7 +113,7 @@ def receipts(settings, *, apply: bool) -> dict:
                         raise ValueError('receipt_review_only_scan_invalid')
                     from .receipt_review_column_cutover import selected_configuration as column_config,run_from_environment as cutover_columns
                     if column_config(dict(os.environ)) is not None:
-                        return cutover_columns(settings,dict(os.environ))
+                        return cutover_columns(settings,dict(os.environ),apply=apply)
                     from .receipt_validation_reconciliation import configuration as validation_record,run_from_environment as reconcile_validation
                     if validation_record(dict(os.environ)) is not None:
                         return reconcile_validation(settings,dict(os.environ))
@@ -126,6 +130,7 @@ def receipts(settings, *, apply: bool) -> dict:
                         raise ValueError('receipt_review_only_plan_missing')
                     counts.update(review=runtime.process_pending(),needs_review=runtime.last_staged_count)
                     return counts  # No AI client/factory, inbox scan, original action or projection.
+            if column_preview:raise ValueError('receipt_review_only_scan_invalid')
             if os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING') and approved is None:
                 raise ValueError('receipt_preflight_required')
             pipeline = make_receipt_pipeline(settings, db, None)

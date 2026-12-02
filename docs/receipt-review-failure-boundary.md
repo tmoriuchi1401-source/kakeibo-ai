@@ -110,3 +110,40 @@ archive requires fresh independent reconciliation, not another apply.
 These tests establish synthetic contracts. They do not establish production
 recovery, financial connection, iPhone acceptance, deletion safety or completion
 of the integration goal. Those remain separately verified operations.
+
+## UI cutover metadata reader incident (2026-12-02)
+
+The approved cutover stopped while reading original metadata, before its native
+intent, receiver pause or UI mutation. One historical displayed original was
+visible through the existing owner OAuth but returned 404 to the accounting
+service account. Independent reads established unchanged review cells/catalog/
+request history, seven financial tables in value/formula rendering, original
+metadata and native/parent bytes. There was no parent pending to release and no
+cutover intent to reconcile. The failed run is retained without replay; only
+the temporary cutover sidecar was removed after the no-effect proof.
+
+The local preparation had used owner OAuth, while the actual child used the
+accounting service account for all displayed originals. Earlier composed tests
+substituted one universally readable Drive client and therefore missed this
+principal difference. The correction uses the already-bound review owner for
+original metadata only. It does not broaden scopes/sharing or transfer source
+ownership. Existing fixed-manual-source version/location/owner requirements and
+before/after metadata equality remain unchanged.
+
+Permission-aware regressions now run the actual parent scan, sanitized child,
+factory, owner HTTP boundary and Script receiver with a denied accounting
+reader. Owner denial stops before intent and before pause in both modes. A
+read-only Cloud preview reuses this path, including the same fixed UI preimage
+and current READY parent, without creating a native intent or pausing intake.
+CLI/environment mode mismatch stops before any context or authority is opened.
+Unknown apply/restore deliveries keep their existing permanent no-replay guard.
+Synthetic composition and local owner metadata reads do not establish live
+Cloud preview, Google cutover calculation or iPhone acceptance.
+
+The receipt-only shared-flow preview delta has an exact six-block reversal to
+approved main237. The remainder must then pass the existing whole-file/AST
+comparison with the reviewed bank/card contract. Its new exact code digest is
+listed without changing historical proofs, business records, bank/card control
+flow, schedules or authority. Modified preview scoping/credential conditions,
+bank branches or unrelated shared lines fail the reversal and mutation tests.
+This candidate digest remains subject to the fixed-head main approval gate.

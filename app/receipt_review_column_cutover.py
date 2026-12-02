@@ -126,7 +126,7 @@ def selected_configuration(env):
     # A completed temporary maintenance record must not replay or intercept a
     # normal CORE schedule while its Secret is being removed. Incomplete UI
     # intents remain denied by ReceiptOwner's durable native fence.
-    return config if env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE')=='apply' else None
+    return config if env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE') in {'preview','apply'} else None
 
 
 def restoration_configuration(env,config):
@@ -377,7 +377,7 @@ def execution_request(env,config):
     validate_configuration(config)
     require(env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT')=='1'
         and env.get('GITHUB_ACTOR')==env.get('GITHUB_TRIGGERING_ACTOR')==env.get('GITHUB_REPOSITORY','').split('/')[0]
-        and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE')=='apply'
+        and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE') in {'preview','apply'}
         and env.get('RUNNER_DEBUG')!='1' and env.get('RECEIPT_HOSTED_REVIEW_BINDING'))
 
 
@@ -396,17 +396,41 @@ def prepare_scan(env):
     return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
 
 
-def run_from_environment(settings,env):
+def original_metadata(port,sources,fixed_sources,folder,owner_email):
+    """GET-only observation using the review's existing bound owner session.
+
+    Historical UI originals need not be shared with the accounting SA. This
+    comparison grants no new registration, source ownership or posting right.
+    """
+    metadata={}
+    for sid in sorted(sources):
+        response=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,
+            params=dict(fields='id,version,sha256Checksum,mimeType,parents,owners(emailAddress),trashed'),
+            timeout=30,allow_redirects=False)
+        require(response.status_code==200);metadata[sid]=response.json()
+    require(all(m.get('id')==sid and m.get('trashed') is False and m.get('sha256Checksum')==sources[sid]['sha256']
+        and m.get('mimeType')==sources[sid]['mime_type'] for sid,m in metadata.items()))
+    # Keep historical references/snapshots verbatim despite already-known
+    # metadata-only drift. The fixed manual pair retains its stricter gate.
+    require(all(m.get('version')==fixed_sources[sid]['version']
+        and m.get('parents')==[folder] and m.get('owners')==[dict(emailAddress=owner_email)]
+        for sid,m in metadata.items() if sid in fixed_sources))
+    return metadata
+
+
+def run_from_environment(settings,env,*,apply):
     from .receipt_hosted import production_authority
     from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
     from .receipt_confirmation_production import open_context
     from .receipt_hosted_review import open_registration_observer,_open_port
     from .receipt_purpose_owner import review_only_configuration,review_source_folder
-    from .google_clients import read_only_sheets_service,read_only_drive_service
+    from .google_clients import read_only_sheets_service
     from .receipt_parent_recovery import financial_observation
     config=configuration(env);execution_request(env,config)
+    require(type(apply) is bool and apply==(env['MANUAL_MODE']=='apply'))
     authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
-    _,native,_,_=open_context(env,True);restore=restoration_configuration(env,config)
+    _,native,_,_=open_context(env,apply);restore=restoration_configuration(env,config)
+    require(not restore or apply)  # Restoration has no implicit preview/apply conversion.
     if restore:restoration_preflight(native,config)
     else:preflight(native,config)
     require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
@@ -414,7 +438,7 @@ def run_from_environment(settings,env):
     observer=open_registration_observer(env,manifest,settings.spreadsheet_id,folder)
     port,binding=_open_port(env,manifest,settings.spreadsheet_id,folder)
     require(binding['spreadsheet_id']==config['spreadsheet_id'])
-    reader=read_only_drive_service();sheets=read_only_sheets_service()
+    sheets=read_only_sheets_service()
     catalog=observer.catalog();require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
     entries=[json.loads(row[4]) for row in catalog['valueRanges'][0].get('values',[])[1:]]
     sources={e['source']['source_id']:e['source'] for e in entries if e.get('source')}
@@ -422,16 +446,10 @@ def run_from_environment(settings,env):
     require(all(sources.get(sid)==source for sid,source in fixed_sources.items()))
     def observe():
         # No original download/reanalysis. UI cutover may not change even metadata.
-        metadata={sid:reader.files().get(fileId=sid,fields='id,version,sha256Checksum,mimeType,parents,owners(emailAddress),trashed').execute(num_retries=0) for sid in sorted(sources)}
-        require(all(m.get('id')==sid and m.get('trashed') is False and m.get('sha256Checksum')==sources[sid]['sha256']
-            and m.get('mimeType')==sources[sid]['mime_type'] for sid,m in metadata.items()))
-        # A terminal historical result may already record metadata-only drift.
-        # Retain its old source/snapshot verbatim; compare ALL fresh original
-        # metadata before/after without granting a new registration or authority.
-        # The fixed manual pair keeps its stricter approved version/location.
-        require(all(m.get('version')==fixed_sources[sid]['version']
-            and m.get('parents')==[folder] and m.get('owners')==[dict(emailAddress=manifest['owner_email'])]
-            for sid,m in metadata.items() if sid in fixed_sources))
+        # The review's existing owner can see historical UI originals that the
+        # accounting SA cannot. Reuse that bound session; never add a grant or
+        # fall back to another principal after a denied read.
+        metadata=original_metadata(port,sources,fixed_sources,folder,manifest['owner_email'])
         book=observer.book_metadata()
         require(book['spreadsheetId']==config['spreadsheet_id'])
         other_sheets=[s for s in book['sheets'] if s['properties']['title']!='確認']
@@ -455,4 +473,4 @@ def run_from_environment(settings,env):
             verify_column=lambda archive,on:independent_readback(observer,archive,False,enabled=on),
             verify_legacy=lambda archive:legacy_readback(observer,archive),status=status)
     return cutover(native,config,capture=lambda:capture(observer,expected_enabled=managed),observe=observe,guard=authority.check,port=port,
-        verify=lambda archive,stop:independent_readback(observer,archive,stop),apply=True,pause=pause if managed else None,resume=resume if managed else None)
+        verify=lambda archive,stop:independent_readback(observer,archive,stop),apply=apply,pause=pause if managed else None,resume=resume if managed else None)

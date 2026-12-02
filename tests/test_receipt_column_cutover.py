@@ -241,8 +241,10 @@ def test_actual_script_restoration_preserves_old_cells_and_never_repairs_unknown
     assert all(s['phase']=='ready' for s in parent.value['sources'].values())
 
 
-@pytest.mark.parametrize('unexpected',['none','historical_source_change','auxiliary_change'])
-def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_unrelated_completed_card_progress(monkeypatch,tmp_path,unexpected):
+@pytest.mark.parametrize('mode,unexpected',[
+    ('apply','none'),('apply','historical_source_change'),('apply','auxiliary_change'),
+    ('apply','owner_denied'),('preview','none'),('preview','owner_denied')])
+def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_unrelated_completed_card_progress(monkeypatch,tmp_path,mode,unexpected):
     from app import production_flow as flow,production_source as source,receipt_hosted as hosted
     from app import receipt_confirmation_production as context,receipt_hosted_review as review,receipt_purpose_owner as purposes
     from app import google_clients as clients,receipt_parent_recovery as recovery
@@ -263,7 +265,7 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
     initial=deepcopy((db.rows,parent.value,native.value['receipt_hosted_v1']))
     settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id,receipt_drive_folder_id='distinct-ordinary-inbox',validate=lambda **_:None)
     env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
-        GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply',
+        GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',MANUAL_SCOPE='drive_receipts',MANUAL_MODE=mode,
         RECEIPT_CONFIRMATION_BINDING='synthetic-native-binding',RECEIPT_HOSTED_REVIEW_BINDING='synthetic-owner-binding',
         GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=native.value['receipt_hosted_v1']['review_only_plan'],review_column_cutover=config)),
         GEMINI_API_KEY='SYNTHETIC_NEVER_AI',GOOGLE_GMAIL_TOKEN_JSON='SYNTHETIC_NEVER_MAIL',BANK_AUDIT_KEY_JSON='SYNTHETIC_NEVER_BANK',
@@ -283,17 +285,30 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
             return result
     monkeypatch.setattr(review,'open_registration_observer',lambda *_:Observer(port))
     monkeypatch.setattr(recovery,'financial_observation',lambda *_:dict(financial_sha256=c.digest(db.rows),financial_metadata_sha256='f'*64))
-    source_reads=[]
-    class Reader:
-        def files(self):return self
-        def get(self,**kw):
-            s=next(e['source'] for e in [historical,*native.value['receipt_hosted_v1']['review_only_plan']['entries']] if e['source']['source_id']==kw['fileId'])
-            source_reads.append(kw['fileId']);old=s==historical['source']
+    source_reads=[];sa_reads=[]
+    class OwnerSession:
+        def get(self,url,*,params,timeout,allow_redirects):
+            prefix='https://www.googleapis.com/drive/v3/files/'
+            assert url.startswith(prefix) and timeout==30 and allow_redirects is False
+            assert params==dict(fields='id,version,sha256Checksum,mimeType,parents,owners(emailAddress),trashed')
+            sid=url[len(prefix):]
+            s=next(e['source'] for e in [historical,*native.value['receipt_hosted_v1']['review_only_plan']['entries']] if e['source']['source_id']==sid)
+            source_reads.append(sid);old=s==historical['source']
             version='12' if old else s['version']  # Historical version drift is retained, never rebound.
             if old and unexpected=='historical_source_change' and port.state.get('column_grid'):version='13'
-            return SimpleNamespace(execute=lambda **_:dict(id=kw['fileId'],version=version,sha256Checksum=s['sha256'],mimeType=s['mime_type'],trashed=False,
+            return SimpleNamespace(status_code=403 if unexpected=='owner_denied' else 200,json=lambda:dict(id=sid,version=version,sha256Checksum=s['sha256'],mimeType=s['mime_type'],trashed=False,
                 parents=[native.value['manifest']['folder_id']],owners=[dict(emailAddress=native.value['manifest']['owner_email'])]))
-    monkeypatch.setattr(clients,'read_only_drive_service',lambda:Reader())
+    # Production incident: the accounting SA gets 404 for a historical UI
+    # original that the existing owner can read. It is not the review reader.
+    class AccountingReader:
+        def files(self):return self
+        def get(self,**kw):
+            from googleapiclient.errors import HttpError
+            from httplib2 import Response
+            sa_reads.append(kw['fileId'])
+            raise HttpError(Response(dict(status='404')),b'{"error":{"message":"synthetic inaccessible original"}}')
+    port.session=OwnerSession()
+    monkeypatch.setattr(clients,'read_only_drive_service',lambda:AccountingReader())
     monkeypatch.setattr(clients,'read_only_sheets_service',lambda:object())
     monkeypatch.setattr(source,'read_only_sheets_service',lambda:object())
     monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:SimpleNamespace(sid=native.spreadsheet_id,svc=object()))
@@ -301,19 +316,27 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
     node_run=flow.subprocess.run;seen=[]
     def child(command,**kw):
         if command[0]=='node':return node_run(command,**kw)
-        assert command[2:]==['app.production_source','receipts','apply'];current=kw['env'];seen.append(command)
+        assert command[2:]==['app.production_source','receipts',mode];current=kw['env'];seen.append(command)
         assert not set(current)&{'GEMINI_API_KEY','GOOGLE_GMAIL_TOKEN_JSON','BANK_AUDIT_KEY_JSON','AUPAY_CARD_RECURRING_AUTHORITY_JSON','GITHUB_STEP_SUMMARY'}
         assert current['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']==env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']
         assert current['RECEIPT_REVIEW_ONLY_PARENT_SHA256']==sha256(parent.payload).hexdigest()
         with monkeypatch.context() as scope:
             for k,v in current.items():scope.setenv(k,str(v))
-            try:result=source.receipts(settings,apply=True)
+            try:result=source.receipts(settings,apply=mode=='apply')
             except Exception as error:
                 cause=error.__context__
                 raise AssertionError(getattr(error,'receipt_diagnostics',{}),str(cause) if isinstance(cause,StateError) else type(cause).__name__) from error
         return SimpleNamespace(returncode=0,stdout=json.dumps(result),stderr='')
     monkeypatch.setattr(flow.subprocess,'run',child)
-    execute=flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']
+    before_payload=native.payload;before_ui=deepcopy(port.state);before_calls=list(port.calls)
+    execute=flow.assemble(env,tmp_path,apply=mode=='apply',bank_apply=False,ledger=parent)['receipts']
+    if unexpected=='owner_denied':
+        with pytest.raises(AssertionError):execute()
+        assert c.HISTORY not in native.value and native.payload==before_payload and port.state==before_ui
+        assert set(port.calls[len(before_calls):])<={'registration_status','column_cutover_raw'}
+        assert sa_reads==[] and (db.rows,parent.value,native.value['receipt_hosted_v1'])==initial
+        assert all(s['phase']=='ready' for s in parent.value['sources'].values()) and db.calls==ai.analyze_receipt.call_count==0
+        return
     if unexpected!='none':
         with pytest.raises(AssertionError):execute()
         assert native.value[c.HISTORY][c.digest(config)]['phase']=='started'
@@ -322,7 +345,13 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
         assert port.state['properties'].get('RECEIPT_REVIEW_STOPPED')
         return
     result=execute()
-    assert result['written']==0 and len(seen)==1 and opened==[False,True]
+    assert result['written']==0 and len(seen)==1 and opened==[False,mode=='apply'] and sa_reads==[]
+    if mode=='preview':
+        assert c.HISTORY not in native.value and native.payload==before_payload and port.state==before_ui
+        assert (db.rows,parent.value,native.value['receipt_hosted_v1'])==initial
+        assert all(s['phase']=='ready' for s in parent.value['sources'].values()) and db.calls==ai.analyze_receipt.call_count==0
+        assert set(port.calls[len(before_calls):])=={'registration_status','column_cutover_raw'}
+        return
     assert native.value[c.HISTORY][c.digest(config)]['phase']=='complete'
     assert (db.rows,parent.value,native.value['receipt_hosted_v1'])==initial
     assert all(s['phase']=='ready' for s in parent.value['sources'].values()) and db.calls==ai.analyze_receipt.call_count==0
@@ -366,3 +395,15 @@ def test_temporary_ui_configuration_does_not_intercept_normal_schedules_and_cann
     assert reconciliation.prepare_scan(env) is None
     whole=deepcopy(native.value);whole[c.HISTORY]={c.digest(config):dict(phase='restart_started')};native.save(whole)
     with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(native)
+
+
+@pytest.mark.parametrize('mode,apply',[('preview',True),('apply',False)])
+def test_child_cli_mode_must_agree_before_context_or_authority_creation(monkeypatch,mode,apply):
+    from app import receipt_confirmation_production as context,receipt_hosted as hosted
+    _,config,_,_,_,_,_,_,_,_,_=rig(monkeypatch)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_column_cutover=config)),
+        GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTOR='owner',GITHUB_TRIGGERING_ACTOR='owner',
+        GITHUB_REPOSITORY='owner/repo',MANUAL_SCOPE='drive_receipts',MANUAL_MODE=mode,RECEIPT_HOSTED_REVIEW_BINDING='bound')
+    monkeypatch.setattr(context,'open_context',lambda *_:pytest.fail('context created'))
+    monkeypatch.setattr(hosted,'production_authority',lambda *_:pytest.fail('authority created'))
+    with pytest.raises(StateError):c.run_from_environment(object(),env,apply=apply)
