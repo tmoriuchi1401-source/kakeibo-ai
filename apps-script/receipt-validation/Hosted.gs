@@ -154,7 +154,9 @@ function receiptHostedRetryable_(row) {
  * credential, trigger or financial permission. Historical Start stays denied.
  */
 function receiptHostedStart() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptHostedStartCore_());
+}
+function receiptHostedStartCore_() {
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     if(c.enabled || props.getProperty(REVIEW_STOP))throw Error('review_start_not_ready');
     receiptReviewRegisterAllowed_();
@@ -167,7 +169,6 @@ function receiptHostedStart() {
     c.enabled=true;props.setProperty('RECEIPT_REVIEW_CONFIG_JSON',JSON.stringify(c));
     if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c))throw Error('hosted_start_unknown');
     return {state:'受付ON・金融write OFF'};
-  });
 }
 /** Initial metadata-store installation shares the existing durable STOP.
  * Unknown delivery stays fenced here, independently of the financial parent.
@@ -298,9 +299,9 @@ function receiptHostedReconcileValidation(command) {
 }
 function receiptHostedTrace_(action,phase) {
   if(!['status','lookup','lookup_case','pending','read','intake','claim','writing','finish','rearm','validation_reconcile',
-       'manual_begin','manual_finish','manual_display','manual_inspect'].includes(action) ||
+       'manual_begin','manual_finish','manual_display','manual_inspect','column_cutover'].includes(action) ||
      !['before_lock','locked','read_cases','read_cases_done','read_requests','read_requests_done',
-       'write','write_done','work_done','after_lock','read_native','read_native_done'].includes(phase))return;
+       'write','write_done','work_done','after_lock','read_native','read_native_done','read_ui','decorate','verify_ui'].includes(phase))return;
   try {console.info(JSON.stringify({event:'hosted_command_phase',action,phase}));}catch(_) {}
 }
 function receiptHostedTracedPorts_(ports,action) {

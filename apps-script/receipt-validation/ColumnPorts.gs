@@ -55,6 +55,7 @@ function receiptColumnValue_(row,e,key) {
   if(key==='date')return ordinary?e.import_row[4]:row[99];
   if(key==='merchant')return ordinary?e.import_row[5]:row[100];
   if(key==='amount')return ordinary?row[3]:row[101];
+  if(key==='purpose')return REVIEW_COLUMN_LAYOUT.purpose_labels[row[98]];
   if(key==='item_count')return Math.max(ordinary?e.candidate_rows.length:0,Array.from({length:REVIEW_COLUMN_LAYOUT.max_items},(_,i)=>!!row[receiptColumnOffset_(i)]).filter(Boolean).length);
   if(key==='legend')return REVIEW_COLUMN_LAYOUT.legend;
   if(key==='section')return '商品01〜'+REVIEW_COLUMN_LAYOUT.max_items+'（上限超過は登録不可）';
@@ -71,6 +72,7 @@ function receiptColumnFrom_(values,e) {
   if(values.length!==m.fields.length)throw Error('review_layout_height');
   const row=Array(m.width).fill('');
   m.fields.forEach(([,key],i)=>{if(Number.isInteger(key))row[key]=values[i];});
+  row[98]=e.schema==='receipt-review-b1'?'ACCOUNTING_POST':e.purpose;
   if(e.schema!=='receipt-review-b1')for(const [key,index] of [['date',99],['merchant',100],['amount',101]])
     row[index]=values[m.fields.findIndex(f=>f[1]===key)];
   if(values.some((v,i)=>!Number.isInteger(m.fields[i][1]) && receiptCanonical_(v)!==receiptCanonical_(receiptColumnValue_(row,e,m.fields[i][1]))) ||
@@ -79,10 +81,11 @@ function receiptColumnFrom_(values,e) {
   return row;
 }
 function receiptColumnAt_(logical) {
-  const key=({99:'date',100:'merchant',101:'amount'})[logical]??logical;
+  const key=({98:'purpose',99:'date',100:'merchant',101:'amount'})[logical]??logical;
   const i=REVIEW_COLUMN_LAYOUT.fields.findIndex(f=>f[1]===key);
   if(i<0)throw Error('review_layout_field');
-  return 'INDEX($'+(i+1)+':$'+(i+1)+',1,COLUMN())';
+  const at='INDEX($'+(i+1)+':$'+(i+1)+',1,COLUMN())';
+  return key==='purpose'?'SWITCH('+at+','+Object.entries(REVIEW_COLUMN_LAYOUT.purpose_labels).map(([code,label])=>JSON.stringify(label)+','+JSON.stringify(code)).join(',')+',"")':at;
 }
 function receiptColumnTotals_(e) {
   const m=REVIEW_COLUMN_LAYOUT,at=receiptColumnAt_,terms=Array.from({length:m.max_items},(_,i)=>{
@@ -101,7 +104,8 @@ function receiptColumnTotals_(e) {
     });
     total+='+'+'IF(AND('+empty.join(',')+'),('+legacy+')-('+oldSum+'),0)';
   }
-  return [total,'='+(e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())')+'-'+at(4)];
+  const amount=e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())';
+  return [total,'=IF('+amount+'="","",'+amount+'-'+at(4)+')'];
 }
 function receiptColumnResult_(e,tax,policy) {
   if(e.schema==='receipt-review-b1' && e.candidate_rows.length>REVIEW_COLUMN_LAYOUT.max_items)
@@ -185,7 +189,7 @@ function receiptColumnVerifyControls_(ss,base) {
   for(let i=0;i<rows.length;i++) {
     const row=rows[i];if(!row[0])continue;
     const e=latest.get(row[0]),control=rows.columnCells.get((REVIEW_COLUMN_LAYOUT.register_row-1)+':'+(i+1));
-    const held=e.hold_reason || e.schema==='receipt-review-b1' && e.candidate_rows.length>REVIEW_COLUMN_LAYOUT.max_items;
+    const held=e.hold_reason;
     const expected=held?undefined:{condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true,showCustomUi:true};
     const resultRow=REVIEW_COLUMN_LAYOUT.fields.findIndex(f=>f[1]===6);
     const formula=rows.columnCells.get(resultRow+':'+(i+1))?.userEnteredValue?.formulaValue;
@@ -237,7 +241,7 @@ function receiptColumnPorts_(c,base,ss) {
           const metadataId=fresh.columnBindings.get(e.case_id);
           if(!metadataId)throw Error('review_layout_metadata_binding');
           const values=m.fields.map(([,key],r)=>{
-            const logical=key==='date'?99:key==='merchant'?100:key==='amount'?(e.schema==='receipt-review-b1'?3:101):key;
+            const logical=key==='purpose'?98:key==='date'?99:key==='merchant'?100:key==='amount'?(e.schema==='receipt-review-b1'?3:101):key;
             return [update.changed.has(logical)?column[r]:null];
           });
           filtered.push({dataFilter:{developerMetadataLookup:{metadataId}},majorDimension:'ROWS',values});
@@ -307,23 +311,25 @@ function receiptColumnGroups_(sheetId,rows,create=false) {
   }
   return requests;
 }
-function receiptColumnDecorate_(ss,number,e,base) {
+function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   const m=REVIEW_COLUMN_LAYOUT,sheet=ss.getSheetByName('確認'),c=receiptReviewConfig_();
-  const rows=receiptColumnRead_(c,sheet,receiptReviewCatalog_(base).entries),index=rows.findIndex(row=>row[0]===e.case_id && row[93]===e.request_id);
+  const rows=shared?shared.rows:receiptColumnRead_(c,sheet,receiptReviewCatalog_(base).entries),index=rows.findIndex(row=>row[0]===e.case_id && row[93]===e.request_id);
   if(index<0)throw Error('review_layout_binding');
   const col=index+1,metadataId=rows.columnBindings.get(e.case_id),formulaValues=m.fields.map(()=>[null]);
-  const registered=base.readRequests().slice(1).some(r=>r[0]===e.request_id),editable=receiptColumnEditable_(e,registered),requests=[
+  const registered=shared?shared.registered.has(e.request_id):base.readRequests().slice(1).some(r=>r[0]===e.request_id),editable=receiptColumnEditable_(e,registered),requests=[
     {updateDimensionProperties:{range:{sheetId:sheet.getSheetId(),dimension:'COLUMNS',startIndex:col,endIndex:col+1},properties:{hiddenByUser:false},fields:'hiddenByUser'}}];
   const cell=(r)=>({sheetId:sheet.getSheetId(),startRowIndex:r,endRowIndex:r+1,startColumnIndex:col,endColumnIndex:col+1});
   const rule=values=>({condition:{type:'ONE_OF_LIST',values:values.map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true});
   m.fields.forEach(([,key],r)=>{
-    const logical=key==='date'?99:key==='merchant'?100:key==='amount'?(e.schema==='receipt-review-b1'?3:101):key;
+    const logical=key==='purpose'?98:key==='date'?99:key==='merchant'?100:key==='amount'?(e.schema==='receipt-review-b1'?3:101):key;
     if(typeof key==='string' && ['section','layout'].includes(key) || typeof key==='string' && key.startsWith('heading:'))return;
     const product=Number.isInteger(logical)?logical>=9 && logical<81?Math.floor((logical-9)/9):logical>=m.prefix_width?m.legacy_items+Math.floor((logical-m.prefix_width)/9):-1:-1;
     let color=editable.has(logical)?product>=0 && product%2?{red:1,green:.94,blue:.83}:{red:1,green:.97,blue:.83}:key===6?{red:.86,green:.95,blue:.88}:key===4 || key===5?{red:.87,green:.94,blue:1}:{red:.94,green:.95,blue:.96};
     const fields='userEnteredFormat.backgroundColor,dataValidation';
     const value={userEnteredFormat:{backgroundColor:color}}; // Preserve all existing cell notes.
-    if(logical===8 && !e.hold_reason && !(e.schema==='receipt-review-b1' && e.candidate_rows.length>m.max_items))
+    // Keep the opaque ready/register UUID inside a checkbox even when an
+    // over-capacity general case is grey. Capture still denies every request.
+    if(logical===8 && !e.hold_reason)
       value.dataValidation={condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true,showCustomUi:true};
     if(editable.has(logical)) {
       if(logical===96)value.dataValidation=rule(['税込','税別','不明']);
@@ -350,12 +356,14 @@ function receiptColumnDecorate_(ss,number,e,base) {
     const terms=Array.from({length:m.max_items},(_,i)=>'N('+receiptColumnAt_(receiptColumnOffset_(i))+'<>"")');
     putFormula('item_count','=MAX('+(e.schema==='receipt-review-b1'?e.candidate_rows.length:0)+','+terms.join('+')+')');
   }
-  requests.push(...receiptColumnGroups_(sheet.getSheetId(),rows,false));
+  if(!shared)requests.push(...receiptColumnGroups_(sheet.getSheetId(),rows,false));
   receiptReviewSendRequests_(requests,c);
   // USER_ENTERED is restricted to trusted generated formulas, never owner text.
   // Column metadata follows a move between the read and this write.
-  receiptColumnFilteredWrite_(c,[{dataFilter:{developerMetadataLookup:{metadataId}},majorDimension:'ROWS',values:formulaValues}],'USER_ENTERED');
+  const formulaUpdate={dataFilter:{developerMetadataLookup:{metadataId}},majorDimension:'ROWS',values:formulaValues};
+  if(shared)shared.formulaData.push(formulaUpdate);
+  else receiptColumnFilteredWrite_(c,[formulaUpdate],'USER_ENTERED');
   // GridRange-only formatting/checkbox updates can race a human column move.
   // Keep the durable caller STOP unless every case's controls read back bound.
-  receiptColumnVerifyControls_(ss,base);
+  if(verify)receiptColumnVerifyControls_(ss,base);
 }

@@ -155,8 +155,10 @@ recordはhash確認付き・展開サイズ制限付きで圧縮し、既存owne
 追加32枠だけを末尾へ置く。商品IDは既存候補IDまたは固定case IDとslotから一意に導出し、
 列位置・再読込みを理由にUUIDや商品IDを発行し直さない。
 同じケースの全40枠を登録snapshotへ含め、除外・未使用も保持する。
+上部の確認内容は日本語で表示し、adapter内で既存purposeコードへ戻す。
+内部コードを入力欄へ露出させず、数式とbackendのpurpose照合は維持する。
 
-登録行は11、上部2行・A列を固定する。医療/PDF/修正/照合項目は最初の商品見出しより上。
+登録行は11、上部4行（案件ID・種別・日付・店舗）とA列を固定する。医療/PDF/修正/照合項目は最初の商品見出しより上。
 商品09–16/17–24/25–32/33–40のグループは全案件共通であり、他案件の入力を隠す自動再折畳みは行わない。
 旧8枠の個別照合boolは隠し行へ保持し、操作チェックを増やさない。
 
@@ -166,6 +168,31 @@ recordはhash確認付き・展開サイズ制限付きで圧縮し、既存owne
 列の追加/移動、固定ID/UUID/原本/ラベル/重複/欠落、入力規則、登録と結果の対応を読み直す。
 metadata単独を認証や原本所有権の証拠へ昇格させない。
 
+`receipt_review_column_cutover.py`は、既存のreview-only親子起動、共通Actions lock、
+owner OAuth、同じScriptのScriptLockを使う非金融の切替operatorを提供する。
+既存nativeファイルの追記履歴へ、全writable CellData・寸法・保護・旧式の数式を
+同値セルの連続区間とサイズ制限付きgzipで保存する。既存の1MB上限を変更しない。
+新しいDriveファイル、Secret、workflow、会計writerは追加しない。
+
+切替は、原本・会計7表の値/数式・無関係なtab属性を共通lock内で新しく固定し、
+同じtabの変換、独立GET読戻し、自身のSTOP終了、既存受付の再開、最終読戻しの順とする。
+正常なカード等の完了で古くなる会計全体のdigestを事前承認recordへ固定しない。
+UIの入力・catalog・受付履歴は別に固定し、その変更は切替前に停止する。
+応答不明はnativeの未完了intentを残し、同じrecordを再実行しない。親ledgerのpendingは作らない。
+
+ScriptLockは所有者のSheets直接編集を止めない。実切替には、所有者が短い保守時間中に
+対象tabを編集しないことの明示確認を必要とする。二度の事前GETや読戻しをCASと呼ばない。
+受付停止/再開は既存の管理関数を同じlock内から再利用し、trigger・OAuth・scope・定期設定を変更しない。
+実際の同時編集を排除できない場合は本番切替を開始しない。
+
 Python/Scriptの変換、実HTTP receiver、既存validator/writer、親子起動の合成検証は、
-Googleの実計算や新UIのiPhone合格とは区別する。本番タブはまだ旧配置であり、
-cutoverの既存共通lock内の配線・参照解消・復元退避・別承認が残る。
+Googleの実計算や新UIのiPhone合格とは区別する。実Googleの旧配置はGETで退避し、
+既存入力・結果・UUIDの変換と全writable属性の復元計画をローカルで照合した。
+本番tabはまだ旧配置。参照解消、別承認、実切替後のGoogle実計算・iPhone検証が残る。
+復元も新規入力・受付・追加商品を上書きせず、結果不明時は自動適用しない。
+
+Sheetsのmetadataは列移動に追随する[位置参照](https://developers.google.com/workspace/sheets/api/guides/metadata)として使い、
+入力は[data-filter更新](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchUpdateByDataFilter)で指定する。
+APIによるUI変換はinstallable edit triggerを起動しないが、これは
+[Googleのtrigger制約](https://developers.google.com/apps-script/guides/triggers/installable#restrictions)であり、
+既存snapshot・UUID・backend検証を省略する根拠にはしない。

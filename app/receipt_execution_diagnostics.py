@@ -12,7 +12,8 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'receipt_hosted.py', 'receipt_hosted_review.py', 'receipt_purpose_owner.py',
     'receipt_hosted_writer.py', 'receipt_legacy_posting.py', 'pdf_intake_production.py',
     'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',
-    'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py','receipt_manual_posting.py'})
+    'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py','receipt_manual_posting.py',
+    'receipt_review_column_cutover.py','receipt_review_column_migration.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
 RPC_ERRORS=frozenset({'transport_timeout','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
 _current_phase = 'context'
@@ -44,6 +45,8 @@ def mark(phase):
 def failure(error, phase=None):
     import traceback
     frames=[f for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name in FILES]
+    if len(frames)>1 and Path(frames[-1].filename).name=='receipt_review_column_cutover.py' and frames[-1].name=='require':
+        frames.pop()  # Report the failing condition, not the shared helper line.
     return safe(dict(phase=phase or _current_phase,exception_class=type(error).__name__ if type(error).__name__ in CLASSES else 'OtherError',
         rpc_error=getattr(error,'receipt_rpc_error',None),
         site=f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else ''))

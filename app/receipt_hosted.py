@@ -31,6 +31,9 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
+        if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' for r in cutovers.values()):
+            raise StateError('receipt_hosted_unknown_no_retry')
         value = self.store.value.get(KEY)
         fields={'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}
         if (type(value) is not dict or set(value) not in (fields,fields|{'review_only_plan'})

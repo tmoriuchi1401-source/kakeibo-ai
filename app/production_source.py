@@ -107,6 +107,9 @@ def receipts(settings, *, apply: bool) -> dict:
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')
+                    from .receipt_review_column_cutover import selected_configuration as column_config,run_from_environment as cutover_columns
+                    if column_config(dict(os.environ)) is not None:
+                        return cutover_columns(settings,dict(os.environ))
                     from .receipt_validation_reconciliation import configuration as validation_record,run_from_environment as reconcile_validation
                     if validation_record(dict(os.environ)) is not None:
                         return reconcile_validation(settings,dict(os.environ))

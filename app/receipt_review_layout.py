@@ -18,7 +18,7 @@ COMMON = (
     ('案件ID', 0), ('種別', 1), ('日付', 'date'), ('店舗・施設', 'merchant'),
     ('原本リンク', 2), ('実支払額', 'amount'), ('商品合計', 4), ('差額', 5),
     ('検証・記帳結果', 6), ('途中メモ', 7), ('登録（全商品を確認）', 8),
-    ('処理目的', 98), ('種類・privacy判断', 110), ('カテゴリ', 102), ('支払方法', 103),
+    ('確認内容', 'purpose'), ('種類・privacy判断', 110), ('カテゴリ', 102), ('支払方法', 103),
     ('既存取引ID', 104), ('変更前・比較対象', 105), ('対応の選択', 107),
     ('PDF対象ページ', 108), ('PDF区切り・結合', 109), ('商品名・補足の修正', 106),
     ('保留・対象外理由', 111), ('税の扱い', 96), ('総額の原本照合（保存値）', 97),
@@ -26,6 +26,9 @@ COMMON = (
     ('操作の案内', 'legend'), ('商品明細', 'section'),
 )
 LEGEND = f'黄＝入力、青＝計算、緑＝結果、灰＝固定。折りたたみは全案件共通。登録は全{MAX_ITEMS}枠が対象です。'
+PURPOSE_LABELS = dict(ACCOUNTING_POST='商品明細の記帳', STRUCTURE_REVIEW='PDFページの区切り確認',
+    METADATA_REVIEW='PDFページの種類確認', TRANSACTION_CORRECTION='既存取引の修正',
+    RECONCILIATION_REVIEW='金銭の照合', DISPLAY_ONLY='保留内容の確認')
 
 
 def item_offset(index):
@@ -93,8 +96,8 @@ def fields():
 def manifest():
     result = dict(schema=SCHEMA, max_items=MAX_ITEMS, legacy_items=LEGACY_ITEMS, item_width=ITEM_WIDTH,
                   prefix_width=PREFIX_WIDTH, width=WIDTH, fields=[list(f) for f in fields()],
-                  frozen_rows=2, frozen_columns=1, label_width=100, case_width=220, font_size=11,
-                  register_row=11, legend=LEGEND)
+                  frozen_rows=4, frozen_columns=1, label_width=100, case_width=220, font_size=11,
+                  register_row=11, legend=LEGEND, purpose_labels=PURPOSE_LABELS)
     result['digest'] = digest(result)
     return result
 
@@ -105,6 +108,7 @@ def display_value(row, entry, key):
     if key == 'date':return entry['import_row'][4] if ordinary else row[99]
     if key == 'merchant':return entry['import_row'][5] if ordinary else row[100]
     if key == 'amount':return row[3] if ordinary else row[101]
+    if key == 'purpose':return PURPOSE_LABELS[row[98]]
     if key == 'item_count':return max(len(entry['candidate_rows']) if ordinary else 0,sum(bool(row[item_offset(i)]) for i in range(MAX_ITEMS)))
     if key == 'legend':return LEGEND
     if key == 'section':return f'商品01〜{MAX_ITEMS}（上限超過は登録不可）'
@@ -124,6 +128,7 @@ def from_column(column, entry):
     for value, (_, key) in zip(column, fields()):
         if type(key) is int:row[key] = value
     ordinary = entry.get('schema') == 'receipt-review-b1'
+    row[98] = 'ACCOUNTING_POST' if ordinary else entry['purpose']
     for key, index in (('date',99), ('merchant',100), ('amount',101)):
         value = column[next(i for i, (_, k) in enumerate(fields()) if k == key)]
         if not ordinary:row[index] = value

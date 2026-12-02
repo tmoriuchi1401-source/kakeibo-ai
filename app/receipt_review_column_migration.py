@@ -25,6 +25,7 @@ def normalize(chunks):
     """Combine bounded native Sheets GET chunks, preserving every raw chunk."""
     if not chunks:raise ValueError('column_migration_backup_required')
     sheets=[x['sheets'][0] for x in chunks]
+    if len({x['spreadsheetId'] for x in chunks})!=1:raise ValueError('column_migration_source_changed')
     props=sheets[0]['properties'];grid=props['gridProperties']
     if props['title']!='確認' or grid['columnCount']!=l.PREFIX_WIDTH or grid['rowCount']>1000:
         raise ValueError('column_migration_source_layout')
@@ -38,13 +39,34 @@ def normalize(chunks):
                 for j,cell in enumerate(row.get('values',[])):cells[sr+i][sc+j]=deepcopy(cell)
             for i,value in enumerate(data.get('rowMetadata',[])):row_metadata[sr+i]=deepcopy(value)
             for i,value in enumerate(data.get('columnMetadata',[])):column_metadata[sc+i]=deepcopy(value)
-    return dict(properties=deepcopy(props),cells=cells,row_metadata=row_metadata,column_metadata=column_metadata,
+    return dict(spreadsheet_id=chunks[0]['spreadsheetId'],properties=deepcopy(props),cells=cells,row_metadata=row_metadata,column_metadata=column_metadata,
                 sheet_metadata={k:deepcopy(v) for k,v in sheets[0].items() if k not in {'data','properties'}},
                 raw_chunks=deepcopy(chunks))
 
 
 def entered(cell):
     return {key:deepcopy(cell[key]) for key in INPUT_FIELDS if key in cell}
+
+
+def restorable_cells(before):
+    """Lossless writable CellData runs, following sheets_ui_cli.capture_restore.
+
+    A formatted empty grid can produce hundreds of MB of effective formats.
+    Those calculated fields are not writable. Retain the raw read separately;
+    archive every changed writable attribute as consecutive identical runs.
+    This keeps the existing native-store/Script boundary bounded without
+    dropping blank-cell formatting, notes, chips, validations or formulas.
+    """
+    sid=before['properties']['sheetId'];rows=before['cells'];out=[]
+    for col in range(before['properties']['gridProperties']['columnCount']):
+        start=0;prior=entered(rows[0][col])
+        for row in range(1,len(rows)+1):
+            current=entered(rows[row][col]) if row<len(rows) else None
+            if current!=prior:
+                out.append(dict(repeatCell=dict(range=dict(sheetId=sid,startRowIndex=start,endRowIndex=row,
+                    startColumnIndex=col,endColumnIndex=col+1),cell=prior,fields=','.join(INPUT_FIELDS))))
+                start=row;prior=current
+    return out
 
 
 def literal(value):
@@ -56,6 +78,7 @@ def literal(value):
 
 def source_index(key,entry):
     if type(key) is int:return key if key<l.PREFIX_WIDTH else None
+    if key=='purpose':return 98
     if key in {'date','merchant','amount'}:
         return {'date':99,'merchant':100,'amount':101}[key] if entry['schema']!='receipt-review-b1' else 3 if key=='amount' else None
     return None
@@ -74,7 +97,8 @@ def prepare(before,entries,catalog_rows,request_rows):
     for index,cells in enumerate(before['cells'][1:],1):
         values=[scalar(c) for c in cells]
         if not any(v!='' for v in values):
-            if any(c.get('note') or c.get('chipRuns') or c.get('textFormatRuns') for c in cells):
+            if any(c.get('note') or c.get('chipRuns') or c.get('textFormatRuns')
+                or c.get('userEnteredValue',{}).get('formulaValue') for c in cells):
                 raise ValueError('column_migration_unbound_cells')
             continue
         e=latest.get(values[0])
@@ -223,10 +247,7 @@ def restore_requests(plan,current_logical_rows,*,catalog_rows,request_rows,curre
     out=[*[dict(deleteDeveloperMetadata=dict(dataFilter=dict(developerMetadataLookup=dict(metadataId=i)))) for i in sorted(ids)],
          *remove_groups(current_groups),
          dict(repeatCell=dict(range=dict(sheetId=sid,startRowIndex=0,endRowIndex=grid['rowCount'],startColumnIndex=0,endColumnIndex=grid['columnCount']),cell={},fields=','.join(INPUT_FIELDS)))]
-    step=49000//grid['columnCount']
-    for start in range(0,len(rows),step):
-        out.append(dict(updateCells=dict(range=dict(sheetId=sid,startRowIndex=start,endRowIndex=min(len(rows),start+step),startColumnIndex=0,endColumnIndex=grid['columnCount']),
-            rows=[dict(values=[entered(c) for c in row]) for row in rows[start:start+step]],fields=','.join(INPUT_FIELDS))))
+    out.extend(restorable_cells(before))
     out.extend(dimensions(sid,'ROWS',before['row_metadata']));out.extend(dimensions(sid,'COLUMNS',before['column_metadata']))
     out.extend(protection_requests(plan,restore=True))
     out.extend(restore_groups(before['sheet_metadata'].get('rowGroups',[])+before['sheet_metadata'].get('columnGroups',[])))

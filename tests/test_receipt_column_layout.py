@@ -31,7 +31,17 @@ class ColumnScriptReview(ScriptReview):
         super().__init__(http_ports=True)
         m=layout.manifest()
         self.state=dict(ui_width=64,column_grid=[[label] for label,_ in layout.fields()],properties={
-            'RECEIPT_REVIEW_LAYOUT_JSON':json.dumps(dict(schema=m['schema'],digest=m['digest']))})
+            'RECEIPT_REVIEW_LAYOUT_JSON':json.dumps(dict(schema=m['schema'],digest=m['digest'])),
+            'RECEIPT_REVIEW_REGISTER_ENABLED':'true',
+            'RECEIPT_REVIEW_CONFIG_JSON':json.dumps(dict(enabled=True,folder_id='synthetic-folder-b',owner_email='owner@synthetic.invalid',
+                repository='tmoriuchi1401-source/kakeibo-ai',script_id='synthetic-script-b',spreadsheet_id='synthetic-sheet-b'))})
+        self.state['column_grid_properties']=dict(frozenRowCount=m['frozen_rows'],frozenColumnCount=m['frozen_columns'])
+        self.state['column_row_groups']=[]
+        for start in range(layout.LEGACY_ITEMS,layout.MAX_ITEMS,layout.LEGACY_ITEMS):
+            end=min(start+layout.LEGACY_ITEMS,layout.MAX_ITEMS)
+            a=next(i for i,(_,key) in enumerate(layout.fields()) if key=='heading:'+str(start))
+            b=next(i for i,(_,key) in enumerate(layout.fields()) if key==(layout.item_offset(0)+8 if end==layout.MAX_ITEMS else 'heading:'+str(end)))
+            self.state['column_row_groups'].append(dict(range=dict(sheetId=1,dimension='ROWS',startIndex=a,endIndex=b),depth=1,collapsed=True))
         self.lost_after_write=False
         self.flags={}
 
@@ -41,10 +51,11 @@ class ColumnScriptReview(ScriptReview):
         extra={}
         if hasattr(self,'bootstrap_transport'):
             extra=dict(bootstrap_file_id=self.bootstrap_transport.binding.file_id,bootstrap_state_text=self.bootstrap_transport.read().decode())
-        reply=script([command],**self.state,**extra,**self.flags,drive_bytes=list(RAW),http_ports=True,
+        reply=script([command],**self.state,**extra,**self.flags,properties_full_snapshot=True,drive_bytes=list(RAW),http_ports=True,
                      fault='after' if self.lost_after_write else None)
         config={k:self.state[k] for k in ('config',) if k in self.state}
-        self.state={**config,**{k:reply[k] for k in ('cases','requests','ui','ui_width','column_grid','column_cells','column_metadata','properties')}}
+        self.state={**config,**{k:reply[k] for k in ('cases','requests','ui','ui_width','column_grid','column_cells','column_metadata','properties',
+            'column_row_metadata','column_column_metadata','column_grid_properties','column_row_groups') if k in reply}}
         assert reply['gateGets']==0
         if reply['errors']:raise StateError(reply['errors'][0])
         return reply['outputs'][0]
@@ -72,8 +83,19 @@ def test_one_authored_manifest_drives_python_script_and_all_item_limits():
     m=layout.manifest()
     assert script([dict(action='column_manifest')])['outputs'][0]==m
     assert (Path(__file__).resolve().parents[1]/'apps-script/receipt-validation/Columns.gs').read_text(encoding='utf-8')==layout.generated_manifest()
-    assert m['max_items']==40 and m['frozen_columns']==1 and m['frozen_rows']==2
+    assert m['max_items']==40 and m['frozen_columns']==1 and m['frozen_rows']==4
     assert m['label_width']+m['case_width']<=320
+
+
+def test_purpose_is_readable_without_changing_the_backend_code_or_its_formula_guard():
+    entry=ordinary(1);row=layout.expand(general.make_row(entry),entry)
+    column=layout.to_column(row,entry);index=next(i for i,(_,key) in enumerate(layout.fields()) if key=='purpose')
+    assert column[index]=='商品明細の記帳'
+    assert layout.from_column(column,entry)==row
+    assert script([dict(action='column_to',row=row,entry=entry),dict(action='column_from',column=column,entry=entry)])['outputs']==[column,row]
+    column[index]='ACCOUNTING_POST'
+    with pytest.raises(ValueError,match='review_layout_binding'):layout.from_column(column,entry)
+    assert script([dict(action='column_from',column=column,entry=entry)])['errors']==['review_layout_binding']
 
 
 def test_shared_groups_never_hide_another_cases_ninth_item_or_old_confirmation_values():
@@ -110,6 +132,8 @@ def test_pdf_column_fields_are_above_products_and_use_the_native_page_validator(
     from test_receipt_pdf_review import setup_pdf,PDF_RAW
     runtime,transport,ai,old,accounting,args,parent,service,entry,db,_=setup_pdf(monkeypatch,kind)
     port=ColumnScriptReview();port.state['config']=old.state['config'];runtime.review=port;args['review']=port
+    receiver=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);receiver.update(old.state['config'])
+    port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(receiver)
     monkeypatch.setattr(__import__(__name__),'RAW',PDF_RAW)
     before=deepcopy((service.store.load(),db.data,parent.value));runtime.stage_native(entry)
     port.register_case(entry,values)
@@ -200,6 +224,15 @@ def test_zero_manual_products_are_held_without_inventing_a_total_item(monkeypatc
     result=restored(runtime,transport,args).register(entry['request_id'])
     assert result['state']=='保留' and result['financial_write_count']==0 and db.calls==0
     assert len(json.loads(port.read(entry['request_id'])['row'][5])['inputs']['items'])==layout.MAX_ITEMS*9
+
+
+def test_over_capacity_checkbox_keeps_uuid_opaque_and_cannot_create_a_request():
+    entry=ordinary(layout.MAX_ITEMS+1);port=ColumnScriptReview()
+    port.intake(entry,general.make_row(entry))
+    assert port.state['column_cells']['11:2']['dataValidation']['condition']['type']=='BOOLEAN'
+    before=deepcopy(port.state['requests'])
+    with pytest.raises(StateError,match='capacity_exceeded'):port.register_case(entry)
+    assert port.state['requests']==before and len(json.loads(port.state['cases'][1][4])['candidate_rows'])==layout.MAX_ITEMS+1
 
 
 def test_lost_claim_response_keeps_native_fence_and_ready_financial_parent_without_resend(monkeypatch):

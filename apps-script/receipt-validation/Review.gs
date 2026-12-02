@@ -29,7 +29,9 @@ function receiptReviewRegisterAllowed_() {
   if(props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true')throw Error('review_registration_disabled');
 }
 function receiptReviewRegistrationEnable() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptReviewRegistrationEnableCore_());
+}
+function receiptReviewRegistrationEnableCore_() {
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     if(props.getProperty(REVIEW_STOP) || props.getProperty(REVIEW_REGISTER_ALLOWED)==='true')
       throw Error('review_registration_not_ready');
@@ -41,14 +43,14 @@ function receiptReviewRegistrationEnable() {
     receiptReviewRequests_(ports,catalog.entries);
     props.setProperty(REVIEW_REGISTER_ALLOWED,'true');
     return {registration_enabled:true,financial_write_count:0};
-  });
 }
 function receiptReviewRegistrationDisable() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptReviewRegistrationDisableCore_());
+}
+function receiptReviewRegistrationDisableCore_() {
     receiptReviewConfig_();
     PropertiesService.getScriptProperties().deleteProperty(REVIEW_REGISTER_ALLOWED);
     return {registration_enabled:false,financial_write_count:0};
-  });
 }
 function receiptReviewRegistrationStatus(requestId,verifySource) {
   return receiptSheetsLocked_(()=>{
@@ -81,12 +83,13 @@ function receiptReviewStart() {
   });
 }
 function receiptReviewStop() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptReviewStopCore_());
+}
+function receiptReviewStopCore_() {
     const props=PropertiesService.getScriptProperties(),c=receiptReviewConfig_();
     c.enabled=false;props.setProperty('RECEIPT_REVIEW_CONFIG_JSON',JSON.stringify(c));
     props.deleteProperty('RECEIPT_GITHUB_TOKEN');
     return {state:'受付OFF・金融write OFF'}; // Keep requests, drafts and uncertainty latch.
-  });
 }
 function receiptReviewSource_(s) {
   receiptSheetsSource_(s,true);
