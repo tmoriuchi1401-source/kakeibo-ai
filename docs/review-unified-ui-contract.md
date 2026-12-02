@@ -207,3 +207,18 @@ Sheetsのmetadataは列移動に追随する[位置参照](https://developers.go
 APIによるUI変換はinstallable edit triggerを起動しないが、これは
 [Googleのtrigger制約](https://developers.google.com/apps-script/guides/triggers/installable#restrictions)であり、
 既存snapshot・UUID・backend検証を省略する根拠にはしない。
+
+### 切替前の認証境界とCloud preview
+
+切替前の原本metadataは、確認tabと同じ既存owner OAuth sessionでGETする。
+会計用service accountへ共有されていない過去の表示案件もあり、両認証の可視範囲を
+同一と仮定しない。追加scope・共有変更・拒否時の別認証fallbackは行わない。
+会計7表・native store・親ledgerは従来のservice account読み取り境界を維持する。
+
+既存workflowの`preview / drive_receipts`は、固定切替設定が選択されている場合だけ、
+同じreview-only親子起動・共通lock・owner reader・二度のUI捕捉を使う。
+子のCLI modeと親のMANUAL_MODEは一致必須。previewのcontextはread-onlyで、
+native intent・退避保存・受付停止・Script切替・登録・金融writeは実行しない。
+通常previewへowner credentialを渡す条件は拡張しない。復元はpreview対象外。
+preview成功後もapply直前に全証拠を取り直し、結果不明の旧runを再送しない。
+Google実計算・移行後の独立検証・iPhone合格はapply後に別途必要である。
