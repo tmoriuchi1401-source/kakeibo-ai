@@ -13,10 +13,36 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'receipt_hosted_writer.py', 'receipt_legacy_posting.py', 'pdf_intake_production.py',
     'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',
     'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py','receipt_manual_posting.py',
-    'receipt_review_column_cutover.py','receipt_review_column_migration.py'})
+    'receipt_review_column_cutover.py','receipt_review_column_migration.py','receipt_review_column_reconciliation.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
 RPC_ERRORS=frozenset({'transport_timeout','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
+BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS',
+    'RESOURCE_EXHAUSTED','FAILED_PRECONDITION','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','INTERNAL','UNAVAILABLE','DATA_LOSS','DEADLINE_EXCEEDED'})
+BATCH_KINDS=frozenset({'unknown','repeatCell','updateCells','createDeveloperMetadata','deleteDeveloperMetadata',
+    'updateProtectedRange','updateSheetProperties','updateDimensionProperties','updateBorders','addDimensionGroup',
+    'updateDimensionGroup','deleteDimensionGroup','insertDimension','appendDimension','setDataValidation'})
 _current_phase = 'context'
+
+
+def sheet_batch(value):
+    if type(value) is not dict or set(value)!={'http','request','kind','status'}:return {}
+    if (type(value['http']) is not int or value['http']!=0 and not 300<=value['http']<=599
+        or type(value['request']) is not int or not -1<=value['request']<=99999
+        or type(value['kind']) is not str or value['kind'] not in BATCH_KINDS
+        or type(value['status']) is not str or value['status'] not in BATCH_STATUSES
+        or (value['request']==-1)!=(value['kind']=='unknown')):return {}
+    return dict(value)
+
+
+def remote_sheet_batch(details):
+    if type(details) is not list:return {}
+    for detail in details:
+        message=detail.get('errorMessage') if type(detail) is dict else None
+        if type(message) is not str:continue
+        match=re.fullmatch(r'(?:Error: )?review_write_unknown\|http=(0|[3-5][0-9]{2})\|request=(-1|[0-9]{1,5})\|kind=([A-Za-z]+)\|status=([A-Z_]+)',message)
+        if match:
+            return sheet_batch(dict(http=int(match[1]),request=int(match[2]),kind=match[3],status=match[4]))
+    return {}
 
 
 def safe(value):
@@ -25,6 +51,8 @@ def safe(value):
     if type(value.get('phase')) is str and value['phase'] in PHASES:out['phase']=value['phase']
     if type(value.get('exception_class')) is str and value['exception_class'] in CLASSES:out['exception_class']=value['exception_class']
     if type(value.get('rpc_error')) is str and value['rpc_error'] in RPC_ERRORS:out['rpc_error']=value['rpc_error']
+    batch=sheet_batch(value.get('sheets_batch'))
+    if batch:out['sheets_batch']=batch
     site=value.get('site','')
     if isinstance(site,str):
         match=re.fullmatch(r'([a-z_]+\.py):([1-9][0-9]{0,4})',site)
@@ -49,6 +77,7 @@ def failure(error, phase=None):
         frames.pop()  # Report the failing condition, not the shared helper line.
     return safe(dict(phase=phase or _current_phase,exception_class=type(error).__name__ if type(error).__name__ in CLASSES else 'OtherError',
         rpc_error=getattr(error,'receipt_rpc_error',None),
+        sheets_batch=getattr(error,'receipt_sheets_batch',None),
         site=f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else ''))
 
 

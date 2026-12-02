@@ -17,17 +17,41 @@ let ui=clone(input.ui || []);
 let columnGrid=input.column_grid?clone(input.column_grid):null;
 let columnCells=clone(input.column_cells || {});
 let columnMetadata=clone(input.column_metadata || []);
+columnMetadata.forEach(d=>{d.location.locationType??='COLUMN';});
 let columnRowMetadata=clone(input.column_row_metadata || Array.from({length:input.grid_rows??1000},()=>({})));
 let columnColumnMetadata=clone(input.column_column_metadata || Array.from({length:input.ui_width??112},()=>({})));
 let columnGridProperties=clone(input.column_grid_properties || {frozenRowCount:columnGrid?2:1,frozenColumnCount:1});
 let columnRowGroups=clone(input.column_row_groups || []);
 let protections=clone(input.protections || []);
+// Native sibling adjacency, observed with the real Sheets API. This fixture
+// models that boundary only; it is not a complete Google group implementation.
+function addSiblingGroup(groups,range) {
+  const merged=clone(range);let joined=true;
+  while(joined) {
+    joined=false;
+    for(let i=groups.length-1;i>=0;i--) {
+      const g=groups[i],r=g.range;
+      if(g.depth===1 && r.sheetId===merged.sheetId && r.dimension===merged.dimension &&
+         (r.endIndex===merged.startIndex || r.startIndex===merged.endIndex)) {
+        merged.startIndex=Math.min(r.startIndex,merged.startIndex);merged.endIndex=Math.max(r.endIndex,merged.endIndex);
+        groups.splice(i,1);joined=true;
+      }
+    }
+  }
+  groups.push({range:merged,depth:1,collapsed:false});
+}
+function groupAt(groups,wanted) {
+  return groups.find(g=>g.depth===wanted.depth && ['sheetId','dimension','startIndex','endIndex'].every(k=>g.range[k]===wanted.range[k]));
+}
 function patchCellMasked(cell,patch,mask) {
   for(const field of mask.split(',')) {
     const path=field.split('.');let target=cell,from=patch;
     for(const p of path.slice(0,-1)){target=target[p]??={};from=from?.[p];}
     const last=path.at(-1);if(from && Object.hasOwn(from,last))target[last]=clone(from[last]);else delete target[last];
   }
+  if(cell.dataValidation?.condition?.type==='BOOLEAN')delete cell.dataValidation.showCustomUi;
+  if(mask.split(',').some(k=>['textFormatRuns','chipRuns'].includes(k)) && cell.userEnteredFormat?.textFormat)
+    delete cell.userEnteredFormat.textFormat.link;
   return cell;
 }
 let columnMoved=false;
@@ -133,8 +157,12 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         })}));
         return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
           sheets:[{properties:{sheetId:1,title:'確認',gridProperties:{rowCount:input.grid_rows??1000,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
-            ...(columnMetadata.length?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
-            data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),columnMetadata:clone(columnColumnMetadata.slice(start,end))}]}]})};
+            ...(input.column_tags_at_sheet?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
+            data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),
+              columnMetadata:columnColumnMetadata.slice(start,end).map((v,j)=>{
+                const tags=columnMetadata.filter(d=>d.location.dimensionRange.startIndex===start+j);
+                return {...clone(v),...(!input.column_tags_at_sheet && tags.length?{developerMetadata:clone(tags)}:{})};
+              })}]}]})};
       }
       const manual=/^'確認'!E([2-9][0-9]*):G\1$/.exec(range || '');
       if(manual) {
@@ -167,6 +195,18 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     if(url==='https://sheets.googleapis.com/v4/spreadsheets/'+config.spreadsheet_id+':batchUpdate') {
       if(options.method!=='post' || options.followRedirects!==false)throw Error('unsafe HTTP');
       const batch=JSON.parse(options.payload);batches.push(batch);
+      if(input.batch_rejection)return {getResponseCode:()=>input.batch_rejection.http,getContentText:()=>input.batch_rejection.body};
+      // Google's batch validates all group requests before applying any cell,
+      // metadata or style write. Reject the historical adjacent-range batch.
+      const trialGroups=clone(columnRowGroups);
+      for(const r of batch.requests) {
+        if(r.addDimensionGroup)addSiblingGroup(trialGroups,r.addDimensionGroup.range);
+        if(r.deleteDimensionGroup) {
+          const i=trialGroups.findIndex(g=>JSON.stringify(g.range)===JSON.stringify(r.deleteDimensionGroup.range));
+          if(i>=0)trialGroups.splice(i,1);
+        }
+        if(r.updateDimensionGroup && !groupAt(trialGroups,r.updateDimensionGroup.dimensionGroup))throw Error('missing row group');
+      }
       if(!columnGrid && batch.requests.some(r=>r.createDeveloperMetadata)) {
         // The real cutover projects the same tab, never a second UI book.
         columnGrid=Array.from({length:input.grid_rows??1000},(_,r)=>clone(r===0?uiHeaders:ui[r-1] || []));
@@ -187,6 +227,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
             columnMetadata.forEach(d=>{const range=d.location.dimensionRange;if(range.startIndex>=r.startIndex){range.startIndex++;range.endIndex++;}});
           } else if(request.createDeveloperMetadata) {
             const d=clone(request.createDeveloperMetadata.developerMetadata);
+            d.location.locationType='COLUMN';
             d.metadataId=Math.max(1000,...columnMetadata.map(d=>d.metadataId))+1;columnMetadata.push(d);
           } else if(request.deleteDeveloperMetadata) {
             const id=request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId;
@@ -236,9 +277,9 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
           } else if(request.updateSheetProperties) {
             columnGridProperties={...columnGridProperties,...request.updateSheetProperties.properties.gridProperties};
           } else if(request.addDimensionGroup) {
-            columnRowGroups.push({range:clone(request.addDimensionGroup.range),depth:1,collapsed:false});
+            addSiblingGroup(columnRowGroups,request.addDimensionGroup.range);
           } else if(request.updateDimensionGroup) {
-            const g=request.updateDimensionGroup.dimensionGroup,target=columnRowGroups.find(x=>JSON.stringify(x.range)===JSON.stringify(g.range));
+            const g=request.updateDimensionGroup.dimensionGroup,target=groupAt(columnRowGroups,g);
             if(!target)throw Error('missing row group');target.collapsed=g.collapsed;
             for(let i=g.range.startIndex;i<g.range.endIndex;i++)columnRowMetadata[i]={...columnRowMetadata[i],hiddenByUser:g.collapsed};
           } else if(request.updateBorders) {
@@ -360,6 +401,9 @@ for(const command of input.commands || []) {
     else if(command.action==='column_manifest')outputs.push(vm.runInContext('REVIEW_COLUMN_LAYOUT',ctx));
     else if(command.action==='column_formulas')outputs.push([...ctx.receiptColumnTotals_(command.entry),ctx.receiptColumnResult_(command.entry,false,true)]);
     else if(command.action==='column_styles')outputs.push(ctx.receiptColumnStyleRequests_(1,command.columns || 3));
+    else if(command.action==='column_links')outputs.push(ctx.receiptColumnLinkRequests_(1,command.target));
+    else if(command.action==='column_controls')outputs.push(ctx.receiptColumnVerifyControls_(ctx.SpreadsheetApp.openById(config.spreadsheet_id),ctx.receiptReviewPorts_(ctx.receiptReviewConfig_())));
+    else if(command.action==='review_batch')outputs.push(ctx.receiptReviewSendRequests_(command.requests,ctx.receiptReviewConfig_()));
     else if(command.action==='column_groups')outputs.push(ctx.receiptColumnGroups_(1,command.rows || [],!!command.create));
     else if(command.action==='column_cutover_target')outputs.push(ctx.receiptColumnCutoverTarget_(command.archive,JSON.parse(command.archive.source_json)));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));

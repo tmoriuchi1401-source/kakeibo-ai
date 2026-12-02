@@ -93,6 +93,18 @@ def fields():
     return out
 
 
+def foldable_ranges():
+    """Keep each section's first heading outside its collapsible group.
+
+    Google merges adjacent sibling groups. A visible heading row separates
+    these groups while preserving every product field and the 40-slot codec.
+    """
+    keys=[key for _,key in fields()]
+    return [(keys.index('heading:'+str(start))+1,
+             keys.index(item_offset(0)+8 if start+LEGACY_ITEMS>=MAX_ITEMS else 'heading:'+str(start+LEGACY_ITEMS)))
+            for start in range(LEGACY_ITEMS,MAX_ITEMS,LEGACY_ITEMS)]
+
+
 def manifest():
     result = dict(schema=SCHEMA, max_items=MAX_ITEMS, legacy_items=LEGACY_ITEMS, item_width=ITEM_WIDTH,
                   prefix_width=PREFIX_WIDTH, width=WIDTH, fields=[list(f) for f in fields()],

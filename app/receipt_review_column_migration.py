@@ -89,6 +89,11 @@ def prepare(before,entries,catalog_rows,request_rows):
     from .receipt_review_purposes import check_case as native_check
     if any(before['sheet_metadata'].get(key) for key in ('merges','charts','slicers','tables','conditionalFormats','bandedRanges','basicFilter','filterViews','developerMetadata')):
         raise ValueError('column_migration_structure_mapping_required')
+    if any(v.get('developerMetadata') for v in before['row_metadata']+before['column_metadata']):
+        raise ValueError('column_migration_dimension_metadata_mapping_required')
+    if any(cell.get('userEnteredFormat',{}).get('textFormat',{}).get('link') and (cell.get('textFormatRuns') or cell.get('chipRuns'))
+           for row in before['cells'] for cell in row):
+        raise ValueError('column_migration_mixed_link_mapping_required')
     latest={}
     for e in entries:
         (ordinary_check if e['schema']=='receipt-review-b1' else native_check)(e)
@@ -235,12 +240,7 @@ def restore_requests(plan,current_logical_rows,*,catalog_rows,request_rows,curre
             raise ValueError('column_restore_metadata_unconfirmed')
         seen.add(tag['metadataValue']);ids.add(tag['metadataId'])
     if len(seen)!=len(plan['cases']):raise ValueError('column_restore_metadata_unconfirmed')
-    expected_ranges=[]
-    for start in range(l.LEGACY_ITEMS,l.MAX_ITEMS,l.LEGACY_ITEMS):
-        end=min(start+l.LEGACY_ITEMS,l.MAX_ITEMS)
-        a=next(i for i,(_,k) in enumerate(l.fields()) if k=='heading:'+str(start))
-        b=next(i for i,(_,k) in enumerate(l.fields()) if k==(l.item_offset(0)+8 if end==l.MAX_ITEMS else 'heading:'+str(end)))
-        expected_ranges.append(dict(sheetId=sid,dimension='ROWS',startIndex=a,endIndex=b))
+    expected_ranges=[dict(sheetId=sid,dimension='ROWS',startIndex=a,endIndex=b) for a,b in l.foldable_ranges()]
     if (len(current_groups)!=len(expected_ranges) or any(g.get('depth')!=1 for g in current_groups)
         or sorted(digest(g['range']) for g in current_groups)!=sorted(digest(r) for r in expected_ranges)):
         raise ValueError('column_restore_groups_unconfirmed')
@@ -253,4 +253,8 @@ def restore_requests(plan,current_logical_rows,*,catalog_rows,request_rows,curre
     out.extend(restore_groups(before['sheet_metadata'].get('rowGroups',[])+before['sheet_metadata'].get('columnGroups',[])))
     out.append(dict(updateSheetProperties=dict(properties=dict(sheetId=sid,gridProperties={k:grid.get(k,0) for k in ('frozenRowCount','frozenColumnCount')}),
         fields='gridProperties.frozenRowCount,gridProperties.frozenColumnCount')))
+    for request in restorable_cells(before):
+        update=request['repeatCell'];link=update['cell'].get('userEnteredFormat',{}).get('textFormat',{}).get('link')
+        if link:out.append(dict(repeatCell=dict(range=deepcopy(update['range']),cell=dict(userEnteredFormat=dict(textFormat=dict(link=deepcopy(link)))),
+            fields='userEnteredFormat.textFormat.link')))
     return out
