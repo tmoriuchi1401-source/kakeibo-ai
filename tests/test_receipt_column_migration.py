@@ -54,10 +54,7 @@ def current_structure(plan):
         if 'createDeveloperMetadata' in request:
             metadata.append(dict(metadataId=1000+len(metadata),**request['createDeveloperMetadata']['developerMetadata']))
     groups=[]
-    for start in range(8,40,8):
-        end=min(start+8,40)
-        a=next(i for i,(_,key) in enumerate(l.fields()) if key=='heading:'+str(start))
-        b=next(i for i,(_,key) in enumerate(l.fields()) if key==(l.item_offset(0)+8 if end==40 else 'heading:'+str(end)))
+    for a,b in l.foldable_ranges():
         groups.append(dict(range=dict(sheetId=4,dimension='ROWS',startIndex=a,endIndex=b),depth=1,collapsed=True))
     return dict(current_metadata=metadata,current_groups=groups)
 

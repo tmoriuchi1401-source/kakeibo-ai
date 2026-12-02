@@ -39,10 +39,7 @@ class ColumnScriptReview(ScriptReview):
                 repository='tmoriuchi1401-source/kakeibo-ai',script_id='synthetic-script-b',spreadsheet_id='synthetic-sheet-b'))})
         self.state['column_grid_properties']=dict(frozenRowCount=m['frozen_rows'],frozenColumnCount=m['frozen_columns'])
         self.state['column_row_groups']=[]
-        for start in range(layout.LEGACY_ITEMS,layout.MAX_ITEMS,layout.LEGACY_ITEMS):
-            end=min(start+layout.LEGACY_ITEMS,layout.MAX_ITEMS)
-            a=next(i for i,(_,key) in enumerate(layout.fields()) if key=='heading:'+str(start))
-            b=next(i for i,(_,key) in enumerate(layout.fields()) if key==(layout.item_offset(0)+8 if end==layout.MAX_ITEMS else 'heading:'+str(end)))
+        for a,b in layout.foldable_ranges():
             self.state['column_row_groups'].append(dict(range=dict(sheetId=1,dimension='ROWS',startIndex=a,endIndex=b),depth=1,collapsed=True))
         self.lost_after_write=False
         self.flags={}

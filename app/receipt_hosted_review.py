@@ -60,7 +60,9 @@ class OwnerReviewPort:
             details=error.get('details',[]) if type(error) is dict else []
             busy=type(details) is list and any(type(x) is dict and type(x.get('errorMessage')) is str
                 and x['errorMessage'].startswith('Error: receipt_sheets_busy') for x in details)
-            self._unknown('remote_timeout' if code==10 else 'remote_cancelled' if code==1 else 'remote_busy' if busy else 'remote_exception')
+            from .receipt_execution_diagnostics import remote_sheet_batch
+            self._unknown('remote_timeout' if code==10 else 'remote_cancelled' if code==1 else 'remote_busy' if busy else 'remote_exception',
+                batch=remote_sheet_batch(details))
         payload=body.get('response')
         if (body.get('done') is not True or type(payload) is not dict
                 or payload.get('@type') !=
@@ -70,8 +72,10 @@ class OwnerReviewPort:
         return payload['result']
 
     @staticmethod
-    def _unknown(code):
-        error=StateError('receipt_review_rpc_unknown');error.receipt_rpc_error=code;raise error
+    def _unknown(code, *, batch=None):
+        error=StateError('receipt_review_rpc_unknown');error.receipt_rpc_error=code
+        if batch:error.receipt_sheets_batch=batch
+        raise error
 
     def begin_bootstrap(self, rid, plan_digest):
         return self._execute('receiptHostedBootstrap',[dict(action='begin',request_id=rid,plan_digest=plan_digest)])

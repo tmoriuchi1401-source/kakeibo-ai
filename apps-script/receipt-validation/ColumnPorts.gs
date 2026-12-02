@@ -125,8 +125,10 @@ function receiptColumnRead_(c,sheet,entries) {
   const gridHeight=bound?.properties?.gridProperties?.rowCount;
   if(info.spreadsheetId!==c.spreadsheet_id || info.sheets?.length!==1 || bound.properties.sheetId!==sheet.getSheetId() || bound.properties.title!=='確認' ||
      !Number.isInteger(limit) || limit<2 || limit>2000 || !Number.isInteger(gridHeight) || gridHeight<height || gridHeight>1000)throw Error('review_layout_extent');
-  function get(range,start,width,rows) {
-    const fields='spreadsheetId,sheets(properties(sheetId,title,gridProperties),data(startRow,startColumn,rowData(values(effectiveValue,userEnteredValue,dataValidation))))';
+  let columnTags=[];
+  function get(range,start,width,rows,readBindings=false) {
+    const fields='spreadsheetId,sheets(properties(sheetId,title,gridProperties),data(startRow,startColumn,'+
+      (readBindings?'columnMetadata(developerMetadata),':'')+'rowData(values(effectiveValue,userEnteredValue,dataValidation))))';
     const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(reply.getResponseCode()!==200)throw Error('review_read_unknown');
@@ -135,6 +137,7 @@ function receiptColumnRead_(c,sheet,entries) {
        s.properties.title!=='確認' || s.properties.gridProperties.columnCount!==limit ||
        !data || (data.startRow || 0)!==0 || (data.startColumn || 0)!==start || s.data.length!==1 ||
        (data.rowData || []).length>rows)throw Error('review_table_invalid');
+    if(readBindings)columnTags=(data.columnMetadata || []).flatMap(col=>col.developerMetadata || []);
     return Array.from({length:rows},(_,r)=>Array.from({length:width},(_,j)=>{
       cells.set(r+':'+(start+j),data.rowData?.[r]?.values?.[j] || {});
       const v=data.rowData?.[r]?.values?.[j]?.effectiveValue || {},keys=Object.keys(v);
@@ -143,7 +146,7 @@ function receiptColumnRead_(c,sheet,entries) {
       return v[keys[0]];
     }));
   }
-  const headers=get("'確認'!A1:"+receiptReviewColumn_(limit)+'1',0,limit,1)[0];
+  const headers=get("'確認'!A1:"+receiptReviewColumn_(limit)+'1',0,limit,1,true)[0];
   let end=headers.length;while(end>1 && headers[end-1]==='')end--;
   const matrix=Array.from({length:gridHeight},()=>[]),step=Math.floor(49000/gridHeight);
   for(let first=0;first<end;first+=step) {
@@ -156,22 +159,25 @@ function receiptColumnRead_(c,sheet,entries) {
   if(matrix.some((row,i)=>row[0]!==m.fields[i][0]))throw Error('review_layout_labels_changed');
   if(receiptCanonical_(matrix[0])!==receiptCanonical_(headers.slice(0,end)))throw Error('review_layout_concurrent_edit');
   const latest=new Map();entries.forEach(e=>latest.set(e.case_id,e));
+  const caseTags=columnTags.filter(d=>d.metadataKey===REVIEW_COLUMN_METADATA);
+  if((bound.developerMetadata || []).some(d=>d.metadataKey===REVIEW_COLUMN_METADATA) || caseTags.length!==latest.size ||
+     caseTags.some(d=>!latest.has(d.metadataValue)))throw Error('review_layout_metadata_binding');
   const rows=[],seen=new Set(),bindings=new Map();
   for(let col=1;col<end;col++) {
     const values=matrix.map(r=>r[col]);
     if(values.every(v=>v==='')){rows.push(Array(m.width).fill(''));continue;}
     const e=latest.get(values[0]);
     if(!e || seen.has(e.case_id))throw Error('review_ui_duplicate_or_mismatch');
-    const tags=(bound.developerMetadata || []).filter(d=>d.metadataKey===REVIEW_COLUMN_METADATA && d.metadataValue===e.case_id);
+    const tags=caseTags.filter(d=>d.metadataValue===e.case_id);
     const location=tags[0]?.location?.dimensionRange;
     if(tags.length!==1 || !Number.isInteger(tags[0].metadataId) || tags[0].metadataId<=0 || tags[0].visibility!=='DOCUMENT' ||
-       location?.sheetId!==sheet.getSheetId() || location.dimension!=='COLUMNS' || location.startIndex!==col || location.endIndex!==col+1)
+       tags[0].location?.locationType!=='COLUMN' || location?.sheetId!==sheet.getSheetId() || location.dimension!=='COLUMNS' || location.startIndex!==col || location.endIndex!==col+1)
       throw Error('review_layout_metadata_binding');
     bindings.set(e.case_id,tags[0].metadataId);
     seen.add(e.case_id);rows.push(receiptColumnFrom_(values,e));
   }
   if([...latest.keys()].some(k=>!seen.has(k)))throw Error('review_ui_case_missing');
-  rows.columnBindings=bindings;rows.gridColumns=limit;rows.columnCells=cells;rows.sheetStructure=bound;
+  rows.columnBindings=bindings;rows.columnTags=caseTags;rows.gridColumns=limit;rows.columnCells=cells;rows.sheetStructure=bound;
   return rows;
 }
 function receiptColumnFilteredWrite_(c,data,valueInputOption) {
@@ -190,7 +196,7 @@ function receiptColumnVerifyControls_(ss,base) {
     const row=rows[i];if(!row[0])continue;
     const e=latest.get(row[0]),control=rows.columnCells.get((REVIEW_COLUMN_LAYOUT.register_row-1)+':'+(i+1));
     const held=e.hold_reason;
-    const expected=held?undefined:{condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true,showCustomUi:true};
+    const expected=held?undefined:{condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true};
     const resultRow=REVIEW_COLUMN_LAYOUT.fields.findIndex(f=>f[1]===6);
     const formula=rows.columnCells.get(resultRow+':'+(i+1))?.userEnteredValue?.formulaValue;
     if(receiptCanonical_(control?.dataValidation || null)!==receiptCanonical_(expected || null) ||
@@ -237,6 +243,11 @@ function receiptColumnPorts_(c,base,ss) {
               location:{dimensionRange:{sheetId:sheet.getSheetId(),dimension:'COLUMNS',startIndex:index+1,endIndex:index+2}}}}},
             {updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:0,endRowIndex:m.fields.length,startColumnIndex:index+1,endColumnIndex:index+2},
               rows:column.map(v=>({values:[{userEnteredValue:receiptColumnLiteral_(v)}]})),fields:'userEnteredValue'}});
+          if(row[2]) {
+            const original=m.fields.findIndex(f=>f[1]===2);
+            requests.push({updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:original,endRowIndex:original+1,startColumnIndex:index+1,endColumnIndex:index+2},
+              rows:[{values:[{userEnteredFormat:{textFormat:{link:{uri:row[2]}}}}]}],fields:'userEnteredFormat.textFormat.link'}});
+          }
         } else {
           const metadataId=fresh.columnBindings.get(e.case_id);
           if(!metadataId)throw Error('review_layout_metadata_binding');
@@ -273,7 +284,8 @@ function receiptColumnEditable_(e,registered=false) {
 function receiptColumnStyleRequests_(sheetId,columns) {
   const m=REVIEW_COLUMN_LAYOUT,range=(r,end= r+1)=>({sheetId,startRowIndex:r,endRowIndex:end,startColumnIndex:0,endColumnIndex:columns});
   const requests=[{updateSheetProperties:{properties:{sheetId,gridProperties:{frozenRowCount:m.frozen_rows,frozenColumnCount:1}},fields:'gridProperties.frozenRowCount,gridProperties.frozenColumnCount'}},
-    {repeatCell:{range:range(0,m.fields.length),cell:{userEnteredFormat:{backgroundColor:{red:.95,green:.96,blue:.97},textFormat:{fontSize:m.font_size,fontFamily:'Meiryo'},wrapStrategy:'WRAP',verticalAlignment:'TOP'}},fields:'userEnteredFormat'}},
+    {repeatCell:{range:range(0,m.fields.length),cell:{userEnteredFormat:{backgroundColor:{red:.95,green:.96,blue:.97},textFormat:{fontSize:m.font_size,fontFamily:'Meiryo'},wrapStrategy:'WRAP',verticalAlignment:'TOP'}},
+      fields:'userEnteredFormat.backgroundColor,userEnteredFormat.textFormat.fontSize,userEnteredFormat.textFormat.fontFamily,userEnteredFormat.wrapStrategy,userEnteredFormat.verticalAlignment'}},
     {updateDimensionProperties:{range:{sheetId,dimension:'COLUMNS',startIndex:0,endIndex:1},properties:{pixelSize:m.label_width},fields:'pixelSize'}},
     {updateDimensionProperties:{range:{sheetId,dimension:'COLUMNS',startIndex:1,endIndex:columns},properties:{pixelSize:m.case_width,hiddenByUser:false},fields:'pixelSize,hiddenByUser'}},
     {updateDimensionProperties:{range:{sheetId,dimension:'ROWS',startIndex:0,endIndex:m.fields.length},properties:{pixelSize:34,hiddenByUser:false},fields:'pixelSize,hiddenByUser'}}];
@@ -303,12 +315,27 @@ function receiptColumnGroups_(sheetId,rows,create=false) {
   for(let start=m.legacy_items;start<m.max_items;start+=m.legacy_items) {
     const end=Math.min(start+m.legacy_items,m.max_items);
     const a=m.fields.findIndex(f=>f[1]==='heading:'+start),b=end===m.max_items?m.fields.findIndex(f=>f[1]===receiptColumnOffset_(0)+8):m.fields.findIndex(f=>f[1]==='heading:'+end);
-    const range={sheetId,dimension:'ROWS',startIndex:a,endIndex:b};
+    // Google merges adjacent sibling groups. Leave the first product heading
+    // visible as a separator; never omit any of that product's input fields.
+    const range={sheetId,dimension:'ROWS',startIndex:a+1,endIndex:b};
     if(create)requests.push({addDimensionGroup:{range}});
     // Existing groups are expanded when a new case needs them, never folded
     // over somebody else's draft. Initial folding considers ALL case columns.
     if(create || used>start)requests.push({updateDimensionGroup:{dimensionGroup:{range,depth:1,collapsed:create && used<=start},fields:'collapsed'}});
   }
+  return requests;
+}
+function receiptColumnLinkRequests_(sheetId,target) {
+  const requests=[];
+  target.forEach((row,r)=>row.forEach((cell,col)=>{
+    const link=cell.userEnteredFormat?.textFormat?.link;
+    if(!link)return;
+    // Value/run updates can discard a cell-level link in Google. Reapply its
+    // archived format after all value/run/style work in the SAME atomic batch.
+    if((cell.textFormatRuns || []).length || (cell.chipRuns || []).length)throw Error('column_cutover_mixed_link_mapping');
+    requests.push({updateCells:{range:{sheetId,startRowIndex:r,endRowIndex:r+1,startColumnIndex:col,endColumnIndex:col+1},
+      rows:[{values:[{userEnteredFormat:{textFormat:{link}}}]}],fields:'userEnteredFormat.textFormat.link'}});
+  }));
   return requests;
 }
 function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
@@ -330,7 +357,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     // Keep the opaque ready/register UUID inside a checkbox even when an
     // over-capacity general case is grey. Capture still denies every request.
     if(logical===8 && !e.hold_reason)
-      value.dataValidation={condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true,showCustomUi:true};
+      value.dataValidation={condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true};
     if(editable.has(logical)) {
       if(logical===96)value.dataValidation=rule(['税込','税別','不明']);
       if(logical===110)value.dataValidation=rule(e.kind==='pdf_metadata'?['一般（非医療）','医療','給与','判断不可']:['一般（非医療）','医療','判断不可']);

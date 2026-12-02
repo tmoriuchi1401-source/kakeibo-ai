@@ -31,8 +31,12 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
-        if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' for r in cutovers.values()):
+        if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not resolved(self.store.value,k,r) for k,r in cutovers.items()):
+            raise StateError('receipt_hosted_unknown_no_retry')
+        reconciliations=self.store.value.get(reconciliation_history,{})
+        if type(reconciliations) is not dict or any(not resolved(self.store.value,k,cutovers.get(k)) for k in reconciliations):
             raise StateError('receipt_hosted_unknown_no_retry')
         value = self.store.value.get(KEY)
         fields={'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}

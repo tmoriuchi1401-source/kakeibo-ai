@@ -153,10 +153,11 @@ def restoration_preflight(native,config):
 
 def preflight(native,config):
     from .receipt_hosted import ReceiptOwner
+    from .receipt_review_column_reconciliation import resolved
     validate_configuration(config);ReceiptOwner(native).read()
     require(native.transport.binding.file_id==config['native_file_id'] and native.spreadsheet_id!=config['spreadsheet_id']
         and not native.value['receipt_hosted_v1']['financial_write_enabled']
-        and all(r.get('phase')=='complete' for r in native.value.get(HISTORY,{}).values())
+        and all(r.get('phase')=='complete' or resolved(native.value,k,r) for k,r in native.value.get(HISTORY,{}).items())
         and digest(config) not in native.value.get(HISTORY,{}))
 
 
@@ -246,7 +247,7 @@ def restoration(native,config,approval,*,observe,guard,port,verify_column,verify
 GRID_FIELDS=('spreadsheetId,sheets(properties,protectedRanges,merges,charts,slicers,tables,conditionalFormats,'
     'bandedRanges,basicFilter,filterViews,developerMetadata,rowGroups,columnGroups,data(startRow,startColumn,'
     'rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns,effectiveValue)),'
-    'rowMetadata(pixelSize,hiddenByUser),columnMetadata(pixelSize,hiddenByUser)))')
+    'rowMetadata(pixelSize,hiddenByUser,developerMetadata),columnMetadata(pixelSize,hiddenByUser,developerMetadata)))')
 
 
 def column(number):
@@ -310,6 +311,7 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
             require(all(rows[i][j].get(k)==expected.get(k) for k in ('note','chipRuns','textFormatRuns')))
             fmt=rows[i][j].get('userEnteredFormat',{})
             require(fmt.get('textFormat',{}).get('fontSize')==layout.manifest()['font_size'] and fmt.get('wrapStrategy')=='WRAP')
+            require(fmt.get('textFormat',{}).get('link')==expected.get('userEnteredFormat',{}).get('textFormat',{}).get('link'))
             if j:require(column_sizes[j].get('pixelSize')==layout.manifest()['case_width'])
         key=layout.fields()[i][1]
         if type(key) is str and key.startswith('heading:'):
@@ -320,7 +322,13 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
         require(row_sizes[i].get('pixelSize')==expected_height)
         if key==97 or key=='layout' or type(key) is int and (81<=key<=95 or 9<=key<81 and (key-9)%9==8
                 or key>=layout.PREFIX_WIDTH and (key-layout.PREFIX_WIDTH)%9==8):require(row_sizes[i].get('hiddenByUser') is True)
-    guards=chunks[0]['sheets'][0].get('protectedRanges',[])
+    structure=chunks[0]['sheets'][0]
+    groups=structure.get('rowGroups',[])
+    expected_groups=[dict(sheetId=props['sheetId'],dimension='ROWS',startIndex=a,endIndex=b) for a,b in layout.foldable_ranges()]
+    require(not structure.get('columnGroups') and len(groups)==len(expected_groups)
+        and all(g.get('depth')==1 for g in groups)
+        and sorted(digest(g['range']) for g in groups)==sorted(digest(r) for r in expected_groups))
+    guards=structure.get('protectedRanges',[])
     before_guards=source['sheet_metadata'].get('protectedRanges',[])
     require({g['protectedRangeId'] for g in guards}=={g['protectedRangeId'] for g in before_guards})
     for request in archive['structure_requests']:
@@ -329,7 +337,9 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
             original=next(g for g in before_guards if g['protectedRangeId']==expected['protectedRangeId'])
             require(all(actual.get(k)==expected.get(k) for k in ('range','unprotectedRanges'))
                 and {k:v for k,v in actual.items() if k not in {'range','unprotectedRanges'}}=={k:v for k,v in original.items() if k not in {'range','unprotectedRanges'}})
-    latest={c['entry']['case_id']:c for c in archive['cases']};found={};tags=chunks[0]['sheets'][0].get('developerMetadata',[])
+    latest={c['entry']['case_id']:c for c in archive['cases']};found={}
+    tags=[tag for meta in column_sizes for tag in meta.get('developerMetadata',[]) if tag.get('metadataKey')==migration.METADATA_KEY]
+    require(len(tags)==len(latest) and not any(d.get('metadataKey')==migration.METADATA_KEY for d in structure.get('developerMetadata',[])))
     for col in range(1,grid['columnCount']):
         values=[row[col] for row in scalars[:height]]
         if all(v=='' for v in values):continue
@@ -343,7 +353,7 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
         else:require(row[4:6]==case['logical'][4:6])
         matches=[d for d in tags if d.get('metadataKey')==migration.METADATA_KEY and d.get('metadataValue')==cid]
         require(len(matches)==1 and matches[0].get('visibility')=='DOCUMENT'
-            and matches[0].get('location')==dict(dimensionRange=dict(sheetId=props['sheetId'],dimension='COLUMNS',startIndex=col,endIndex=col+1)))
+            and matches[0].get('location')==dict(locationType='COLUMN',dimensionRange=dict(sheetId=props['sheetId'],dimension='COLUMNS',startIndex=col,endIndex=col+1)))
         found[cid]=row
     require(set(found)==set(latest))
     catalog=observer.catalog();require(catalog['valueRanges'][0].get('values',[])==archive['catalog_rows']
@@ -388,7 +398,10 @@ def prepare_scan(env):
     require(env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') and env.get('RECEIPT_SCAN_PLAN'))
     from .receipt_confirmation_production import open_context
     _,native,_,_=open_context(env,False)
-    if restoration_configuration(env,config):restoration_preflight(native,config)
+    from . import receipt_review_column_reconciliation as no_effect
+    reconciliation=no_effect.configuration(env,config)
+    if reconciliation:no_effect.preflight(native,config,reconciliation)
+    elif restoration_configuration(env,config):restoration_preflight(native,config)
     else:preflight(native,config)
     from pathlib import Path
     path=Path(env['RECEIPT_SCAN_PLAN'])
@@ -429,9 +442,11 @@ def run_from_environment(settings,env,*,apply):
     config=configuration(env);execution_request(env,config)
     require(type(apply) is bool and apply==(env['MANUAL_MODE']=='apply'))
     authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
-    _,native,_,_=open_context(env,apply);restore=restoration_configuration(env,config)
+    from . import receipt_review_column_reconciliation as no_effect
+    _,native,_,_=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
     require(not restore or apply)  # Restoration has no implicit preview/apply conversion.
-    if restore:restoration_preflight(native,config)
+    if reconciliation:no_effect.preflight(native,config,reconciliation)
+    elif restore:restoration_preflight(native,config)
     else:preflight(native,config)
     require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
     folder=review_source_folder(settings,native,env);manifest=native.value['manifest']
@@ -465,6 +480,12 @@ def run_from_environment(settings,env,*,apply):
             dict(record_digest=key,receiver_resumed=True,financial_write_count=0))
         return independent_readback(observer,archive,False,enabled=True)
     managed=config['receiver_lifecycle']=='pause_and_resume'
+    if reconciliation:
+        def status(enabled,stopped):
+            value=observer.registration_status(next(iter(native.value['receipt_hosted_v1']['review_only_plan']['entries']))['request_id'])
+            return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
+        return no_effect.reconcile(native,config,reconciliation,guard=authority.check,observe=observe,
+            verify_legacy=lambda archive:legacy_readback(observer,archive),status=status,port=port,apply=apply)
     if restore:
         def status(enabled,stopped):
             value=observer.registration_status(next(iter(native.value['receipt_hosted_v1']['review_only_plan']['entries']))['request_id'])

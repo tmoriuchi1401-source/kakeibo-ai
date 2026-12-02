@@ -192,7 +192,24 @@ function receiptReviewSendRequests_(requests,c) {
   const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+':batchUpdate',
     {method:'post',contentType:'application/json',followRedirects:false,muteHttpExceptions:true,
      headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},payload:JSON.stringify({requests})});
-  if(reply.getResponseCode()!==200)throw Error('review_write_unknown');
+  if(reply.getResponseCode()!==200)throw Error(receiptReviewBatchDiagnostic_(reply,requests));
+}
+function receiptReviewBatchDiagnostic_(reply,requests) {
+  // Never return Google's message: it may contain cell contents or links.
+  // This is diagnostic only. A rejection still keeps the caller's UNKNOWN/STOP.
+  const statuses=['INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS','RESOURCE_EXHAUSTED','FAILED_PRECONDITION','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','INTERNAL','UNAVAILABLE','DATA_LOSS','DEADLINE_EXCEEDED'];
+  const kinds=['repeatCell','updateCells','createDeveloperMetadata','deleteDeveloperMetadata','updateProtectedRange','updateSheetProperties','updateDimensionProperties','updateBorders','addDimensionGroup','updateDimensionGroup','deleteDimensionGroup','insertDimension','appendDimension','setDataValidation'];
+  let status='UNKNOWN',index=-1,kind='unknown';
+  try {
+    const error=JSON.parse(reply.getContentText()).error;
+    if(statuses.includes(error?.status))status=error.status;
+    const match=typeof error?.message==='string' && /^Invalid requests\[(\d{1,5})\]\.([A-Za-z]{1,50}):/.exec(error.message);
+    if(match && kinds.includes(match[2]) && Number(match[1])<requests.length && Object.prototype.hasOwnProperty.call(requests[Number(match[1])],match[2])) {
+      index=Number(match[1]);kind=match[2];
+    }
+  } catch(_) {} // Non-JSON responses provide no business-safe error detail.
+  const code=reply.getResponseCode(),http=Number.isInteger(code) && code>=300 && code<=599?code:0;
+  return 'review_write_unknown|http='+http+'|request='+index+'|kind='+kind+'|status='+status;
 }
 function receiptReviewPorts_(c) {
   const ss=SpreadsheetApp.openById(c.spreadsheet_id);
