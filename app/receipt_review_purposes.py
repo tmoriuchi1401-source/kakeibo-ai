@@ -25,6 +25,7 @@ HEADERS = ('処理目的', '日付', '店舗・施設', '実支払額・変更�
            'PDF区切り・結合', '種類・privacy判断', '保留・対象外理由')
 COLUMNS = {name: 98 + n for n, name in enumerate(FIELDS)}
 KINDS = {
+    'intake': ('種類確認', 'METADATA_REVIEW', 'receipt_confirmation', ('action','kind')),
     'legacy_manual': ('原本手入力', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','payment','kind')),
     'medical': ('医療', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','category','payment')),
     'pdf_structure': ('PDF構造', 'STRUCTURE_REVIEW', 'pdf_registry', ('partition',)),
@@ -117,7 +118,7 @@ def check_case(entry):
             held_url = entry['hold_reason'] and re.fullmatch(
                 r'https://drive\.google\.com/file/d/[A-Za-z0-9_-]{10,150}/view',entry['original_url'])
             if not notice_url and not held_url: raise ValueError()
-        if entry['kind'] in {'medical','pdf_structure','pdf_metadata','pdf_accounting'} and source is None and not entry['hold_reason']:
+        if entry['kind'] in {'intake','medical','pdf_structure','pdf_metadata','pdf_accounting'} and source is None and not entry['hold_reason']:
             raise ValueError()
         if entry['kind']=='legacy_manual':
             from .receipt_legacy_posting import check_manual_evidence

@@ -1,0 +1,63 @@
+# Fixed shared originals and legacy kind review
+
+The existing owner OAuth and service account independently observe the same
+original metadata and existing user ACL. A separately installed, self-hashed
+plan in the existing private receipt store binds exactly five originals to
+native namespace/key/snapshot/source digests and fixed metadata evidence.
+Only the existing owner configuration and Script property may select that plan.
+No source IDs, people, credentials or real inputs are committed here.
+
+The binding preserves source ownership. The original owner, existing execution
+OAuth principal, service account, and authenticated Sheet editor are distinct
+roles. An existing family share is usable evidence for the fixed original; it
+does not authorize a new Sheet editor or grant financial permission. Additional
+family users still need the existing independently approved actor boundary.
+
+Before any original metadata GET, the adapter resolves the exact installed
+native reference and unchanged source hash. Both existing identities then read
+owner, user ACL, folder, MIME, provider checksum, version and size twice, with
+plan readback between observations. A stale version may be explicitly bound to
+an approved current provider version without rewriting its old native source,
+key or history. The bound evidence is not a generic foreign-owner exception.
+Missing configuration leaves ordinary inbox/owner checks unchanged.
+
+The Script advertises its actual binding digest and native file ID. Backend
+intake checks those before saving a started request. The Script independently
+loads that same private plan and exact request under its existing lock, and
+rechecks original metadata. It does not download original bytes. Completed
+zero-write requests may be inspected read-only using their actual frozen input
+digest, rather than incorrectly comparing it with the draft baseline digest.
+
+The production binding opener reads the plan through the existing validated
+native transport. It deliberately does not reopen a mutation owner while its
+own request is in flight. That observer returns only the plan and no save or
+claim capability. Normal runtime construction and stage/register still use the
+unchanged ReceiptOwner STOP/UNKNOWN/started guard. Regression coverage opens
+the real adapter with an in-flight request and independently proves that
+reopening the mutation owner remains forbidden.
+
+Legacy intake questions use the same METADATA_REVIEW fields, one check, fixed
+native key, UUID, frozen snapshot and same-tab result path. Existing
+ReceiptConfirmation answers are reused. All old native inputs remain unchanged;
+the result contains a validation-only proposal. General answers do not grant AI
+permission. Medical/payroll evidence cannot be generalized. Explicit holds,
+pending, superseded or changed originals remain held. No old financial path is
+used to resolve a kind question.
+
+## Evidence and remaining activation gates
+
+Synthetic tests exercise the actual Script receiver, lock, intake/register/
+claim/finish, backend native validation, source inspection after completion,
+identity and metadata drift, loss/replay boundaries and the real binding opener.
+Live GET-only observation of the five already shared originals verifies both
+existing identities, metadata and 34 native references; the candidate plan has
+not been installed. No originals, sharing, scopes, native state or accounting
+data were changed by that observation.
+
+Main/validated promotion, existing Script deployment, pointer/plan installation
+and real migration remain separately approved production changes. Neither kind
+nor PDF structure/metadata validation applies native proposals or grants AI,
+financial or source-action authority. Native PDF Unit item/writer connection,
+legacy medical version reconciliation, remaining owned intake version holds,
+normal routing, device acceptance and legacy retirement remain unfinished.
+The five-source connection is not evidence of those completions.

@@ -493,7 +493,7 @@ function receiptHostedRearm_(command,ports,c,acceptance) {
   const ui=ports.readUI(),matches=ui.map((r,i)=>({r,i})).filter(x=>x.r[0]===e.case_id);
   if(matches.length!==1 || receiptCanonical_(matches[0].r.slice(81,96))!==receiptCanonical_(receiptReviewMachine_(old)) ||
      matches[0].r[8]!=='register:'+old.request_id || catalog.rows.length>=1000)throw Error('hosted_rearm_ui_changed');
-  if(e.source)receiptReviewSourceAtRegistration_(e.source,c);acceptance();
+  if(e.source)receiptReviewSourceAtRegistration_(e.source,c,e);acceptance();
   const text=receiptCanonical_(e),stored=[...purposeSourceFields_(e),text,receiptSheetsHash_(text),e.request_id];
   const number=matches[0].i+2,previous=matches[0].r;
   receiptReviewChange_(ports,[{tab:REVIEW_CASE_TAB,row:catalog.rows.length+1,values:stored},

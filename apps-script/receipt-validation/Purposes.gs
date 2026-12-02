@@ -6,6 +6,7 @@ const PURPOSE_HEADERS=['処理目的','日付','店舗・施設','実支払額�
   '既存取引ID','変更前・比較対象','商品名・補足の修正','対応の選択','PDF対象ページ',
   'PDF区切り・結合','種類・privacy判断','保留・対象外理由'];
 const PURPOSE_KINDS={medical:['医療','ACCOUNTING_POST','receipt_confirmation',['date','merchant','amount','category','payment']],
+  intake:['種類確認','METADATA_REVIEW','receipt_confirmation',['action','kind']],
   legacy_manual:['原本手入力','ACCOUNTING_POST','receipt_confirmation',['date','merchant','amount','payment','kind']],
   pdf_structure:['PDF構造','STRUCTURE_REVIEW','pdf_registry',['partition']],
   pdf_metadata:['PDF種類','METADATA_REVIEW','pdf_registry',['action','kind']],
@@ -62,7 +63,7 @@ function purposeReviewCase_(e) {
       JSON.parse(e.native_snapshot_json).record?.original_url===e.original_url;
     const held=e.hold_reason && /^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]{10,150}\/view$/.test(e.original_url);
     if(e.original_url && !notice && !held ||
-       ['medical','pdf_structure','pdf_metadata','pdf_accounting'].includes(e.kind) && !e.hold_reason)
+       ['intake','medical','pdf_structure','pdf_metadata','pdf_accounting'].includes(e.kind) && !e.hold_reason)
       throw Error('review_purpose_case_invalid');
   }
   const base={...e};delete base.request_id;delete base.baseline_digest;
@@ -189,6 +190,7 @@ function purposeReviewDecorate_(ss,number,e) {
   };
   if(PURPOSE_KINDS[e.kind][3].includes('category'))dropdown(103,e.categories);
   if(PURPOSE_KINDS[e.kind][3].includes('action'))dropdown(108,e.choices);
+  if(e.kind==='intake')dropdown(111,['一般（非医療）','医療','給与','対象外','判断不可']);
   if(e.kind==='legacy_manual') {
     dropdown(111,['一般（非医療）','医療','判断不可']);
     sheet.getRange(number,4).setNote('旧解析の総額。原本と比較し、右側の実支払額を修正してください。');

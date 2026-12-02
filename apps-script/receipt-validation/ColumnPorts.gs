@@ -360,7 +360,8 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
       value.dataValidation={condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true};
     if(editable.has(logical)) {
       if(logical===96)value.dataValidation=rule(['税込','税別','不明']);
-      if(logical===110)value.dataValidation=rule(e.kind==='pdf_metadata'?['一般（非医療）','医療','給与','判断不可']:['一般（非医療）','医療','判断不可']);
+      if(logical===110)value.dataValidation=rule(e.kind==='intake'?['一般（非医療）','医療','給与','対象外','判断不可']:
+        e.kind==='pdf_metadata'?['一般（非医療）','医療','給与','判断不可']:['一般（非医療）','医療','判断不可']);
       if(logical===102)value.dataValidation=rule(e.categories);
       if(logical===107 && e.choices.length)value.dataValidation=rule(e.choices);
       for(let i=0;i<m.max_items;i++) {

@@ -27,6 +27,13 @@ def review_id(kind, source):
     return "review-" + digest([kind, source["source_id"], source["version"], source["sha256"]])[:24]
 
 
+def intake_answer(inputs):
+    """Existing kind-only answer; financial/hold fields cannot become routing."""
+    if type(inputs) is not list or len(inputs)!=8 or any(inputs[:7]):return ''
+    answer=str(inputs[7]).strip()
+    return answer if answer in {'一般の買物','医療','対象外'} else ''
+
+
 def _intake_key(items, source):
     """Reuse an intake question when only Drive metadata changed, not bytes."""
     exact = review_id('intake', source)
@@ -227,8 +234,7 @@ class ReceiptConfirmation:
         key=_intake_key(self.items,source);old=self.items.get(key)
         if not old or old['status'] not in {'waiting','closed_user'}:return ''
         inputs=old['inputs']
-        if any(inputs[:7]):return ''  # Includes an explicit hold.
-        answer=str(inputs[7]).strip()
+        answer=intake_answer(inputs)
         if answer not in {'医療','対象外'}:return ''
         live=self.ui_rows().get(key)
         if live is None or live[1][7:15]!=inputs:return ''

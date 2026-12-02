@@ -131,6 +131,11 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if(options.method!=='get' || options.followRedirects!==false || parsed.searchParams.get('alt')!=='media')throw Error('forbidden bootstrap read');
         return {getResponseCode:()=>input.bootstrap_status??200,getContentText:()=>input.bootstrap_state_text};
       }
+      if(input.drive_metadata_by_id?.[sid]) {
+        if(options.method!=='get' || options.followRedirects!==false)throw Error('forbidden metadata read');
+        if(parsed.searchParams.get('alt')==='media')throw Error('source bytes forbidden in metadata-only fixture');
+        return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(input.drive_metadata_by_id[sid])};
+      }
       const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s && s.source_id===sid);
       if(!source || options.method!=='get' || options.followRedirects!==false)throw Error('forbidden source read');
       const fault=input.drive_fault;

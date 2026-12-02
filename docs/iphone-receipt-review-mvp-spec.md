@@ -220,3 +220,17 @@ UI adapterは既存のlogical field・validator・writer・purpose・金融境�
 復元計画を本番移行前に検証する。未分類formula、孤立した下書き、対応未実装のオブジェクトは
 黙って削除せず移行を停止する。復元時も新しい入力・登録や旧UIで表せない追加商品があれば
 上書きしない。医療のAI禁止、UNKNOWN再送禁止、STOP/恒久フェンス、OAuth/権限は維持する。
+
+### 10.10 既存共有原本と旧種類受付の接続（開発・検証）
+
+既存の種類・privacy判断、対応の選択、途中メモ、登録1チェックを用いて、
+旧ReceiptConfirmationのintakeを同じ確認タブのMETADATA_REVIEWへ接続する。
+新しい項目・タブ・登録経路は作らない。旧key、原本情報、入力と履歴は固定snapshotに保持する。
+一般回答だけでAI送信を許可せず、医療・給与から一般への変更は拒否する。
+検証結果は既存の同じ結果欄へ返す。native判断の反映・金融writeは別の承認境界を維持する。
+
+別所有者の既存5原本は、既存owner OAuthとサービスアカウントの独立したmetadata照合と、
+既存private storeの固定参照計画を使用する。原本所有者を操作actorと同一視しない。
+共有済みであることだけでは登録actorや金融権限を増やさず、通常inboxの所有権guardは変更しない。
+実装と読取り検証は本番plan設置・Script配備・旧案件移行の承認を代替しない。
+詳細と未接続部分は[共有原本・旧種類受付の接続](receipt-shared-original-review.md)に保持する。
