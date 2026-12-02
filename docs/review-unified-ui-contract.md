@@ -193,6 +193,15 @@ Googleの実計算や新UIのiPhone合格とは区別する。実Googleの旧配
 本番tabはまだ旧配置。参照解消、別承認、実切替後のGoogle実計算・iPhone検証が残る。
 復元も新規入力・受付・追加商品を上書きせず、結果不明時は自動適用しない。
 
+復元の実行も同じ親子起動・owner・ScriptLockで行う。別承認の
+`review_column_restore`は、完全に読戻し済みの切替recordだけを指定できる。
+開始前に全入力・UUID・catalog・受付履歴を再照合し、旧UIで表せない追加商品や
+新しい下書きがあれば、native intentを作る前に停止する。同じtabのwritable属性・
+寸法・保護・元の数式を退避から復元し、独立GETで元のsource digestを照合する。
+自身の復元STOPだけを終了し、必要なら元の受付を再開する。切替や復元が未完了・
+UNKNOWNの場合はこの復元経路へ入れない。旧record・入力snapshot・記帳履歴は保持する。
+合成transportでの往復成功は、Google本番での切替・復元実行の承認や成功ではない。
+
 Sheetsのmetadataは列移動に追随する[位置参照](https://developers.google.com/workspace/sheets/api/guides/metadata)として使い、
 入力は[data-filter更新](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchUpdateByDataFilter)で指定する。
 APIによるUI変換はinstallable edit triggerを起動しないが、これは

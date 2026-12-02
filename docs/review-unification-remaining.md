@@ -38,6 +38,9 @@ PDF Unitの商品編集・native記帳接続はなお未完了。UI容量の拡�
 旧UIの全CellData、入力、メモ、chip、入力規則、寸法、保護、グループを退避する純粋な
 移行・復元計画を実装した。未対応オブジェクト、孤立入力、未分類formulaは停止する。
 復元は新しい入力・登録・追加商品・履歴の変化を上書きしない。
+退避からの復元にも同じ親子・owner/ScriptLockの実行経路を用意し、独立GETで
+元の全writable属性・寸法・保護・履歴を照合する。完全成功した切替だけが別承認の
+復元対象であり、未完了・UNKNOWNの解除や旧runの再送として使わない。
 本番cutoverの実行配線は、既存review-only親子起動・共通lock・owner/ScriptLockを再利用して実装した。
 既存nativeファイルへのサイズ制限付き退避、受付の一時停止、同じtabの変換、独立読戻し、
 自身のSTOP終了、受付再開を合成transportで通す。親ledgerや会計writerを呼ばない。

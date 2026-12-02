@@ -198,6 +198,49 @@ def test_actual_owner_scriptlock_archive_read_tab_transpose_and_metadata_result_
     assert db.calls==ai.analyze_receipt.call_count==0
 
 
+@pytest.mark.parametrize('fault',['none','new_draft','restore_before','restore_after','finish_after'])
+def test_actual_script_restoration_preserves_old_cells_and_never_repairs_unknown_or_overwrites_new_input(monkeypatch,fault):
+    runtime,native,config,original,archive,port,db,parent,ai=script_fixture(monkeypatch)
+    observer=ScriptObserver(port);guard=runtime.writer.authority.check
+    c.cutover(native,config,capture=lambda:deepcopy(original),observe=lambda:'unchanged',guard=guard,port=port,
+        verify=lambda a,stop:c.independent_readback(observer,a,stop),apply=True)
+    before=deepcopy((db.rows,parent.value,native.value['receipt_hosted_v1']));key=c.digest(config)
+    approval=dict(record_digest=key,approval_reference='Synthetic separately approved restoration; no owner edits')
+    if fault=='new_draft':port.state['column_grid'][9][1]='New owner draft; retain it'
+    invoke=port.cutover_columns;calls=[]
+    def rpc(action,*args):
+        calls.append(action)
+        if fault=='restore_before' and action=='restore':raise TimeoutError()
+        result=invoke(action,*args)
+        if fault=='restore_after' and action=='restore' or fault=='finish_after' and action=='restore_finish':raise TimeoutError()
+        return result
+    port.cutover_columns=rpc
+    def status(on,stop):
+        value=observer.registration_status(original['cases'][0]['entry']['request_id'])
+        return value['registration_enabled'] is on and value['backend_enabled'] is on and value['stopped'] is stop
+    args=dict(observe=lambda:'unchanged',guard=guard,port=port,
+        verify_column=lambda a,on:c.independent_readback(observer,a,False,enabled=on),
+        verify_legacy=lambda a:c.legacy_readback(observer,a),status=status)
+    if fault=='none':
+        assert c.restoration(native,config,approval,**args)['written']==0
+        assert calls==['restore','restore_finish'] and c.legacy_readback(observer,archive)['verified']
+        assert native.value[c.HISTORY][key]['restoration']['complete'] is True
+        assert native.value[c.HISTORY][key]['phase']=='complete'
+        assert 'RECEIPT_REVIEW_LAYOUT_JSON' not in port.state['properties'] and status(False,False)
+    else:
+        with pytest.raises(StateError if fault=='new_draft' else TimeoutError):c.restoration(native,config,approval,**args)
+        if fault=='new_draft':
+            assert calls==[] and 'restoration' not in native.value[c.HISTORY][key]
+            assert port.state['column_grid'][9][1]=='New owner draft; retain it'
+        else:
+            count=len(calls)
+            with pytest.raises(StateError):c.restoration(native,config,approval,**args)
+            with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(native)
+            assert len(calls)==count
+    assert (db.rows,parent.value,native.value['receipt_hosted_v1'])==before and db.calls==ai.analyze_receipt.call_count==0
+    assert all(s['phase']=='ready' for s in parent.value['sources'].values())
+
+
 @pytest.mark.parametrize('unexpected',['none','historical_source_change','auxiliary_change'])
 def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_unrelated_completed_card_progress(monkeypatch,tmp_path,unexpected):
     from app import production_flow as flow,production_source as source,receipt_hosted as hosted
@@ -286,6 +329,16 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
     assert set(source_reads)=={historical['source']['source_id'],native.value['receipt_hosted_v1']['review_only_plan']['entries'][0]['source']['source_id']}
     status=ScriptObserver(port).registration_status(native.value['receipt_hosted_v1']['review_only_plan']['entries'][0]['request_id'])
     assert status['registration_enabled'] and status['backend_enabled'] and not status['stopped']
+    # A separately approved rollback uses the SAME parent/child/owner path.
+    # New drafts or UNKNOWN are tested above and cannot enter this branch.
+    owner=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])
+    owner['review_column_restore']=dict(record_digest=c.digest(config),approval_reference='Synthetic owner-approved completed-UI restoration')
+    env.update(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(owner),GITHUB_RUN_ID='synthetic-new-restore-run')
+    assert flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']()['written']==0
+    assert native.value[c.HISTORY][c.digest(config)]['restoration']['complete'] is True
+    status=ScriptObserver(port).registration_status(native.value['receipt_hosted_v1']['review_only_plan']['entries'][0]['request_id'])
+    assert status['registration_enabled'] and status['backend_enabled'] and not status['stopped']
+    assert (db.rows,parent.value,native.value['receipt_hosted_v1'])==initial
 
 
 @pytest.mark.parametrize('action,when',[('pause','before'),('pause','after'),('resume','before'),('resume','after')])

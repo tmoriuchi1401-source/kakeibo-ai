@@ -118,7 +118,7 @@ function receiptColumnResult_(e,tax,policy) {
 }
 function receiptColumnRead_(c,sheet,entries) {
   const m=REVIEW_COLUMN_LAYOUT,height=m.fields.length,cells=new Map();
-  const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata)'),
+  const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata,rowGroups,columnGroups)'),
     {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
   if(probe.getResponseCode()!==200)throw Error('review_read_unknown');
   const info=JSON.parse(probe.getContentText()),bound=info.sheets?.[0],limit=bound?.properties?.gridProperties?.columnCount;
@@ -171,7 +171,7 @@ function receiptColumnRead_(c,sheet,entries) {
     seen.add(e.case_id);rows.push(receiptColumnFrom_(values,e));
   }
   if([...latest.keys()].some(k=>!seen.has(k)))throw Error('review_ui_case_missing');
-  rows.columnBindings=bindings;rows.gridColumns=limit;rows.columnCells=cells;
+  rows.columnBindings=bindings;rows.gridColumns=limit;rows.columnCells=cells;rows.sheetStructure=bound;
   return rows;
 }
 function receiptColumnFilteredWrite_(c,data,valueInputOption) {

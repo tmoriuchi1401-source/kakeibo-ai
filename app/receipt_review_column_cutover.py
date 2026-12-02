@@ -129,6 +129,28 @@ def selected_configuration(env):
     return config if env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE')=='apply' else None
 
 
+def restoration_configuration(env,config):
+    info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
+    restore=info.get('review_column_restore') if type(info) is dict else None
+    if restore is None:return None
+    require(type(restore) is dict and set(restore)=={'record_digest','approval_reference'}
+        and restore['record_digest']==digest(config) and type(restore['approval_reference']) is str
+        and 1<=len(restore['approval_reference'])<=1000)
+    return restore
+
+
+def restoration_preflight(native,config):
+    from .receipt_hosted import ReceiptOwner
+    validate_configuration(config);ReceiptOwner(native).read()
+    operation=native.value.get(HISTORY,{}).get(digest(config))
+    require(native.transport.binding.file_id==config['native_file_id'] and native.spreadsheet_id!=config['spreadsheet_id']
+        and not native.value['receipt_hosted_v1']['financial_write_enabled'] and type(operation) is dict
+        and operation['phase']=='complete' and operation['config']==config and 'restoration' not in operation
+        and operation.get('readback',{}).get('verified') is True)
+    archive=unpack_archive(operation['archive_packed']);check_archive(archive,config)
+    return archive
+
+
 def preflight(native,config):
     from .receipt_hosted import ReceiptOwner
     validate_configuration(config);ReceiptOwner(native).read()
@@ -187,6 +209,40 @@ def cutover(native,config,*,capture,observe,guard,port,verify,apply,pause=None,r
     return dict(found=len(archive['cases']),written=0,needs_review=len(archive['cases']),unchanged=0,failure=0)
 
 
+def restoration(native,config,approval,*,observe,guard,port,verify_column,verify_legacy,status):
+    """Explicit rollback of a FULLY completed cutover, never an UNKNOWN repair.
+
+    Both UI inputs and catalog/history must still match the archived preimage.
+    No automatic restoration, UUID replacement, new store or financial grant.
+    """
+    archive=restoration_preflight(native,config);key=digest(config)
+    require(approval['record_digest']==key)
+    managed=config['receiver_lifecycle']=='pause_and_resume'
+    guard();proof=verify_column(archive,managed);require(proof['verified'] is True)
+    before=observe();require(verify_column(archive,managed)==proof);guard()
+    whole=deepcopy(native.value);operation=whole[HISTORY][key]
+    operation.update(phase='restore_started',restoration=dict(approval=deepcopy(approval),before=deepcopy(proof)))
+    require(len(encoded(whole))<=1000000);native.save(whole);guard()
+    def invoke(action,expected):
+        mark('owner');require(port.cutover_columns(action,key,native.transport.binding.file_id,sha256(native.payload).hexdigest())==
+            dict(record_digest=key,financial_write_count=0,**expected))
+    if managed:invoke('restore_pause',dict(receiver_paused=True))
+    invoke('restore',dict(cases=len(archive['cases'])))
+    mark('readback');require(observe()==before and status(False,True))
+    legacy=verify_legacy(archive);require(legacy['verified'] is True);guard()
+    whole=deepcopy(native.value);whole[HISTORY][key]['phase']='restore_verified'
+    whole[HISTORY][key]['restoration']['readback']=deepcopy(legacy);native.save(whole);guard()
+    invoke('restore_finish',dict(verified=True));require(status(False,False) and verify_legacy(archive)==legacy);guard()
+    if managed:
+        whole=deepcopy(native.value);whole[HISTORY][key]['phase']='restore_restart_started';native.save(whole);guard()
+        invoke('restore_resume',dict(receiver_resumed=True))
+        require(status(True,False) and verify_legacy(archive)==legacy);guard()
+    require(observe()==before);guard()
+    whole=deepcopy(native.value);whole[HISTORY][key]['phase']='complete'
+    whole[HISTORY][key]['restoration']['complete']=True;native.save(whole);guard()
+    return dict(found=len(archive['cases']),written=0,needs_review=len(archive['cases']),unchanged=0,failure=0)
+
+
 GRID_FIELDS=('spreadsheetId,sheets(properties,protectedRanges,merges,charts,slicers,tables,conditionalFormats,'
     'bandedRanges,basicFilter,filterViews,developerMetadata,rowGroups,columnGroups,data(startRow,startColumn,'
     'rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns,effectiveValue)),'
@@ -219,6 +275,15 @@ def capture(observer,*,expected_enabled=None):
         status=observer.registration_status(case_rows[1][6])
         require(status['registration_enabled'] is expected_enabled and status['backend_enabled'] is expected_enabled and status['stopped'] is False)
     return migration.prepare(migration.normalize(chunks),[json.loads(r[4]) for r in case_rows[1:]],case_rows,request_rows)
+
+
+def legacy_readback(observer,archive):
+    _,chunks=read_grid(observer);before=migration.normalize(chunks)
+    require(source_guard(before)==json.loads(archive['source_json']))
+    catalog=observer.catalog()
+    require(catalog['valueRanges'][0].get('values',[])==archive['catalog_rows']
+        and catalog['valueRanges'][1].get('values',[])==archive['request_rows'])
+    return dict(verified=True,source_digest=archive['source_digest'],cases=len(archive['cases']),new_uuids=0,financial_write_count=0)
 
 
 def independent_readback(observer,archive,stopped,*,enabled=False):
@@ -322,7 +387,9 @@ def prepare_scan(env):
     execution_request(env,config)
     require(env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') and env.get('RECEIPT_SCAN_PLAN'))
     from .receipt_confirmation_production import open_context
-    _,native,_,_=open_context(env,False);preflight(native,config)
+    _,native,_,_=open_context(env,False)
+    if restoration_configuration(env,config):restoration_preflight(native,config)
+    else:preflight(native,config)
     from pathlib import Path
     path=Path(env['RECEIPT_SCAN_PLAN'])
     path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8');path.chmod(0o600)
@@ -339,7 +406,9 @@ def run_from_environment(settings,env):
     from .receipt_parent_recovery import financial_observation
     config=configuration(env);execution_request(env,config)
     authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
-    _,native,_,_=open_context(env,True);preflight(native,config)
+    _,native,_,_=open_context(env,True);restore=restoration_configuration(env,config)
+    if restore:restoration_preflight(native,config)
+    else:preflight(native,config)
     require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
     folder=review_source_folder(settings,native,env);manifest=native.value['manifest']
     observer=open_registration_observer(env,manifest,settings.spreadsheet_id,folder)
@@ -378,5 +447,12 @@ def run_from_environment(settings,env):
             dict(record_digest=key,receiver_resumed=True,financial_write_count=0))
         return independent_readback(observer,archive,False,enabled=True)
     managed=config['receiver_lifecycle']=='pause_and_resume'
+    if restore:
+        def status(enabled,stopped):
+            value=observer.registration_status(next(iter(native.value['receipt_hosted_v1']['review_only_plan']['entries']))['request_id'])
+            return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
+        return restoration(native,config,restore,observe=observe,guard=authority.check,port=port,
+            verify_column=lambda archive,on:independent_readback(observer,archive,False,enabled=on),
+            verify_legacy=lambda archive:legacy_readback(observer,archive),status=status)
     return cutover(native,config,capture=lambda:capture(observer,expected_enabled=managed),observe=observe,guard=authority.check,port=port,
         verify=lambda archive,stop:independent_readback(observer,archive,stop),apply=True,pause=pause if managed else None,resume=resume if managed else None)

@@ -57,7 +57,7 @@ class ColumnScriptReview(ScriptReview):
                      fault='after' if self.lost_after_write else None)
         config={k:self.state[k] for k in ('config',) if k in self.state}
         self.state={**config,**{k:reply[k] for k in ('cases','requests','ui','ui_width','column_grid','column_cells','column_metadata','properties',
-            'column_row_metadata','column_column_metadata','column_grid_properties','column_row_groups') if k in reply}}
+            'column_row_metadata','column_column_metadata','column_grid_properties','column_row_groups','protections') if k in reply}}
         assert reply['gateGets']==0
         if reply['errors']:raise StateError(reply['errors'][0])
         return reply['outputs'][0]

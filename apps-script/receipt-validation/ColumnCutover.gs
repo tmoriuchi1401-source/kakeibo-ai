@@ -104,20 +104,47 @@ function receiptColumnCutoverStructure_(archive,source) {
     } else throw Error('column_cutover_structure');
   }
 }
+function receiptColumnRestoreRequests_(source,rows) {
+  const sid=source.properties.sheetId,g=source.properties.gridProperties,s=rows.sheetStructure;
+  const tags=s.developerMetadata || [],groups=s.rowGroups || [],expected=receiptColumnGroups_(sid,rows,true).filter(r=>r.addDimensionGroup).map(r=>r.addDimensionGroup.range);
+  if(tags.length!==rows.columnBindings.size || tags.some(d=>d.metadataKey!==REVIEW_COLUMN_METADATA || ![...rows.columnBindings.values()].includes(d.metadataId)) ||
+     groups.length!==expected.length || (s.columnGroups || []).length || groups.some(x=>x.depth!==1 || !expected.some(r=>receiptCanonical_(r)===receiptCanonical_(x.range))))
+    throw Error('column_restore_structure_changed');
+  const out=[...[...rows.columnBindings.values()].sort((a,b)=>a-b).map(metadataId=>({deleteDeveloperMetadata:{dataFilter:{developerMetadataLookup:{metadataId}}}})),
+    ...groups.map(x=>({deleteDimensionGroup:{range:x.range}})),
+    {repeatCell:{range:{sheetId:sid,startRowIndex:0,endRowIndex:g.rowCount,startColumnIndex:0,endColumnIndex:g.columnCount},cell:{},fields:REVIEW_COLUMN_CELL_FIELDS.join(',')}},
+    ...source.cells];
+  for(const [dimension,values] of [['ROWS',source.row_metadata],['COLUMNS',source.column_metadata]]) {
+    let start=0;
+    const writable=value=>Object.fromEntries(['pixelSize','hiddenByUser'].filter(k=>Object.prototype.hasOwnProperty.call(value,k)).map(k=>[k,value[k]]));
+    while(start<values.length) {
+      const properties=writable(values[start]);let end=start+1;
+      while(end<values.length && receiptCanonical_(writable(values[end]))===receiptCanonical_(properties))end++;
+      out.push({updateDimensionProperties:{range:{sheetId:sid,dimension,startIndex:start,endIndex:end},properties,fields:'pixelSize,hiddenByUser'}});start=end;
+    }
+  }
+  for(const guard of source.sheet_metadata.protectedRanges || [])out.push({updateProtectedRange:{
+    protectedRange:Object.fromEntries(['protectedRangeId','range','unprotectedRanges'].filter(k=>Object.prototype.hasOwnProperty.call(guard,k)).map(k=>[k,guard[k]])),fields:'range,unprotectedRanges'}});
+  for(const group of [...(source.sheet_metadata.rowGroups || []),...(source.sheet_metadata.columnGroups || [])].sort((a,b)=>a.depth-b.depth))
+    out.push({addDimensionGroup:{range:group.range}},{updateDimensionGroup:{dimensionGroup:group,fields:'collapsed'}});
+  out.push({updateSheetProperties:{properties:{sheetId:sid,gridProperties:{frozenRowCount:g.frozenRowCount || 0,frozenColumnCount:g.frozenColumnCount || 0}},fields:'gridProperties.frozenRowCount,gridProperties.frozenColumnCount'}});
+  return out;
+}
 function receiptHostedColumnCutover(command) {
   const action='column_cutover';receiptHostedTrace_(action,'before_lock');
   const result=receiptSheetsLocked_(()=>{
     receiptHostedTrace_(action,'locked');
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     if(!command || !purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
-       !['pause','apply','finish','resume'].includes(command.action) ||
+       !['pause','apply','finish','resume','restore_pause','restore','restore_finish','restore_resume'].includes(command.action) ||
        !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) || !/^[a-f0-9]{64}$/.test(command.payload_sha256))
       throw Error('column_cutover_requires_off');
-    const fence='column_cutover:'+command.record_digest;
-    const pause=command.action==='pause',resume=command.action==='resume',off=[null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED));
-    if(pause? !c.enabled || props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true' || props.getProperty(REVIEW_STOP) || receiptColumnActive_():
-       resume? c.enabled || !off || props.getProperty(REVIEW_STOP) || !receiptColumnActive_():
-       c.enabled || !off || (command.action==='apply'?!!props.getProperty(REVIEW_STOP) || receiptColumnActive_():props.getProperty(REVIEW_STOP)!==fence || !receiptColumnActive_()))throw Error('column_cutover_fence');
+    const restoring=command.action.startsWith('restore'),fence=(restoring?'column_restore:':'column_cutover:')+command.record_digest;
+    const pause=['pause','restore_pause'].includes(command.action),resume=['resume','restore_resume'].includes(command.action),off=[null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED));
+    const columnExpected=restoring?!['restore_finish','restore_resume'].includes(command.action):!['pause','apply'].includes(command.action);
+    if(receiptColumnActive_()!==columnExpected || (pause? !c.enabled || props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true' || props.getProperty(REVIEW_STOP):
+       resume? c.enabled || !off || props.getProperty(REVIEW_STOP):
+       c.enabled || !off || (['apply','restore'].includes(command.action)?!!props.getProperty(REVIEW_STOP):props.getProperty(REVIEW_STOP)!==fence)))throw Error('column_cutover_fence');
     receiptHostedTrace_(action,'read_native');
     const response=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
@@ -126,7 +153,8 @@ function receiptHostedColumnCutover(command) {
     if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('column_cutover_archive_unknown');
     const root=JSON.parse(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],state=root.receipt_hosted_v1;
     receiptHostedTrace_(action,'read_native_done');
-    if(root.manifest?.owner_email!==c.owner_email || !operation || operation.phase!==({pause:'started',apply:'started',finish:'verified',resume:'restart_started'})[command.action] ||
+    if(root.manifest?.owner_email!==c.owner_email || !operation || operation.phase!==({pause:'started',apply:'started',finish:'verified',resume:'restart_started',
+       restore_pause:'restore_started',restore:'restore_started',restore_finish:'restore_verified',restore_resume:'restore_restart_started'})[command.action] ||
        receiptSheetsHash_(receiptCanonical_(operation.config))!==command.record_digest || state?.enabled!==true ||
        state.financial_write_enabled!==false || state.stopped!==false || !state.records || Array.isArray(state.records) || !state.requests || Array.isArray(state.requests) ||
        Object.values(state.requests).some(r=>r.state==='started' || r.posting && r.posting.phase!=='complete'))throw Error('column_cutover_native_binding');
@@ -139,14 +167,35 @@ function receiptHostedColumnCutover(command) {
        receiptSheetsHash_(receiptCanonical_(archive.catalog_rows))!==config.catalog_digest ||
        receiptSheetsHash_(receiptCanonical_(archive.request_rows))!==config.requests_digest)throw Error('column_cutover_archive_binding');
     if(!['already_off','pause_and_resume'].includes(config.receiver_lifecycle) || (pause || resume) && config.receiver_lifecycle!=='pause_and_resume' || props.getProperty('RECEIPT_GITHUB_TOKEN')!==null)throw Error('column_cutover_lifecycle');
+    if(restoring && (operation.readback?.verified!==true || operation.restoration?.approval?.record_digest!==command.record_digest ||
+       typeof operation.restoration.approval.approval_reference!=='string' || !operation.restoration.approval.approval_reference || operation.restoration.complete))
+      throw Error('column_restore_not_completed_cutover');
     const ss=SpreadsheetApp.openById(c.spreadsheet_id),sheet=ss.getSheetByName('確認'),ports=receiptReviewPorts_(c);
     if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email))throw Error('column_cutover_editors_changed');
     if(sheet.getSheetId()!==source.properties.sheetId || archive.record.sheet_id!==sheet.getSheetId() ||
        receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) ||
        receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))throw Error('column_cutover_history_changed');
     if(pause) {
+      if(restoring)receiptColumnRestoreInputs_(ss,ports,archive);
       receiptReviewRegistrationDisableCore_();receiptReviewStopCore_();
       return {record_digest:command.record_digest,receiver_paused:true,financial_write_count:0};
+    }
+    if(restoring) {
+      if(command.action==='restore') {
+        const rows=receiptColumnRestoreInputs_(ss,ports,archive),requests=receiptColumnRestoreRequests_(source,rows);
+        props.setProperty(REVIEW_STOP,fence);receiptHostedTrace_(action,'write');receiptReviewSendRequests_(requests,c);
+        props.deleteProperty(REVIEW_COLUMN_PROPERTY);receiptHostedTrace_(action,'write_done');
+        if(receiptCanonical_(receiptColumnLegacyBackup_(c).source)!==receiptCanonical_(source))throw Error('column_restore_readback_unknown');
+        return {record_digest:command.record_digest,cases:archive.cases.length,financial_write_count:0};
+      }
+      if(operation.restoration.readback?.verified!==true || receiptCanonical_(receiptColumnLegacyBackup_(c).source)!==receiptCanonical_(source))
+        throw Error('column_restore_readback_unknown');
+      if(resume) {
+        receiptReviewRegistrationEnableCore_();receiptHostedStartCore_();
+        return {record_digest:command.record_digest,receiver_resumed:true,financial_write_count:0};
+      }
+      props.deleteProperty(REVIEW_STOP);
+      return {record_digest:command.record_digest,verified:true,financial_write_count:0};
     }
     if(command.action==='finish' || resume) {
       if(operation.readback?.verified!==true)throw Error('column_cutover_readback_missing');
@@ -193,4 +242,10 @@ function receiptHostedColumnCutover(command) {
     return {record_digest:command.record_digest,cases:archive.cases.length,financial_write_count:0};
   });
   receiptHostedTrace_(action,'after_lock');return result;
+}
+function receiptColumnRestoreInputs_(ss,ports,archive) {
+  const rows=receiptColumnVerifyControls_(ss,ports),byId=new Map(rows.filter(r=>r[0]).map(r=>[r[0],r])),inputs=row=>row?.filter((_,i)=>![4,5,6].includes(i));
+  if(byId.size!==archive.cases.length || archive.cases.some(x=>receiptCanonical_(inputs(byId.get(x.entry.case_id)) || null)!==receiptCanonical_(inputs(x.logical))))
+    throw Error('column_restore_new_input_or_state');
+  return rows;
 }
