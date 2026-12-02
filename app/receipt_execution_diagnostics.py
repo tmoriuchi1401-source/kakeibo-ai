@@ -12,7 +12,7 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'receipt_hosted.py', 'receipt_hosted_review.py', 'receipt_purpose_owner.py',
     'receipt_hosted_writer.py', 'receipt_legacy_posting.py', 'pdf_intake_production.py',
     'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',
-    'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py'})
+    'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py','receipt_manual_posting.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
 RPC_ERRORS=frozenset({'transport_timeout','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
 _current_phase = 'context'

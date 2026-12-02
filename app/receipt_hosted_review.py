@@ -37,11 +37,11 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated'}:
             raise StateError('receipt_review_command_forbidden')
         from .receipt_execution_diagnostics import mark
-        action=parameters[0].get('action') if function=='receiptHostedBackend' else None
-        mark('registration' if action in {'claim','writing','finish'} else 'owner')
+        action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
+        mark('registration' if action in {'claim','writing','finish','begin'} else 'owner')
         from requests.exceptions import Timeout
         try:
             response = self.session.post(
@@ -101,6 +101,10 @@ class OwnerReviewPort:
 
     def reconcile_validation(self, action, record, file_id, payload_sha256):
         return self._execute('receiptHostedReconcileValidation',[dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256)])
+
+    def post_validated(self, action, rid, file_id, payload_sha256):
+        return self._execute('receiptHostedPostValidated', [dict(action=action, request_id=rid,
+            file_id=file_id, payload_sha256=payload_sha256)])
 
 
 def _open_port(env, manifest, spreadsheet_id, folder_id):

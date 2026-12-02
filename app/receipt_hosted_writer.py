@@ -105,6 +105,12 @@ class NativeReceiptWriter:
         self.db, self.authority, self.clock = db, authority, clock
         self.readers = readers or LedgerReader(db)
 
+    def prepare_manual(self, entry, snapshot):
+        """Prepare only; the existing parent and durable intent gate apply."""
+        self.authority.check()
+        from .receipt_legacy_posting import prepare_manual
+        return prepare_manual(self.db, self.readers, entry, snapshot, stamp=self.clock())
+
     def prepare(self, parsed, source, link, *, legacy=None):
         self.authority.check()
         categories = self.db.categories()
@@ -202,10 +208,16 @@ class NativeReceiptWriter:
         if self.reconcile(plan)[0] != 'not_written':
             raise StateError('receipt_native_reconciliation_required')
         parsed = ReceiptResult.model_validate(plan['parsed'])
-        if (self.db.categories() != [tuple(c) for c in plan['categories']]
-                or not validate_receipt_result(parsed, self.db.categories())[0]):
+        categories = list(map(tuple, self.db.categories()))
+        if (categories != [tuple(c) for c in plan['categories']]
+                or not validate_receipt_result(parsed, categories)[0]):
             raise StateError('receipt_native_categories_changed')
-        fresh = legacy.prepare(self.db, self.readers, parsed, plan['source'], plan['legacy'], stamp=plan['stamp'])
+        if 'manual_entry' in plan or 'manual_snapshot' in plan:
+            if not {'manual_entry', 'manual_snapshot'} <= plan.keys():
+                raise StateError('receipt_legacy_plan_changed')
+            fresh = legacy.prepare_manual(self.db, self.readers, plan['manual_entry'], plan['manual_snapshot'], stamp=plan['stamp'])
+        else:
+            fresh = legacy.prepare(self.db, self.readers, parsed, plan['source'], plan['legacy'], stamp=plan['stamp'])
         if digest(fresh) != digest(plan):
             raise StateError('receipt_legacy_plan_changed')
         guard_failed = False

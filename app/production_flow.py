@@ -113,6 +113,11 @@ def command(source: str, *, apply: bool, canary_target: str = "", money_canary: 
 
 def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", money_canary: bool = False,
            amazon_catchup: bool = False) -> dict:
+    if source == 'receipts':
+        from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
+        if manual_posting(env) is not None:
+            env = scoped_environment(env)
+            if not apply:return preview_from_environment(env)
     if source=='receipts' and apply and env.get('GITHUB_ACTIONS')=='true' and not env.get('RECEIPT_CONFIRMATION_BINDING'):
         raise StateError('receipt_confirmation_binding_required')
     if source=='receipts' and apply and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
@@ -122,7 +127,9 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             # A fixed zero-write operator prepares its empty scan in the
             # existing authenticated parent, before that sanitizing boundary.
             from .receipt_validation_reconciliation import prepare_scan
-            scan=prepare_scan(prepared)
+            from .receipt_manual_posting import prepare_scan as prepare_manual_scan
+            scan=prepare_manual_scan(prepared)
+            if scan is None:scan=prepare_scan(prepared)
             if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)
             # Validate the intake contract before the ordinary receipt writer.
             if any(type(scan.get(key)) is not int or scan[key] < 0 for key in
@@ -360,7 +367,14 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
             raise StateError("production_ledger_required")
         if source=='receipts':
             from .receipt_purpose_owner import review_only_configuration
-            if review_only_configuration(env) is not None:
+            from .receipt_manual_posting import configuration as manual_posting, preflight as manual_preflight, execution_request
+            posting_plan = manual_posting(env)
+            if posting_plan is not None:
+                execution_request(env, posting_plan, apply=True)
+                from .receipt_confirmation_production import open_context
+                _, native, _, _ = open_context(env, False)
+                manual_preflight(native, posting_plan)  # GET-only before the financial parent reservation.
+            if posting_plan is None and review_only_configuration(env) is not None:
                 from hashlib import sha256
                 from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
                 prepared=dict(env,RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())
@@ -397,6 +411,10 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
 
 
 def validate_scope(args) -> None:
+    if args.scope in {'all', 'receipts', 'drive_receipts'}:
+        from .receipt_manual_posting import configuration as manual_posting
+        if manual_posting(os.environ) is not None and args.scope != 'drive_receipts':
+            raise StateError('receipt_manual_posting_scope_required')
     request=os.environ.get("CARD_EXPENSE_REQUEST","")
     if (args.scope=="card_expenses") != bool(request):
         raise StateError("card_expense_request_scope_required")

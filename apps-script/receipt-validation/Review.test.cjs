@@ -10,6 +10,7 @@ const props={getProperty:k=>properties[k]??null,getProperties:()=>clone(properti
 let locked=false,writes=0,gateGets=0,driveGets=0,captures=0,decorations=0,validationCount=0,restGets=0,spreadsheetReads=0;
 const diagnostics=[],traces=[],cache=new Map();
 const formulas=[],batches=[],hiddenColumns=[],clearedValidations=[],notes=[],checkboxes=[];
+const formulaCells=input.formula_cells?clone(input.formula_cells):null;
 let cases=clone(input.cases || [['case_id','source_id','source_version','source_sha256','case_json','case_digest','request_id']]);
 let requests=clone(input.requests || [['request_id','receipt_id','source_id','source_version','source_sha256','snapshot_json','snapshot_digest','status','validation_result','updated_at']]);
 let ui=clone(input.ui || []);
@@ -48,8 +49,8 @@ function sheet(name) {
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
       setDataValidation:()=>{validationCount++;},setFormulas:values=>formulas.push(...values[0]),
-      getFormula:()=>{const value=cached()[r-1]?.[c-1];return typeof value==='string' && value.startsWith('=')?value:'';},
-      setFormula:value=>{if(input.fault==='setup')throw Error('setup interrupted');formulas.push(value);if(input.persist_formulas)cached()[r-1][c-1]=value;},setValue:()=>{},
+      getFormula:()=>{const value=formulaCells?.[r+':'+c]??cached()[r-1]?.[c-1];return typeof value==='string' && value.startsWith('=')?value:'';},
+      setFormula:value=>{if(input.fault==='setup')throw Error('setup interrupted');formulas.push(value);if(formulaCells)formulaCells[r+':'+c]=value;if(input.persist_formulas)cached()[r-1][c-1]=value;},setValue:()=>{},
       setValues:values=>{if(name==='_receipt_tax_corrections' && r===1)tax=clone(values);
         else if(name==='_receipt_policy_reviews' && r===1)policy=clone(values);else throw Error('unexpected setup write');},
       clearDataValidations:()=>clearedValidations.push([r,c]),setNote:value=>notes.push([r,c,value])})};
@@ -92,6 +93,13 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       restGets++;
       if(options.method!=='get' || options.followRedirects!==false)throw Error('unsafe read HTTP');
       const query=new URL(url).searchParams,range=query.get('ranges');
+      const manual=/^'確認'!E([2-9][0-9]*):G\1$/.exec(range || '');
+      if(manual) {
+        const row=Number(manual[1]),values=[5,6,7].map(col=>({userEnteredValue:{formulaValue:
+          input.manual_formula_fault?'=synthetic_wrong_formula':formulaCells?.[row+':'+col]??ui[row-2]?.[col-1]??''}}));
+        return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
+          sheets:[{data:[{startRow:row-1,startColumn:4,rowData:[{values}]}]}]})};
+      }
       const match=/^'([^']+)'!A1:([A-Z]+)1000$/.exec(range || '');
       if(!match || !names.includes(match[1]))throw Error('unbounded or foreign range');
       const name=match[1],width=Array.from(match[2]).reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
@@ -174,6 +182,8 @@ for(const command of input.commands || []) {
     if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
     else if(command.action==='bootstrap')outputs.push(ctx.receiptHostedBootstrap(command.command));
     else if(command.action==='validation_reconcile')outputs.push(ctx.receiptHostedReconcileValidation(command.command));
+    else if(command.action==='manual_post')outputs.push(ctx.receiptHostedPostValidated(command.command));
+    else if(command.action==='manual_formulas')outputs.push([...ctx.receiptHostedManualTotalFormulas_(),ctx.receiptHostedDraftResultFormula_(command.entry)]);
     else if(command.action==='draft_reconcile')outputs.push(ctx.receiptHostedReconcileDrafts(command.command));
     else if(command.action==='hosted_start')outputs.push(ctx.receiptHostedStart());
     else if(command.action==='register') {
@@ -203,4 +213,4 @@ for(const command of input.commands || []) {
   } catch(error){errors.push(error.message);outputs.push(null);}
 }
 process.stdout.write(JSON.stringify({cases,requests,ui,ui_width:uiWidth(),tax,policy,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
-  hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads}));
+  hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,formula_cells:formulaCells??undefined}));

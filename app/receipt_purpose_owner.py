@@ -96,6 +96,12 @@ def stage_review_only_plan(runtime):
 
 
 def check_request(value, rid=None):
+    posting = value.get('posting') if type(value) is dict else None
+    if posting is not None:
+        if value.get('state') != 'complete':raise StateError('review_purpose_owner_request_invalid')
+        from .receipt_manual_posting import check_intent
+        check_intent(posting, value, rid)
+        value = {k: v for k, v in value.items() if k != 'posting'}
     try:
         if (set(value) not in (FIELDS,FIELDS|{'result'}) or value['schema'] != SCHEMA
                 or value['kind'] not in p.KINDS or value['state'] not in {'started','draft','complete'}
@@ -256,7 +262,7 @@ def make_legacy_hold(case):
         hold_reason='LEGACY_UNMAPPED_HOLD: '+','.join(case['reasons']))
 
 
-def open_services(settings, store, verify, env):
+def open_services(settings, store, verify, env, *, read_pacer=None):
     """Use existing bindings and read-only clients. No provisioning or Apply."""
     from .google_clients import read_only_sheets_service
     from .sheets import SheetsDB
@@ -268,7 +274,9 @@ def open_services(settings, store, verify, env):
     from .amazon_money_review import MoneyReviews
     cached={}
     def db():
-        if 'db' not in cached:cached['db']=ReadOnlyFinancialDB(SheetsDB(settings.spreadsheet_id,service=read_only_sheets_service()))
+        if 'db' not in cached:
+            options = dict(read_pacer=read_pacer, read_retry_base=20) if read_pacer is not None else {}
+            cached['db']=ReadOnlyFinancialDB(SheetsDB(settings.spreadsheet_id,service=read_only_sheets_service(), **options))
         return cached['db']
     def projection():
         if 'projection' not in cached:
