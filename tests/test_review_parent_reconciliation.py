@@ -165,3 +165,23 @@ def test_actual_operator_entry_preserves_existing_auth_and_never_constructs_prev
     # The historical folder is not a new ordinary inbox authorization.
     with pytest.raises(StateError,match='binding_required'):
         review.open_review(env,native.value['manifest'],settings.spreadsheet_id,settings.receipt_drive_folder_id)
+
+
+def test_unrelated_schedule_completion_requires_new_exact_approval_and_preserves_initial_failed_attempt(monkeypatch):
+    k,_=fixture(monkeypatch);initial=k['parent'].read();ledger=ProductionLedger(k['parent'],k['binding'])
+    ledger.begin('bank','d'*32);ledger.complete('bank',dict(written=0),0.1)
+    writes=k['parent'].writes
+    # Normal scheduled state movement never silently refreshes the old record.
+    with pytest.raises(StateError,match='parent_changed'):r.reconcile(**dict(k,apply=False))
+    assert k['parent'].writes==writes and k['native'].transport.writes==0
+    k['record']['parent_sha256']=sha256(k['parent'].read()).hexdigest()
+    k['record']['evidence_reference']=digest({key:v for key,v in k['record'].items() if key!='evidence_reference'})
+    assert r.reconcile(**dict(k,apply=False))['mode']=='preview'
+    assert base64.b64decode(k['record']['initial_parent_exact_b64'])==initial
+    # Even a self-consistent replacement record cannot substitute a new failed
+    # attempt for the initial attempt that the operator is meant to reconcile.
+    wrong=__import__('json').loads(initial);wrong['sources']['review_apply']['attempt']='e'*32
+    k['record']['initial_parent_exact_b64']=base64.b64encode(encoded(wrong)).decode()
+    k['record']['evidence_reference']=digest({key:v for key,v in k['record'].items() if key!='evidence_reference'})
+    with pytest.raises(StateError,match='initial_attempt_changed'):r.reconcile(**dict(k,apply=False))
+    assert k['parent'].writes==writes and k['native'].transport.writes==0
