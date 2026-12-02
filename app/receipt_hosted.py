@@ -47,7 +47,11 @@ class ReceiptOwner:
                 raise StateError('receipt_hosted_review_only_requires_financial_off')
         hashes = set()
         for sid, record in value['records'].items():
-            source_identity(record['source'])
+            if 'manual_posting_request' in record:
+                from .receipt_manual_posting import check_source_record
+                check_source_record(record, value['requests'])
+            else:
+                source_identity(record['source'])
             if (sid != record['source']['source_id'] or record['state'] not in STATES
                     or record['source']['sha256'] in hashes):
                 raise StateError('receipt_hosted_state_invalid')
@@ -71,7 +75,8 @@ class ReceiptOwner:
                     or len(record['snapshot_digest']) != 64):
                 raise StateError('receipt_hosted_request_invalid')
         if (value['stopped'] or any(r['state'] in BUSY for r in value['records'].values())
-                or any(r['state'] == 'started' for r in value['requests'].values())):
+                or any(r['state'] == 'started' or r.get('posting', {}).get('phase', 'complete') != 'complete'
+                       for r in value['requests'].values())):
             raise StateError('receipt_hosted_unknown_no_retry')
         return deepcopy(value)
 

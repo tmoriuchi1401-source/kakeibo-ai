@@ -196,10 +196,9 @@ function purposeReviewDecorate_(ss,number,e) {
       dropdown(start+7,['採用','除外']);
     }
     dropdown(97,['税込','税別','不明']);
-    const at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())';
-    sheet.getRange(number,5).setFormula('='+Array.from({length:8},(_,i)=>
-      'IF(AND('+at(10+i*9)+'<>"",'+at(17+i*9)+'="採用"),'+at(12+i*9)+',0)').join('+'));
-    sheet.getRange(number,6).setFormula('='+at(102)+'-'+at(5));
+    const totals=receiptHostedManualTotalFormulas_();
+    sheet.getRange(number,5).setFormula(totals[0]);
+    sheet.getRange(number,6).setFormula(totals[1]);
   }
   sheet.getRange(number,7).setFormula(purposeReviewResultFormula_(e));
   SpreadsheetApp.flush();

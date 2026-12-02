@@ -98,6 +98,12 @@ def receipts(settings, *, apply: bool) -> dict:
                 if not os.environ.get('RECEIPT_SCAN_PLAN'):raise RuntimeError('receipt_preflight_required')
                 scan_plan=json.loads(Path(os.environ['RECEIPT_SCAN_PLAN']).read_bytes())
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
+                from .receipt_manual_posting import configuration as manual_posting, run_from_environment as post_manual
+                if manual_posting(dict(os.environ)) is not None or scan_plan.get('manual_posting'):
+                    if (manual_posting(dict(os.environ)) is None or scan_plan.get('manual_posting') is not True
+                            or approved or multipage or scan_plan.get('hosted_receipts') is not True or scan_plan.get('review_only')):
+                        raise ValueError('receipt_manual_posting_scan_invalid')
+                    return post_manual(settings, dict(os.environ), apply=True)
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')

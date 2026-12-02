@@ -45,6 +45,14 @@ def without_incident_receipt_delta(path,source):
     The fixture captures the public reviewed main before this incident change.
     Unknown changes, including inside a declared block, fail this comparison.
     """
+    if path=='app/production_flow.py':
+        fixed=json.loads((ROOT/'tests/fixtures/receipt_manual_posting_shared_delta.json').read_text())
+        assert fixed['base_git_sha']=='560a3870aea2153eeb013a0930055212f2f3638e'
+        assert fixed['base_sha256']=='5e54fe4ffb1648163804fd93fda66a1dbd7e0208c581c16a97c954794f2462eb'
+        for block in fixed['blocks']:
+            assert source.count(block['after'])==1,'fixed manual receipt delta changed'
+            source=source.replace(block['after'],block['before'],1)
+        assert sha(source)==fixed['base_sha256'],'unreviewed main235 execution change'
     delta=json.loads((ROOT/'tests/fixtures/receipt_incident_shared_delta.json').read_text())[path]
     for block in delta['blocks']:
         assert source.count(block['after'])==1,'incident receipt-only delta changed'

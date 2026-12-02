@@ -1,37 +1,91 @@
-# Manual review and the existing native writer
+# Frozen manual requests and the existing financial writer
 
-`NativeReceiptWriter.prepare_manual(entry, snapshot)` prepares a financial plan
-from the existing frozen, native-purpose manual request. It reuses the manual
-item/category/privacy/tax/duplicate validator and `ReceiptConfirmation` planner.
-It does not recover historical AI output or replace its evidence. Corrected
-date, merchant and item values come from the separately bound owner snapshot.
+The ordinary factory remains native_apply=False. A separately approved,
+compressed review_manual_posting plan in the existing owner configuration
+selects a fixed manual-posting operation in the same workflow/receipt scope.
+It bounds one or two already validated nonmedical manual requests, their native
+file/preimage, exact entry/UUID/frozen row and expected accounting rows, write
+count, expense count, total and existing-payment link. It expires within 24 hours.
+Sheet edits and a zero-write result are not posting permission. Main/Hosted
+deployment, plan installation and financial execution require separate approval.
 
-The resulting plan uses the existing legacy update/append writer and exact
-ledger reconciliation. Receipt/import headers can be updated; item expenses
-can be appended. Existing expense rows, old judgments and unrelated values
-and formulas remain protected. An explicitly verified existing payment uses
-the existing linked plan: no extra expense and no change to its amount/category.
+## Same execution and ownership boundaries
 
-Apply requires the existing production parent's current private receipt attempt
-and the caller's exact durable intent. Before effects, the writer recreates the
-manual plan from the original entry/snapshot and fresh native accounting data.
-It repeats authority/intent/review checks before every scoped update or append.
-Partial outcomes stop; a second invocation cannot fill missing rows. A lost
-final response can succeed only through exact full-plan readback.
+The existing kakeibo-production concurrency group serializes all cooperating
+writers. Only the explicit financial path reserves the financial receipt parent;
+metadata-only READY-parent isolation is unchanged. A GET-only native preflight
+runs before this reservation. The parent prepares the existing scan without
+relaying owner credentials to the ordinary confirmation child. The existing
+receipt apply child retains owner/service-account capabilities; AI/Gmail/card/
+bank authority is removed. No AI pipeline, inbox scan or original action runs.
 
-This is an adapter development change, **not a financial activation**. The
-production factory still fixes `native_apply=False`; the installed review-only
-plan and `ReviewOnlyReceiptAuthority` still forbid financial apply. No Script,
-UI, credential, workflow, source action or production state changes here.
-Synthetic tests exercise the existing writer, normal/medical manual input,
-tax/discount items, same-payment linking, authority/input/category/native
-changes, partial delivery and final-response loss.
+Preview checks native/source/display/accounting evidence read-only in the parent
+and does not broaden preview subprocess credentials. Current main/validated,
+hosted runner, manual actor/attempt, expiry, existing owner/Script binding, native
+ACL, exact original bytes/version/owner/folder and PDF ownership are required.
 
-Remaining connection work must preserve one registration and its UUID/history.
-Already validated zero-write requests must not be re-claimed or resent to turn
-them into financial authority. The same owner must persist a separately
-authorized financial intent, independently revalidate the frozen input and
-source ownership, publish an unknown-count writing marker before finance, and
-publish completion only after exact readback. Existing financial approval and
-main/deployment gates remain required. Adapter tests alone do not demonstrate
-that production owner/result connection, real posting or iPhone acceptance.
+## One registration, durable intent, exact readback
+
+NativeReceiptWriter.prepare_manual reuses existing item/category/privacy/tax/
+discount/duplicate validation and the ReceiptConfirmation planner. Corrected
+values come from the frozen owner snapshot; historical analysis and judgments
+stay separate evidence. Existing receipt/import headers update, product and
+adjustment expenses append, and a verified same payment links without adding
+or changing its existing expense.
+
+Before finance, the same request gains a posting intent and the existing source
+records gains its writer_started reservation. No claim, UUID replacement,
+old-run resend or new store is used. The original validation request/result/row
+are retained. Script reads the exact native payload under its ScriptLock,
+rechecks case/input/source, and publishes a null-count writing marker for the
+same request. Each accounting mutation requires fresh parent/source/intent
+checks and the existing exact ledger-prefix reconciliation.
+
+Exact accounting readback permits native publishing evidence and the existing
+Script finish transition. Only confirmed display and another accounting
+readback permit native complete/source posted. Original privacy classification
+is preserved; manual judgment never relabels unknown/medical evidence AI-safe.
+Legacy reimport/confirmation/PDF paths therefore see the same source owner.
+
+Lost replies, partial writes, changed authority/source/input or expiry preserve
+parent/native/Script fences. There is no replay or gap filling. Python's exact
+numeric plan JSON is retained and hashed as text for Script verification;
+quantity 1.0 must not silently become a different JSON digest for 1.
+
+## Scheduled updates while approval is pending
+
+The target/native snapshot and expected accounting rows stay fixed. Global
+accounting evidence and the current READY parent are observed after acquiring
+the common lock. The complete exact writer plan is prepared and archived there.
+A preceding legitimate card append does not invalidate an unrelated target;
+those old card rows remain protected by strict prefix/readback checks. Target,
+native, source or input changes still stop. No approval wait holds the lock,
+no schedule is turned off, and Drive read/write/read is not treated as CAS.
+The earlier v1 reconciliation operator keeps its strict fixed hashes.
+
+## Display totals and rollout gates
+
+The same tab/eight slots remain. E/F formulas add only the existing narrowly
+validated printed external tax: eight adopted positive-integer product amounts,
+one category, no specified allocation target, nonmedical/exclusive tax, exactly
+one complete printed-tax clause, matching net/rate/floor-tax/gross/payment.
+Invalid clauses do not hide a difference. F is payment minus displayed total.
+No sheet, column or registration is added. Input/machine/history cells remain.
+The linked completion label states no extra expense.
+
+A source/case-bound owner function updates only existing E:G formulas under
+its own marker and reads the exact formulas independently over REST. Before
+finance, the actual Script/formulas and Google-calculated E=payment/F=0 must
+pass read-only inspection. A failed display readback retains its marker.
+
+Synthetic memory Script/fault tests and modeled parent/child tests are not
+live grant, Google formula-engine, financial canary or iPhone acceptance proof.
+Deployment first applies the approved display-only update, independently checks
+it, runs the existing Cloud preview, then executes the approved plan once.
+The existing successful drive_receipts finish also orders expense/income rows
+by date and refreshes the existing projection/daily display when required.
+Approval and readback must include that existing tail: row contents/formulas
+stay attached to stable IDs, new expense rows are exactly the approved items,
+and source readback is archived before physical row hints are released.
+Medical/PDF/correction/money financial activation, recurring receipt activation,
+legacy retirement and deletion remain outside this fixed manual canary.

@@ -77,7 +77,7 @@ def test_legacy_output_is_captured_and_ai_key_only_goes_to_receipt_apply(monkeyp
     for source in ("amazon", "receipts", "bank", "aupay_card"):
         for apply in (False, True):
             flow.invoke(source, apply=apply, env={"GEMINI_API_KEY": "synthetic", "GITHUB_STEP_SUMMARY": "forbidden",
-                                                "GOOGLE_RECEIPT_OWNER_TOKEN_JSON": "synthetic-owner-token"})
+                                                "GOOGLE_RECEIPT_OWNER_TOKEN_JSON": '{"refresh_token":"synthetic-owner-token"}'})
             args, kwargs = seen[-1]
             assert kwargs["capture_output"]
             assert "GITHUB_STEP_SUMMARY" not in kwargs["env"]

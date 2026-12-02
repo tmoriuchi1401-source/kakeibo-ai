@@ -22,6 +22,9 @@ REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
     # Receipt-only operator scan before the unchanged credential boundary.
     # Exact fixed delta reverses to the reviewed bank/card control flow.
     'd0cda471c8cdd1c1abb89fc0c07f0bc40326bf3a4fb9230737058168756187ec',
+    # Receipt-only fixed manual-posting path; exact reversal to approved main
+    # is enforced by test_review_bank_boundary. No bank authority is added.
+    '2d625fc79ba9716750ff2c503999020c4b2bd4153a55e602b6ece767c54f2172',
     # Receipt incident candidate: bounded diagnostics/metadata/operator branch.
     # Fixed receipt-only blocks reverse to approved main; bank/card remainder
     # is byte-exact. Inclusion is not main/state/financial activation approval.

@@ -284,8 +284,10 @@ changes still stop before effects. Preserve every target-related fixed field
 and archive both the approval digest and execution observation in the existing
 receipt store. Do not treat the Drive read/write/read store as atomic CAS.
 
-This is a design proposal, not an implemented v2 selector or permission to
-replace v1 hashes. Its approval/schema and full-launch concurrency regression
-must be reviewed before activation. The existing exact checks stay in place.
+The existing v1 reconciliation hashes stay unchanged. A separately reviewed
+[fixed manual-posting selector](receipt-manual-native-connection.md) implements
+target-bound approval and fresh global evidence inside the common lock for
+already validated nonmedical manual entries. This does not replace v1 or
+authorize activation; its fixed deployment/financial approval remains separate.
 Actions concurrency does not serialize direct external edits: fresh source,
 native and input checks plus the existing ScriptLock are still required.
