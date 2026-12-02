@@ -127,7 +127,7 @@ def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
         financial_write_requests=0,old_attempt_archived=True,automatic_resume=False)
 
 
-def financial_observation(settings,sheets):
+def financial_observation(settings,sheets,*,include_values=False):
     """Existing bounded seven-table values/formulas/metadata, GET-only."""
     meta=sheets.spreadsheets().get(spreadsheetId=settings.spreadsheet_id,
         fields='spreadsheetId,properties,sheets(properties)').execute(num_retries=0)
@@ -148,7 +148,8 @@ def financial_observation(settings,sheets):
         for offset in range(0,len(ranges),8):
             values[render]+=sheets.spreadsheets().values().batchGet(spreadsheetId=settings.spreadsheet_id,
                 ranges=ranges[offset:offset+8],valueRenderOption=render,dateTimeRenderOption='SERIAL_NUMBER').execute(num_retries=0)['valueRanges']
-    return dict(financial_sha256=digest(values),financial_metadata_sha256=digest(meta))
+    observation=dict(financial_sha256=digest(values),financial_metadata_sha256=digest(meta))
+    return dict(observation,values=values,metadata=meta) if include_values else observation
 
 
 def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
@@ -177,9 +178,10 @@ def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
         ui_sha256=digest(dict(grid=grid,catalog=catalog,metadata=book_metadata)),sources=sources)
 
 
-def execution_guard(env,record,github):
+def execution_guard(env,record,github,*,failed_event='workflow_dispatch'):
     """Fresh main/run/concurrency checks inside the existing common lock."""
     from .production_flow import verify_execution_boundary
+    require(failed_event in {'workflow_dispatch','schedule'},'receipt_reconciliation_failed_run_changed')
     head=env.get('GITHUB_SHA','');verify_execution_boundary(env,head)
     repository='tmoriuchi1401-source/kakeibo-ai'
     path='.github/workflows/kakeibo-production.yml'
@@ -197,7 +199,7 @@ def execution_guard(env,record,github):
         'receipt_reconciliation_run_changed')
     failed=github.get('actions/runs/'+str(record['failed_run']))
     require(failed['head_sha']==record['failed_sha'] and failed['path']==path and failed['run_attempt']==1
-        and failed['event']=='workflow_dispatch' and failed['status']=='completed' and failed['conclusion']=='failure',
+        and failed['event']==failed_event and failed['status']=='completed' and failed['conclusion']=='failure',
         'receipt_reconciliation_failed_run_changed')
     for status in ('in_progress','queued','waiting','pending','requested'):
         runs=github.get('actions/runs?status='+status+'&per_page=100')
@@ -235,7 +237,11 @@ def run_from_environment(env,*,apply):
 
 def _run_from_environment(env,*,apply):
     """Receipt-confirmation operator branch; no source rerun or financial client."""
-    record=validate_record(configuration(env))
+    selected=configuration(env)
+    from . import review_parent_reconciliation as review_recovery
+    if type(selected) is dict and selected.get('schema')==review_recovery.SCHEMA:
+        return review_recovery.run_from_environment(env,apply=apply)
+    record=validate_record(selected)
     from .aupay_card_window_preview import GitHub
     from .receipt_purpose_owner import review_only_configuration
     from .receipt_confirmation_production import open_context
