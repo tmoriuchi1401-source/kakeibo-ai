@@ -7,8 +7,7 @@ function receiptReviewColumn_(number) {
   while(number>0){number--;result=String.fromCharCode(65+number%26)+result;number=Math.floor(number/26);}
   return result;
 }
-function receiptReviewFormulas_(taxCorrections=false,policyReviews=false) {
-  const at=col=>'INDEX('+col+':'+col+',ROW())';
+function receiptReviewFormulas_(taxCorrections=false,policyReviews=false,at=col=>'INDEX('+col+':'+col+',ROW())') {
   const terms=Array.from({length:8},(_,i)=>{
     const start=10+9*i;
     return 'IF(AND('+at(receiptReviewColumn_(start))+'<>"",'+at(receiptReviewColumn_(start+7))+'="採用"),'+at(receiptReviewColumn_(start+2))+',0)';
@@ -89,6 +88,7 @@ function receiptReviewHideConfirmationColumns_(sheet) {
   sheet.hideColumns(98);
 }
 function receiptReviewPrepare() {
+  receiptColumnRequireLegacy_();
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_();
     if(c.enabled)throw Error('review_prepare_requires_disabled');

@@ -37,7 +37,7 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover'}:
             raise StateError('receipt_review_command_forbidden')
         from .receipt_execution_diagnostics import mark
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
@@ -105,6 +105,10 @@ class OwnerReviewPort:
     def post_validated(self, action, rid, file_id, payload_sha256):
         return self._execute('receiptHostedPostValidated', [dict(action=action, request_id=rid,
             file_id=file_id, payload_sha256=payload_sha256)])
+
+    def cutover_columns(self,action,record_digest,file_id,payload_sha256):
+        return self._execute('receiptHostedColumnCutover',[dict(action=action,record_digest=record_digest,
+            file_id=file_id,payload_sha256=payload_sha256)])
 
 
 def _open_port(env, manifest, spreadsheet_id, folder_id):

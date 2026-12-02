@@ -14,6 +14,7 @@ from uuid import uuid4
 from .drive_run_state import StateError
 from .page_receipt_model import digest
 from .receipt_review_cases import request_id
+from .receipt_review_layout import MAX_ITEMS, LEGACY_ITEMS
 
 SCHEMA = 'receipt-review-purpose-v1'
 WIDTH = 112
@@ -40,6 +41,8 @@ HOLD_LABELS = {
     'native_source_revision_hold':'原本版が変わったため保留（登録不可）',
     'native_pdf_connection_and_source_version_required':'PDFの原本版・既存認証接続を確認待ち（登録不可）',
     'native_pdf_complete_page_inventory_required':'PDFの全ページ対応を確認待ち（登録不可）',
+    'native_pdf_registration_owner_binding_required':'PDFの原本所有者と既存受付の対応を確認待ち（登録不可）',
+    'native_pdf_unit_item_connection_required':'PDFの商品別入力・既存記帳接続を確認待ち（登録不可）',
 }
 
 
@@ -172,20 +175,24 @@ def make_row(entry):
 
 def snapshot_from_row(row, entry):
     check_case(entry)
+    from .receipt_review_layout import WIDTH as COLUMN_WIDTH, expand, item_values
+    expanded=type(row) is list and len(row)==COLUMN_WIDTH
     if entry['hold_reason']:
         raise StateError('review_purpose_display_only_hold')
-    expected = make_row(entry)
+    expected = expand(make_row(entry),entry) if expanded else make_row(entry)
     editable = KINDS[entry['kind']][3]
     inputs_at = {COLUMNS[name] for name in editable} | {7}
     if entry['kind']=='legacy_manual':inputs_at |= set(range(9,81)) | {96}
-    if (type(row) is not list or len(row) != WIDTH or row[8] != 'register:'+entry['request_id']
-            or any(row[n] != expected[n] for n in range(WIDTH) if n not in inputs_at | ({4,5,6,8} if entry['kind']=='legacy_manual' else {6,8}))
-            or any(not (literal(row[n]) or entry['kind']=='legacy_manual' and n in range(17,81,9) and type(row[n]) is bool) for n in inputs_at)):
+    if expanded and entry['kind']=='legacy_manual':inputs_at |= set(range(WIDTH,COLUMN_WIDTH))
+    if (type(row) is not list or len(row) != len(expected) or row[8] != 'register:'+entry['request_id']
+            or any(row[n] != expected[n] for n in range(len(expected)) if n not in inputs_at | ({4,5,6,8} if entry['kind']=='legacy_manual' else {6,8}))
+            or any(not (literal(row[n]) or entry['kind']=='legacy_manual' and
+                (n in range(17,81,9) or expanded and n>=WIDTH and (n-WIDTH)%9==8) and type(row[n]) is bool) for n in inputs_at)):
         raise StateError('review_purpose_row_binding_invalid')
     inputs = {name: json_number(row[COLUMNS[name]]) for name in editable}
     inputs['note'] = row[7]
     if entry['kind']=='legacy_manual':
-        inputs.update(items=[json_number(v) for v in row[9:81]],tax_mode=row[96])
+        inputs.update(items=[json_number(v) for v in item_values(row)],tax_mode=row[96])
     return dict(schema=SCHEMA,case_id=entry['case_id'],source=deepcopy(entry['source']),
                 purpose=entry['purpose'],native_ref=deepcopy(entry['native_ref']),baseline_digest=entry['baseline_digest'],
                 input_version=digest(inputs),inputs=inputs)
@@ -202,7 +209,7 @@ def validate_snapshot(snapshot, entry):
             or any(snapshot.get(k) != entry[k] for k in ('schema','case_id','source','purpose','native_ref','baseline_digest'))
             or type(snapshot.get('inputs')) is not dict or set(snapshot['inputs']) != names
             or any(not literal(v) for k,v in snapshot['inputs'].items() if not (manual and k=='items'))
-            or manual and (type(snapshot['inputs']['items']) is not list or len(snapshot['inputs']['items'])!=72
+            or manual and (type(snapshot['inputs']['items']) is not list or len(snapshot['inputs']['items']) not in (LEGACY_ITEMS*9, MAX_ITEMS*9)
                 or any(not (literal(v) or n%9==8 and type(v) is bool) for n,v in enumerate(snapshot['inputs']['items'])))
             or snapshot['input_version'] != digest(snapshot['inputs'])):
         raise StateError('review_purpose_snapshot_invalid')

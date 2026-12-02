@@ -127,11 +127,10 @@ def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
         financial_write_requests=0,old_attempt_archived=True,automatic_resume=False)
 
 
-def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
-    """Only GETs and the existing read-only owner status RPC."""
+def financial_observation(settings,sheets):
+    """Existing bounded seven-table values/formulas/metadata, GET-only."""
     meta=sheets.spreadsheets().get(spreadsheetId=settings.spreadsheet_id,
         fields='spreadsheetId,properties,sheets(properties)').execute(num_retries=0)
-    require(digest(meta)==record['financial_metadata_sha256'],'receipt_reconciliation_snapshot_changed')
     props={s['properties']['title']:s['properties'] for s in meta['sheets']}
     require(TABLES<=props.keys(),'receipt_reconciliation_snapshot_changed')
     ranges=[]
@@ -149,6 +148,13 @@ def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
         for offset in range(0,len(ranges),8):
             values[render]+=sheets.spreadsheets().values().batchGet(spreadsheetId=settings.spreadsheet_id,
                 ranges=ranges[offset:offset+8],valueRenderOption=render,dateTimeRenderOption='SERIAL_NUMBER').execute(num_retries=0)['valueRanges']
+    return dict(financial_sha256=digest(values),financial_metadata_sha256=digest(meta))
+
+
+def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
+    """Only GETs and the existing read-only owner status RPC."""
+    financial=financial_observation(settings,sheets)
+    require(financial['financial_metadata_sha256']==record['financial_metadata_sha256'],'receipt_reconciliation_snapshot_changed')
     # The owner review book deliberately need not be shared with the financial
     # service account. Reuse its existing owner transport, GET-only here.
     grid=owner.review_grid();book_metadata=owner.book_metadata();catalog=owner.catalog()
@@ -167,7 +173,7 @@ def observation(settings,env,record,reader,sheets,owner,*,expected_stop=False):
         require(sha256(data).hexdigest()==source['sha256Checksum']
             and reader.files().get(fileId=sid,fields=fields).execute(num_retries=0)==a,'receipt_reconciliation_source_changed')
         sources.append(a)
-    return dict(financial_sha256=digest(values),financial_metadata_sha256=digest(meta),
+    return dict(**financial,
         ui_sha256=digest(dict(grid=grid,catalog=catalog,metadata=book_metadata)),sources=sources)
 
 

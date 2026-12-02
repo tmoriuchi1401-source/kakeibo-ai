@@ -1,8 +1,8 @@
 """PR-B ordinary receipt review. No accounting DB, posting, or source moves.
 
-The hidden case catalog is immutable evidence, not editable UI. Eight ordinary
-cell groups stay on the adopted single case row. Amounts are LINE amounts,
-independent of quantity; included tax is never added a second time.
+The hidden catalog is immutable evidence. Historical eight-slot snapshots stay
+unchanged; the approved column adapter captures forty slots for new requests.
+Amounts are LINE amounts, independent of quantity; included tax is not re-added.
 """
 from copy import deepcopy
 from dataclasses import replace
@@ -25,9 +25,9 @@ def request_id(value):
 from .receipt_sheets_source import checked_source
 from .reconciliation import parse_import_rows
 
-MAX_ITEMS = 8
-MACHINE_START = 9 + 9 * MAX_ITEMS
-WIDTH = MACHINE_START + 4 + MAX_ITEMS + 3 + 2
+from .receipt_review_layout import MAX_ITEMS, LEGACY_ITEMS, WIDTH as COLUMN_WIDTH, item_offset, item_values, item_keys, expand
+MACHINE_START = 9 + 9 * LEGACY_ITEMS
+WIDTH = MACHINE_START + 4 + LEGACY_ITEMS + 3 + 2
 SCHEMA = "receipt-review-b1"
 APPROVAL_METHOD = "register_all_displayed_v1"
 APPROVAL_EVIDENCE = "登録による表示内容の一括承認（原本の目視確認・本人認証を証明しない）"
@@ -76,8 +76,8 @@ def check_case(entry):
     tx = parse_import_rows([row])[0]
     if verified_candidate_range(tx, list(enumerate(entry["candidate_rows"], 2))) is None:
         raise ValueError("case_candidate_mismatch")
-    wanted = [r[0] for r in entry["candidate_rows"][:MAX_ITEMS]]
-    wanted += ["new:" + digest([entry["case_id"], i])[:24] for i in range(len(wanted), MAX_ITEMS)]
+    wanted = [r[0] for r in entry["candidate_rows"][:LEGACY_ITEMS]]
+    wanted += ["new:" + digest([entry["case_id"], i])[:24] for i in range(len(wanted), LEGACY_ITEMS)]
     if entry["slots"] != wanted or entry["baseline_digest"] != digest({k:v for k,v in entry.items()
             if k not in {"request_id", "baseline_digest"}}):
         raise ValueError("case_binding_invalid")
@@ -93,8 +93,8 @@ def make_case(source, import_row, candidates, categories, rules=()):
     for candidate in candidates:
         candidate[5] = receipt_quantity(candidate[5])
     cid = "receipt:" + source["source_id"]
-    slots = [r[0] for r in candidates[:MAX_ITEMS]]
-    slots += ["new:" + digest([cid, i])[:24] for i in range(len(slots), MAX_ITEMS)]
+    slots = [r[0] for r in candidates[:LEGACY_ITEMS]]
+    slots += ["new:" + digest([cid, i])[:24] for i in range(len(slots), LEGACY_ITEMS)]
     entry = dict(schema=SCHEMA, case_id=cid, source=deepcopy(source), import_row=deepcopy(import_row),
         candidate_rows=deepcopy(candidates), categories=[list(c) for c in categories], rules=deepcopy(list(rules)),
         request_id=str(uuid4()), slots=slots)
@@ -109,18 +109,20 @@ def machine(entry):
             entry["request_id"], "1", entry["baseline_digest"]]
 
 
-def make_row(entry):
+def make_row(entry, *, capacity=LEGACY_ITEMS):
     check_case(entry)
+    if capacity == MAX_ITEMS:return expand(make_row(entry), entry)
+    if capacity != LEGACY_ITEMS:raise ValueError('capacity_exceeded')
     # No silent truncation: over-capacity cases are visible but cannot register.
     originals = preview(entry, [])["original_items"]
     total = sum(i["amount"] for i in originals)
-    state = "保留：商品数上限8件" if len(originals) > MAX_ITEMS else "編集中・未登録"
+    state = "保留：商品数上限8件" if len(originals) > LEGACY_ITEMS else "編集中・未登録"
     row = [entry["case_id"], "一般", "https://drive.google.com/file/d/" + entry["source"]["source_id"] + "/view",
            entry["import_row"][6], total, entry["import_row"][6]-total, state, "", "ready:"+entry["request_id"]]
-    for old in originals[:MAX_ITEMS]:
+    for old in originals[:LEGACY_ITEMS]:
         row += [old["name"], receipt_quantity(old["quantity"]), old["amount"], *(old["category"] or ["", ""]),
                 LABELS[old["kind"]], "指定なし", "採用", False]
-    for _ in range(len(originals), MAX_ITEMS):
+    for _ in range(len(originals), LEGACY_ITEMS):
         row += ["", "", "", "", "", "商品", "指定なし", "採用", False]
     row += machine(entry) + ["不明", False]  # tax handling, source-total confirmation
     assert len(row) == WIDTH
@@ -130,6 +132,9 @@ def make_row(entry):
 def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
     """Capture registration approval; None only rebuilds pre-existing snapshots."""
     check_case(entry)
+    capacity = MAX_ITEMS if type(row) is list and len(row) == COLUMN_WIDTH else LEGACY_ITEMS
+    flat_items = item_values(row) if type(row) is list and len(row) in (WIDTH,112,COLUMN_WIDTH) else []
+    if capacity == MAX_ITEMS:row = row[:112]
     if type(row) is list and len(row) == 112:
         from .receipt_review_purposes import ordinary_row
         row = ordinary_row(row)
@@ -142,12 +147,12 @@ def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
             or row[8] != "register:" + entry["request_id"]):
         raise ValueError("row_binding_invalid")
     originals = preview(entry, [])["original_items"]
-    if len(originals) > MAX_ITEMS:
+    if len(originals) > capacity:
         raise ValueError("capacity_exceeded")
     binding = digest([entry["case_id"], entry["source"]])
     items = []
-    for i, key in enumerate(entry["slots"]):
-        name, qty, amount, major, minor, kind, target, mode, confirmed = row[9+i*9:18+i*9]
+    for i, key in enumerate(item_keys(entry,capacity)):
+        name, qty, amount, major, minor, kind, target, mode, confirmed = flat_items[i*9:i*9+9]
         old = next((x for x in originals if x["item_id"] == key), None)
         if not old and name in (None, "") and qty in (None, "") and amount in (None, ""):
             if (major not in (None, "") or minor not in (None, "") or kind not in (None, "", "商品")
@@ -161,7 +166,7 @@ def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
             confirmed = True
         elif type(confirmed) is not bool or not confirmed:
             raise ValueError("original_check_required")
-        if kind not in LABELS.values() or target not in [None, "", "指定なし", *[f"商品{j}" for j in range(1,MAX_ITEMS+1)]]:
+        if kind not in LABELS.values() or target not in [None, "", "指定なし", *[f"商品{j}" for j in range(1,capacity+1)]]:
             raise ValueError("item_controls_invalid")
         items.append(dict(_item_id=key, _binding=binding, name=name, quantity=receipt_quantity(qty) if name else qty, amount=amount,
             category=[major,minor] if major or minor else None, kind={v:k for k,v in LABELS.items()}[kind],
@@ -198,23 +203,27 @@ def validate_snapshot(snapshot, entry):
     if set(snapshot) != {"schema","case_id","source","baseline_digest","input_version","inputs","operations"}:
         raise ValueError("snapshot_invalid")
     inputs = snapshot["inputs"]
+    capacity = len(inputs.get('items', []))
+    if capacity not in (LEGACY_ITEMS, MAX_ITEMS):raise ValueError('capacity_exceeded')
     # Preserve historical per-cell snapshots byte-for-byte. A present but unknown
     # method must never fall back to the legacy interpretation.
     approval_method = inputs.get("approval_method")
     if "approval_method" in inputs and approval_method != APPROVAL_METHOD:
         raise ValueError("approval_method_invalid")
     if approval_method == APPROVAL_METHOD and (
-            inputs["total_confirmed"] is not True or len(inputs["items"]) != MAX_ITEMS
+            inputs["total_confirmed"] is not True
             or any(type(item["confirmed"]) is not bool for item in inputs["items"])):
         raise ValueError("approval_state_invalid")
-    row = make_row(entry)
+    if capacity == MAX_ITEMS and approval_method != APPROVAL_METHOD:raise ValueError('approval_method_invalid')
+    row = make_row(entry,capacity=capacity)
     row[8] = "register:"+entry["request_id"]
-    row[3], row[7], row[-2], row[-1] = inputs["receipt_total"], inputs["note"], inputs["tax_mode"], inputs["total_confirmed"]
+    row[3], row[7], row[96], row[97] = inputs["receipt_total"], inputs["note"], inputs["tax_mode"], inputs["total_confirmed"]
     for i, item in enumerate(inputs["items"]):
-        if i >= MAX_ITEMS:
+        if i >= capacity:
             raise ValueError("capacity_exceeded")
         target = item["target"]
-        row[9+i*9:18+i*9] = [item["name"],item["quantity"],item["amount"],*(item["category"] or ["",""]),
+        start=item_offset(i)
+        row[start:start+9] = [item["name"],item["quantity"],item["amount"],*(item["category"] or ["",""]),
             LABELS[item["kind"]],f"商品{target}" if target else "指定なし",item["mode"],item["confirmed"]]
     row[4] = sum(i["amount"] for i in inputs["items"] if i["name"] and i["mode"] == "採用")
     row[5] = row[3]-row[4]

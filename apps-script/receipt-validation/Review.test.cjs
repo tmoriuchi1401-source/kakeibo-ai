@@ -1,11 +1,11 @@
 // Execute the real PR-B Apps Script with fake storage/services. No network.
-const fs=require('node:fs'),vm=require('node:vm'),{createHash}=require('node:crypto');
+const fs=require('node:fs'),vm=require('node:vm'),{createHash}=require('node:crypto'),zlib=require('node:zlib');
 const input=JSON.parse(fs.readFileSync(0,'utf8')),clone=x=>JSON.parse(JSON.stringify(x));
 const config={enabled:true,folder_id:'synthetic-folder-b',owner_email:'owner@synthetic.invalid',
   repository:'tmoriuchi1401-source/kakeibo-ai',script_id:'synthetic-script-b',spreadsheet_id:'synthetic-sheet-b',...input.config};
-const properties={RECEIPT_REVIEW_CONFIG_JSON:JSON.stringify(config),
-  RECEIPT_REVIEW_REGISTER_ENABLED:'true',...input.properties};
-if(input.config)properties.RECEIPT_REVIEW_CONFIG_JSON=JSON.stringify(config);
+const properties={...(input.properties_full_snapshot?{}:{RECEIPT_REVIEW_CONFIG_JSON:JSON.stringify(config),
+  RECEIPT_REVIEW_REGISTER_ENABLED:'true'}),...input.properties};
+if(input.config && !input.properties_full_snapshot)properties.RECEIPT_REVIEW_CONFIG_JSON=JSON.stringify(config);
 const props={getProperty:k=>properties[k]??null,getProperties:()=>clone(properties),setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
 let locked=false,writes=0,gateGets=0,driveGets=0,captures=0,decorations=0,validationCount=0,restGets=0,spreadsheetReads=0;
 const diagnostics=[],traces=[],cache=new Map();
@@ -14,6 +14,33 @@ const formulaCells=input.formula_cells?clone(input.formula_cells):null;
 let cases=clone(input.cases || [['case_id','source_id','source_version','source_sha256','case_json','case_digest','request_id']]);
 let requests=clone(input.requests || [['request_id','receipt_id','source_id','source_version','source_sha256','snapshot_json','snapshot_digest','status','validation_result','updated_at']]);
 let ui=clone(input.ui || []);
+let columnGrid=input.column_grid?clone(input.column_grid):null;
+let columnCells=clone(input.column_cells || {});
+let columnMetadata=clone(input.column_metadata || []);
+let columnRowMetadata=clone(input.column_row_metadata || Array.from({length:input.grid_rows??1000},()=>({})));
+let columnColumnMetadata=clone(input.column_column_metadata || Array.from({length:input.ui_width??112},()=>({})));
+let columnGridProperties=clone(input.column_grid_properties || {frozenRowCount:columnGrid?2:1,frozenColumnCount:1});
+let columnRowGroups=clone(input.column_row_groups || []);
+let protections=clone(input.protections || []);
+function patchCellMasked(cell,patch,mask) {
+  for(const field of mask.split(',')) {
+    const path=field.split('.');let target=cell,from=patch;
+    for(const p of path.slice(0,-1)){target=target[p]??={};from=from?.[p];}
+    const last=path.at(-1);if(from && Object.hasOwn(from,last))target[last]=clone(from[last]);else delete target[last];
+  }
+  return cell;
+}
+let columnMoved=false;
+function moveColumnFixture() {
+  if(columnMoved)return;columnMoved=true;
+  for(const row of columnGrid){const old=row[1]??'';row[1]=row[2]??'';row[2]=old;}
+  const moved={};
+  for(const [key,value] of Object.entries(columnCells)) {
+    const [r,c]=key.split(':').map(Number);moved[r+':'+(c===2?3:c===3?2:c)]=value;
+  }columnCells=moved;
+  for(const tag of columnMetadata){const range=tag.location.dimensionRange;
+    if(range.startIndex===1 || range.startIndex===2){range.startIndex=range.startIndex===1?2:1;range.endIndex=range.startIndex+1;}}
+}
 let currentUiWidth=input.ui_width??Math.max(98,...ui.map(r=>r.length)),uiHeaders=Array(98).fill('header');
 const uiWidth=()=>currentUiWidth;
 let tax=clone(input.tax || [['correction_id','request_id','snapshot_digest','correction_no','event','payload_json','payload_digest','created_at']]);
@@ -44,7 +71,7 @@ function sheet(name) {
     if(!cache.has(name))cache.set(name,clone(table()));
     return cache.get(name);
   };
-  return {getSheetId:()=>names.indexOf(name)+1,getLastRow:()=>cached().length,getMaxColumns:()=>name==='確認'?uiWidth():26,
+  return {getSheetId:()=>names.indexOf(name)+1,getLastRow:()=>cached().length,getMaxRows:()=>input.grid_rows??1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
     hideSheet:()=>{},protect:()=>({getEditors:()=>[],removeEditors:()=>{},canDomainEdit:()=>false}),
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
@@ -60,7 +87,9 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
   Session:{getEffectiveUser:()=>({getEmail:()=>input.owner_override || config.owner_email})},ScriptApp:{getScriptId:()=>config.script_id,
     getOAuthToken:()=> 'DUMMY',EventType:{ON_EDIT:'ON_EDIT'},getProjectTriggers:()=>input.no_trigger?[]:[{getHandlerFunction:()=> 'receiptReviewEdited',
       getTriggerSourceId:()=>config.spreadsheet_id,getEventType:()=> 'ON_EDIT',getUniqueId:()=> 'synthetic-trigger'}]},
-  Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_a,text)=>Array.from(createHash('sha256').update(Buffer.isBuffer(text)?text:typeof text==='string'?text:Buffer.from(text)).digest())},
+  Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_a,text)=>Array.from(createHash('sha256').update(Buffer.isBuffer(text)?text:typeof text==='string'?text:Buffer.from(text)).digest()),
+    base64Decode:value=>Array.from(Buffer.from(value,'base64'),v=>v>127?v-256:v),newBlob:value=>({getBytes:()=>Array.from(Buffer.from(value),v=>v>127?v-256:v),getDataAsString:()=>Buffer.from(value).toString('utf8')}),
+    ungzip:blob=>{const value=zlib.gunzipSync(Buffer.from(blob.getBytes()),{maxOutputLength:600001});return {getBytes:()=>Array.from(value,v=>v>127?v-256:v),getDataAsString:()=>value.toString('utf8')};}},
   LockService:{getScriptLock:()=>({tryLock:()=>{if(locked || input.busy)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},
   SpreadsheetApp:{openById:()=>({getId:()=>config.spreadsheet_id,
     getOwner:()=>({getEmail:()=>input.sheet_owner || config.owner_email}),
@@ -93,6 +122,20 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       restGets++;
       if(options.method!=='get' || options.followRedirects!==false)throw Error('unsafe read HTTP');
       const query=new URL(url).searchParams,range=query.get('ranges');
+      if(columnGrid && range?.startsWith("'確認'!")) {
+        const m=/^'確認'!([A-Z]+)([0-9]+):([A-Z]+)([0-9]+)$/.exec(range);
+        if(!m)throw Error('unbounded column read');
+        const number=s=>[...s].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0),start=number(m[1])-1,end=number(m[3]),firstRow=Number(m[2])-1,height=Number(m[4])-firstRow;
+        if((end-start)*height>49000 || height>1000 || end>uiWidth())throw Error('column read capacity');
+        const rows=Array.from({length:height},(_,i)=>({values:Array.from({length:end-start},(_,j)=>{
+          const value=columnGrid[firstRow+i]?.[start+j]??'',typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
+          return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
+        })}));
+        return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
+          sheets:[{properties:{sheetId:1,title:'確認',gridProperties:{rowCount:input.grid_rows??1000,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
+            ...(columnMetadata.length?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
+            data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),columnMetadata:clone(columnColumnMetadata.slice(start,end))}]}]})};
+      }
       const manual=/^'確認'!E([2-9][0-9]*):G\1$/.exec(range || '');
       if(manual) {
         const row=Number(manual[1]),values=[5,6,7].map(col=>({userEnteredValue:{formulaValue:
@@ -100,16 +143,18 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
           sheets:[{data:[{startRow:row-1,startColumn:4,rowData:[{values}]}]}]})};
       }
-      const match=/^'([^']+)'!A1:([A-Z]+)1000$/.exec(range || '');
+      const match=/^'([^']+)'!([A-Z]+)([0-9]+):([A-Z]+)([0-9]+)$/.exec(range || '');
       if(!match || !names.includes(match[1]))throw Error('unbounded or foreign range');
-      const name=match[1],width=Array.from(match[2]).reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
+      const number=s=>Array.from(s).reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
+      const name=match[1],firstCol=number(match[2])-1,firstRow=Number(match[3])-1,width=number(match[4]),lastRow=Number(match[5]);
+      if(firstRow<0 || firstCol<0 || width> (name==='確認'?uiWidth():26) || lastRow>1000)throw Error('read range bound');
       let table=clone(name==='確認'?[uiHeaders,...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests);
       if(writes && input.fault==='readback')throw Error('private');
       if(input.stale_rest && writes)table=clone(input.stale_rest[name] || table);
       return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
         sheets:[{properties:{sheetId:names.indexOf(name)+1,title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
-          protectedRanges:writes && input.upgrade_protection_race?[{protectedRangeId:99}]:input.protections || [],
-          data:[{rowData:table.map(row=>({values:row.slice(0,width).map((value,n)=>{
+          protectedRanges:writes && input.upgrade_protection_race?[{protectedRangeId:99}]:protections,
+          data:[{startRow:firstRow,startColumn:firstCol,rowData:table.slice(firstRow,lastRow).map(row=>({values:row.slice(firstCol,width).map((value,n)=>{
             const typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
             const cell={effectiveValue:typed};
             if(value!=='')cell.userEnteredValue=typed;
@@ -122,6 +167,92 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     if(url==='https://sheets.googleapis.com/v4/spreadsheets/'+config.spreadsheet_id+':batchUpdate') {
       if(options.method!=='post' || options.followRedirects!==false)throw Error('unsafe HTTP');
       const batch=JSON.parse(options.payload);batches.push(batch);
+      if(!columnGrid && batch.requests.some(r=>r.createDeveloperMetadata)) {
+        // The real cutover projects the same tab, never a second UI book.
+        columnGrid=Array.from({length:input.grid_rows??1000},(_,r)=>clone(r===0?uiHeaders:ui[r-1] || []));
+        columnGrid.forEach((row,r)=>row.forEach((v,c)=>{if(v!=='')columnCells[(r+1)+':'+(c+1)]={userEnteredValue:typeof v==='boolean'?{boolValue:v}:typeof v==='number'?{numberValue:v}:{stringValue:v}};}));
+      }
+      if(columnGrid) {
+        writes++;
+        if(input.fault==='before')throw Error('lost before write');
+        if(input.column_move==='before_format' && batch.requests.some(r=>r.updateCells?.fields.includes('dataValidation')))moveColumnFixture();
+        for(const request of batch.requests) {
+          if(request.insertDimension) {
+            const r=request.insertDimension.range;
+            if(r.sheetId!==1 || r.dimension!=='COLUMNS' || r.endIndex!==r.startIndex+1)throw Error('unexpected column insertion');
+            columnGrid.forEach(row=>row.splice(r.startIndex,0,''));currentUiWidth++;
+            const shifted={};for(const [key,value] of Object.entries(columnCells)) {
+              const [row,col]=key.split(':').map(Number);shifted[row+':'+(col>r.startIndex?col+1:col)]=value;
+            }columnCells=shifted;
+            columnMetadata.forEach(d=>{const range=d.location.dimensionRange;if(range.startIndex>=r.startIndex){range.startIndex++;range.endIndex++;}});
+          } else if(request.createDeveloperMetadata) {
+            const d=clone(request.createDeveloperMetadata.developerMetadata);
+            d.metadataId=Math.max(1000,...columnMetadata.map(d=>d.metadataId))+1;columnMetadata.push(d);
+          } else if(request.deleteDeveloperMetadata) {
+            const id=request.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId;
+            if(!columnMetadata.some(d=>d.metadataId===id))throw Error('missing metadata');columnMetadata=columnMetadata.filter(d=>d.metadataId!==id);
+          } else if(request.deleteDimensionGroup) {
+            const range=request.deleteDimensionGroup.range,index=columnRowGroups.findIndex(g=>JSON.stringify(g.range)===JSON.stringify(range));
+            if(index<0)throw Error('missing group');columnRowGroups.splice(index,1);
+          } else if(request.updateProtectedRange) {
+            const u=request.updateProtectedRange,p=protections.find(p=>p.protectedRangeId===u.protectedRange.protectedRangeId);
+            if(!p)throw Error('missing protection');patchCellMasked(p,u.protectedRange,u.fields);
+          } else if(request.repeatCell) {
+            const u=request.repeatCell,r=u.range;
+            if(r.sheetId!==1)throw Error('foreign repeat');
+            for(let row=r.startRowIndex??0;row<(r.endRowIndex??1000);row++)for(let col=r.startColumnIndex??0;col<(r.endColumnIndex??uiWidth());col++) {
+              const key=(row+1)+':'+(col+1);if(!columnGrid[row])columnGrid[row]=[];
+              const cell=columnCells[key] || {};
+              patchCellMasked(cell,u.cell,u.fields);
+              columnCells[key]=cell;
+              if(u.fields.split(',').includes('userEnteredValue')) {
+                const v=cell.userEnteredValue || {};if(!('formulaValue' in v))columnGrid[row][col]=v.stringValue??v.numberValue??v.boolValue??'';
+              }
+            }
+          } else if(request.updateCells) {
+            const u=request.updateCells;
+            if(u.range.sheetId!==1) {
+              if(u.rows.length!==1)throw Error('unexpected hidden table shape');
+              const table=names[u.range.sheetId-1]==='_receipt_cases'?cases:requests,index=u.range.startRowIndex;
+              if(index>table.length)throw Error('gap');if(index===table.length)table.push([]);
+              table[index].splice(u.range.startColumnIndex||0,u.rows[0].values.length,...u.rows[0].values.map(v=>v.userEnteredValue.stringValue??v.userEnteredValue.numberValue??v.userEnteredValue.boolValue));
+              continue;
+            }
+            u.rows.forEach((row,i)=>row.values.forEach((cell,j)=>{
+              const r=u.range.startRowIndex+i,c=u.range.startColumnIndex+j,key=(r+1)+':'+(c+1);
+              if(!columnGrid[r])columnGrid[r]=[];
+              columnCells[key]=patchCellMasked(columnCells[key] || {},cell,u.fields);
+              if(u.fields.includes('userEnteredValue')) {
+                const v=cell.userEnteredValue || {};
+                // Formula syntax is retained separately. Synthetic tests set
+                // the effective scalar explicitly; this is not Google calc.
+                if(!('formulaValue' in v))columnGrid[r][c]=v.stringValue??v.numberValue??v.boolValue??'';
+              }
+            }));
+          } else if(request.updateDimensionProperties) {
+            const u=request.updateDimensionProperties,r=u.range,metadata=r.dimension==='ROWS'?columnRowMetadata:columnColumnMetadata;
+            if(r.sheetId!==1)throw Error('foreign dimension');
+            for(let i=r.startIndex??0;i<r.endIndex;i++)metadata[i]=patchCellMasked(metadata[i] || {},u.properties,u.fields);
+          } else if(request.updateSheetProperties) {
+            columnGridProperties={...columnGridProperties,...request.updateSheetProperties.properties.gridProperties};
+          } else if(request.addDimensionGroup) {
+            columnRowGroups.push({range:clone(request.addDimensionGroup.range),depth:1,collapsed:false});
+          } else if(request.updateDimensionGroup) {
+            const g=request.updateDimensionGroup.dimensionGroup,target=columnRowGroups.find(x=>JSON.stringify(x.range)===JSON.stringify(g.range));
+            if(!target)throw Error('missing row group');target.collapsed=g.collapsed;
+            for(let i=g.range.startIndex;i<g.range.endIndex;i++)columnRowMetadata[i]={...columnRowMetadata[i],hiddenByUser:g.collapsed};
+          } else if(request.updateBorders) {
+            const u=request.updateBorders,r=u.range;
+            if(r.sheetId!==1)throw Error('foreign borders');
+            for(let col=r.startColumnIndex??0;col<r.endColumnIndex;col++)for(const [side,row] of [['top',r.startRowIndex],['bottom',r.endRowIndex-1]])if(u[side]) {
+              const key=(row+1)+':'+(col+1),cell=columnCells[key]??={};cell.userEnteredFormat??={};cell.userEnteredFormat.borders??={};cell.userEnteredFormat.borders[side]=clone(u[side]);
+            }
+          } else if(!['setDataValidation'].some(k=>request[k]))
+            throw Error('unexpected column request');
+        }
+        if(input.fault==='after')throw Error('lost after write');
+        return {getResponseCode:()=>200};
+      }
       if(batch.requests.some(r=>r.appendDimension)) {
         writes++;
         if(input.fault==='before')throw Error('lost before write');
@@ -151,12 +282,33 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         })})));
       return {getResponseCode:()=>200};
     }
+    if(columnGrid && url==='https://sheets.googleapis.com/v4/spreadsheets/'+config.spreadsheet_id+'/values:batchUpdateByDataFilter') {
+      writes++;if(input.fault==='before')throw Error('lost before write');
+      const body=JSON.parse(options.payload);let totalUpdatedCells=0;
+      if(input.column_move==='before_formula' && body.valueInputOption==='USER_ENTERED')moveColumnFixture();
+      if(!['RAW','USER_ENTERED'].includes(body.valueInputOption))throw Error('unexpected value interpretation');
+      for(const update of body.data) {
+        const matches=columnMetadata.filter(d=>d.metadataId===update.dataFilter.developerMetadataLookup.metadataId);
+        if(matches.length!==1)throw Error('missing column metadata');
+        const col=matches[0].location.dimensionRange.startIndex;
+        update.values.forEach((row,r)=>{if(row[0]!==null){
+          const key=(r+1)+':'+(col+1);
+          if(body.valueInputOption==='USER_ENTERED') {
+            if(typeof row[0]!=='string' || !row[0].startsWith('='))throw Error('non-generated formula');
+            columnCells[key]={...columnCells[key],userEnteredValue:{formulaValue:row[0]}};
+          } else {columnGrid[r][col]=row[0];columnCells[key]={...columnCells[key],userEnteredValue:typeof row[0]==='boolean'?{boolValue:row[0]}:typeof row[0]==='number'?{numberValue:row[0]}:{stringValue:row[0]}};}
+          totalUpdatedCells++;
+        }});
+      }
+      if(input.fault==='after')throw Error('lost after write');
+      return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,totalUpdatedCells})};
+    }
     gateGets++;
     if(url!=='https://api.github.com/repos/'+config.repository+'/actions/variables/RECEIPT_VALIDATION_ENABLED' || options.method!=='get')throw Error('forbidden IO');
     if(input.fault==='gate')throw Error('private token');
     return {getResponseCode:()=>input.gate_status??200,getContentText:()=>JSON.stringify({name:'RECEIPT_VALIDATION_ENABLED',value:input.gate??'true'})};
   }}});
-for(const name of ['Code.gs','Sheets.gs','Purposes.gs','Review.gs','ReviewSetup.gs','TaxCorrection.gs','PolicyRecheck.gs','Hosted.gs'])vm.runInContext(fs.readFileSync('apps-script/receipt-validation/'+name,'utf8'),ctx);
+for(const name of ['Columns.gs','Code.gs','Sheets.gs','Purposes.gs','Review.gs','ReviewSetup.gs','TaxCorrection.gs','PolicyRecheck.gs','Hosted.gs','ColumnPorts.gs','ColumnCutover.gs'])vm.runInContext(fs.readFileSync('apps-script/receipt-validation/'+name,'utf8'),ctx);
 if(input.legacy_spreadsheet_reader) {
   // The PR205 reader, over the real REST writer and real command/comparison.
   const real=ctx.receiptReviewPorts_;
@@ -188,7 +340,7 @@ for(const command of input.commands || []) {
     else if(command.action==='hosted_start')outputs.push(ctx.receiptHostedStart());
     else if(command.action==='register') {
       const range={getSheet:()=>({getName:()=> '確認',getParent:()=>({getId:()=>config.spreadsheet_id})}),
-        getRow:()=>2,getColumn:()=>9,getNumRows:()=>1,getNumColumns:()=>1};
+        getRow:()=>columnGrid?11:2,getColumn:()=>columnGrid?(command.case_column || 2):9,getNumRows:()=>command.num_rows || 1,getNumColumns:()=>command.num_columns || 1};
       outputs.push(ctx.receiptReviewEdited({range,source:{getId:()=>input.event_book || config.spreadsheet_id},
         triggerUid:input.event_trigger || 'synthetic-trigger',
         user:input.editor_missing?undefined:{getEmail:()=>input.editor_override || config.owner_email},
@@ -202,6 +354,22 @@ for(const command of input.commands || []) {
     else if(command.action==='policy_setup')outputs.push(ctx.receiptReviewPreparePolicyRecheck());
     else if(command.action==='stop')outputs.push(ctx.receiptReviewStop());
     else if(command.action==='snapshot')outputs.push(ctx.receiptReviewSnapshot_(command.row,command.entry));
+    else if(command.action==='column_to')outputs.push(ctx.receiptColumnTo_(command.row,command.entry));
+    else if(command.action==='column_from')outputs.push(ctx.receiptColumnFrom_(command.column,command.entry));
+    else if(command.action==='column_expand')outputs.push(ctx.receiptColumnExpand_(command.row,command.entry));
+    else if(command.action==='column_manifest')outputs.push(vm.runInContext('REVIEW_COLUMN_LAYOUT',ctx));
+    else if(command.action==='column_formulas')outputs.push([...ctx.receiptColumnTotals_(command.entry),ctx.receiptColumnResult_(command.entry,false,true)]);
+    else if(command.action==='column_styles')outputs.push(ctx.receiptColumnStyleRequests_(1,command.columns || 3));
+    else if(command.action==='column_groups')outputs.push(ctx.receiptColumnGroups_(1,command.rows || [],!!command.create));
+    else if(command.action==='column_cutover_target')outputs.push(ctx.receiptColumnCutoverTarget_(command.archive,JSON.parse(command.archive.source_json)));
+    else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));
+    else if(command.action==='column_cutover_backup')outputs.push(ctx.receiptColumnLegacyBackup_(ctx.receiptReviewConfig_()));
+    else if(command.action==='column_cutover')outputs.push(ctx.receiptHostedColumnCutover(command.command));
+    else if(command.action==='column_cutover_raw') {
+      const query=new URLSearchParams({ranges:command.range,fields:command.fields || 'spreadsheetId,sheets(properties)'});
+      const reply=ctx.UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+config.spreadsheet_id+'?'+query,
+        {method:'get',followRedirects:false});outputs.push(JSON.parse(reply.getContentText()));
+    }
     else if(command.action==='formulas')outputs.push(ctx.receiptReviewFormulas_(!!command.tax,!!command.policy));
     else if(command.action==='layout')outputs.push(ctx.receiptReviewHideConfirmationColumns_(sheet('確認')));
     else if(command.action==='purpose_formula')outputs.push(ctx.purposeReviewResultFormula_(command.entry));
@@ -212,5 +380,7 @@ for(const command of input.commands || []) {
     else outputs.push(ctx.receiptReviewBackend(command));
   } catch(error){errors.push(error.message);outputs.push(null);}
 }
-process.stdout.write(JSON.stringify({cases,requests,ui,ui_width:uiWidth(),tax,policy,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
+process.stdout.write(JSON.stringify({cases,requests,ui,protections,ui_width:uiWidth(),column_grid:columnGrid??undefined,column_cells:columnGrid?columnCells:undefined,column_metadata:columnGrid?columnMetadata:undefined,
+  column_row_metadata:columnGrid?columnRowMetadata:undefined,column_column_metadata:columnGrid?columnColumnMetadata:undefined,column_grid_properties:columnGrid?columnGridProperties:undefined,column_row_groups:columnGrid?columnRowGroups:undefined,
+  tax,policy,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
   hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,formula_cells:formulaCells??undefined}));

@@ -84,6 +84,8 @@ def prepare_scan(env):
     produce this existing runner-local empty scan. The receipt owner child
     repeats authority/preimage checks before any effect.
     """
+    from .receipt_review_column_cutover import selected_configuration as column_config,prepare_scan as column_scan
+    if column_config(env) is not None:return column_scan(env)
     record=configuration(env)
     if record is None:return None
     validate_record(record)

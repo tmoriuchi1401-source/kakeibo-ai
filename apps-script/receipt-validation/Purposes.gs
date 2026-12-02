@@ -18,7 +18,9 @@ function purposeHoldLabel_(reason) {
   return {native_pending_unknown_no_retry:'旧処理の結果不明・再送禁止（登録不可）',
     native_source_revision_hold:'原本版が変わったため保留（登録不可）',
     native_pdf_connection_and_source_version_required:'PDFの原本版・既存認証接続を確認待ち（登録不可）',
-    native_pdf_complete_page_inventory_required:'PDFの全ページ対応を確認待ち（登録不可）'}[reason] || reason;
+    native_pdf_complete_page_inventory_required:'PDFの全ページ対応を確認待ち（登録不可）',
+    native_pdf_registration_owner_binding_required:'PDFの原本所有者と既存受付の対応を確認待ち（登録不可）',
+    native_pdf_unit_item_connection_required:'PDFの商品別入力・既存記帳接続を確認待ち（登録不可）'}[reason] || reason;
 }
 function purposeLiteral_(v) {
   return typeof v==='string' && v.length<=4000 && !v.startsWith('=') ||
@@ -89,14 +91,16 @@ function purposeReviewRow_(e) {
 function purposeReviewSnapshot_(row,e) {
   purposeReviewCase_(e);
   if(e.hold_reason)throw Error('review_purpose_display_only_hold');
-  const expected=purposeReviewRow_(e),editable=PURPOSE_KINDS[e.kind][3],columns=[7,...editable.map(f=>98+PURPOSE_FIELDS.indexOf(f))];
+  const expanded=row.length===REVIEW_COLUMN_LAYOUT.width;
+  const expected=expanded?receiptColumnExpand_(purposeReviewRow_(e),e):purposeReviewRow_(e),editable=PURPOSE_KINDS[e.kind][3],columns=[7,...editable.map(f=>98+PURPOSE_FIELDS.indexOf(f))];
   const manual=e.kind==='legacy_manual';
   if(manual)columns.push(...Array.from({length:72},(_,i)=>9+i),96);
-  if(row.length!==112 || row[8]!=='register:'+e.request_id ||
+  if(manual && expanded)columns.push(...Array.from({length:REVIEW_COLUMN_LAYOUT.width-112},(_,i)=>112+i));
+  if(row.length!==expected.length || row[8]!=='register:'+e.request_id ||
      row.some((v,n)=>!columns.includes(n) && !(manual?[4,5,6,8]:[6,8]).includes(n) && receiptCanonical_(v)!==receiptCanonical_(expected[n])) ||
-     columns.some(n=>!purposeLiteral_(row[n]) && !(manual && n>=17 && n<=80 && n%9===8 && typeof row[n]==='boolean')))throw Error('review_purpose_row_binding_invalid');
+     columns.some(n=>!purposeLiteral_(row[n]) && !(manual && (n>=17 && n<=80 && n%9===8 || n>=112 && (n-112)%9===8) && typeof row[n]==='boolean')))throw Error('review_purpose_row_binding_invalid');
   const inputs=Object.fromEntries(editable.map(f=>[f,row[98+PURPOSE_FIELDS.indexOf(f)]]));inputs.note=row[7];
-  if(manual){inputs.items=row.slice(9,81);inputs.tax_mode=row[96];}
+  if(manual){inputs.items=receiptColumnItems_(row);inputs.tax_mode=row[96];}
   return {schema:e.schema,case_id:e.case_id,source:e.source,purpose:e.purpose,native_ref:e.native_ref,
     baseline_digest:e.baseline_digest,input_version:receiptSheetsHash_(receiptCanonical_(inputs)),inputs};
 }
@@ -125,7 +129,7 @@ function purposeSnapshotBinding_(s,e) {
      ['schema','case_id','source','purpose','native_ref','baseline_digest'].some(k=>receiptCanonical_(s[k])!==receiptCanonical_(e[k])) ||
      !purposeKeys_(s.inputs,[...PURPOSE_KINDS[e.kind][3],'note',...(manual?['items','tax_mode']:[])]) ||
      !Object.entries(s.inputs).filter(([k])=>!(manual && k==='items')).every(([,v])=>purposeLiteral_(v)) ||
-     manual && (!Array.isArray(s.inputs.items) || s.inputs.items.length!==72 ||
+     manual && (!Array.isArray(s.inputs.items) || ![72,REVIEW_COLUMN_LAYOUT.max_items*9].includes(s.inputs.items.length) ||
        s.inputs.items.some((v,n)=>!purposeLiteral_(v) && !(n%9===8 && typeof v==='boolean'))) ||
      s.input_version!==receiptSheetsHash_(receiptCanonical_(s.inputs)) || e.hold_reason)
     throw Error('review_purpose_snapshot_invalid');
@@ -134,8 +138,8 @@ function purposeResultBinding_(r,e) {
   if(r.purpose!==e.purpose || !['ACCOUNTING_POST','TRANSACTION_CORRECTION'].includes(e.purpose) &&
      r.financial_write_count!==0 && r.state!=='結果不明・照合待ち')throw Error('review_purpose_result_invalid');
 }
-function purposeReviewResultFormula_(e) {
-  const quoted=s=>'"'+String(s).replace(/"/g,'""')+'"',at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())';
+function purposeReviewResultFormula_(e,at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())') {
+  const quoted=s=>'"'+String(s).replace(/"/g,'""')+'"';
   if(e.hold_reason)return '='+quoted(purposeHoldLabel_(e.hold_reason));
   const tab="'_receipt_requests'!",catalog="'_receipt_cases'!";
   const value=(key,expression)=>'REGEXMATCH(res,"""'+key+'"":"""&'+expression+'&"""" )';
@@ -276,6 +280,7 @@ function purposeReviewUpgradeObservation_(c,columns) {
 }
 
 function receiptReviewUpgradeUnified() {
+  receiptColumnRequireLegacy_();
   // Administrative metadata operation only, after separate deployment/book approval.
   // Registration remains OFF. Never invoke a setup that regenerates old drafts.
   return receiptSheetsLocked_(()=>{

@@ -1,13 +1,22 @@
 # 同じ確認タブの用途別接続
 
+2026-12-02の本人承認により、現在の画面は**A列に項目、B列以降に1列1案件**とする。
+共通情報・登録1チェック・用途別項目を上部、商品01〜40をその下に置く。
+以下の98/112列、CU–DH、E/F/G等は、履歴とbackend互換性を保つ**旧logical codecの座標**であり、
+新画面の物理セル位置ではない。変換は`receipt_review_layout.py`/`Columns.gs`/`ColumnPorts.gs`で行う。
+旧UIを別タブへ残したり、新規の登録・金融経路を作ったりしない。詳細は
+[UI仕様10.9](iphone-receipt-review-mvp-spec.md#109-縦型1列1案件への変更承認2026-12-02)。
+
+以下の旧座標・8枠実装の説明は移行前の契約記録であり、物理配置は上記の縦型仕様が優先する。
 2026-11-30、本人が「同じ確認タブの拡張案で進める」と明示承認。
 対象は既存98列・下書き・登録1チェックを保持した右側14項目追加の実装方針。
 本番配備、実データ移行、金融write、削除、認証権限追加は含まない。
 
 ## 列と入力保持
 
-1行1案件・確認1タブを維持。最初の98列を並べ替えたり別用途へ転用したりしない。
-一般行はCUにACCOUNTING_POSTを付けるだけで、登録snapshotは従来と同一。
+1列1案件・確認1タブを維持。旧logical fieldを別用途へ転用せず、物理表示だけを変換する。
+一般行の既存purposeと各logical fieldを保持する。旧8枠の登録snapshotは不変で、
+新規の40枠登録だけを同じvalidatorへ渡す。
 既存メモ・入力・UUID・受付履歴は保持する。G103/H301の既存環境を変更しない。
 
 | 追加列 | 内容 |
@@ -138,3 +147,63 @@ backendの原本・所有権・PDF・会計7表・入力検証と最終読戻し
 更新前のG数式も固定recordに保持し、HostedのScriptLock内で対象2行だけ更新・読戻しする。
 recordはhash確認付き・展開サイズ制限付きで圧縮し、既存owner Secretのサイズ内に収める。
 新しいSecretやDrive保管ファイルは追加しない。展開後の原文は既存native履歴へ保持する。
+
+
+## 縦型adapterと切替の検証境界（2026-12-02）
+
+`receipt_review_layout.py`は400 logical fieldsを444表示行へ変換する。旧112位置は保持し、
+追加32枠だけを末尾へ置く。商品IDは既存候補IDまたは固定case IDとslotから一意に導出し、
+列位置・再読込みを理由にUUIDや商品IDを発行し直さない。
+同じケースの全40枠を登録snapshotへ含め、除外・未使用も保持する。
+上部の確認内容は日本語で表示し、adapter内で既存purposeコードへ戻す。
+内部コードを入力欄へ露出させず、数式とbackendのpurpose照合は維持する。
+
+登録行は11、上部4行（案件ID・種別・日付・店舗）とA列を固定する。医療/PDF/修正/照合項目は最初の商品見出しより上。
+商品09–16/17–24/25–32/33–40のグループは全案件共通であり、他案件の入力を隠す自動再折畳みは行わない。
+旧8枠の個別照合boolは隠し行へ保持し、操作チェックを増やさない。
+
+新規intakeは空列挿入・metadata・初期値・catalogを同じbatchに入れる。
+既存セルの部分更新はmetadata IDへのdata-filter updateとnullによる非対象セル保持を用いる。
+生成数式だけをUSER_ENTERED、入力値はRAWで送る。数式の参照はCOLUMN()に従う。
+列の追加/移動、固定ID/UUID/原本/ラベル/重複/欠落、入力規則、登録と結果の対応を読み直す。
+metadata単独を認証や原本所有権の証拠へ昇格させない。
+
+`receipt_review_column_cutover.py`は、既存のreview-only親子起動、共通Actions lock、
+owner OAuth、同じScriptのScriptLockを使う非金融の切替operatorを提供する。
+既存nativeファイルの追記履歴へ、全writable CellData・寸法・保護・旧式の数式を
+同値セルの連続区間とサイズ制限付きgzipで保存する。既存の1MB上限を変更しない。
+新しいDriveファイル、Secret、workflow、会計writerは追加しない。
+
+切替は、全既存案件の原本metadata、会計7表の値/数式、無関係なtab属性・補助履歴を共通lock内で新しく固定し、
+同じtabの変換、独立GET読戻し、自身のSTOP終了、既存受付の再開、最終読戻しの順とする。
+正常なカード等の完了で古くなる会計全体のdigestを事前承認recordへ固定しない。
+UIの入力・catalog・受付履歴は別に固定し、その変更は切替前に停止する。
+応答不明はnativeの未完了intentを残し、同じrecordを再実行しない。親ledgerのpendingは作らない。
+過去の完了結果が保存済みのmetadata版差を含んでも、旧source参照・snapshot・履歴を更新しない。
+UI保存のための前後照合を、新しい登録・版変更・金融権限の承認へ流用しない。
+
+ScriptLockは所有者のSheets直接編集を止めない。実切替には、所有者が短い保守時間中に
+対象tabを編集しないことの明示確認を必要とする。二度の事前GETや読戻しをCASと呼ばない。
+受付停止/再開は既存の管理関数を同じlock内から再利用し、trigger・OAuth・scope・定期設定を変更しない。
+実際の同時編集を排除できない場合は本番切替を開始しない。
+
+Python/Scriptの変換、実HTTP receiver、既存validator/writer、親子起動の合成検証は、
+Googleの実計算や新UIのiPhone合格とは区別する。実Googleの旧配置はGETで退避し、
+既存入力・結果・UUIDの変換と全writable属性の復元計画をローカルで照合した。
+本番tabはまだ旧配置。参照解消、別承認、実切替後のGoogle実計算・iPhone検証が残る。
+復元も新規入力・受付・追加商品を上書きせず、結果不明時は自動適用しない。
+
+復元の実行も同じ親子起動・owner・ScriptLockで行う。別承認の
+`review_column_restore`は、完全に読戻し済みの切替recordだけを指定できる。
+開始前に全入力・UUID・catalog・受付履歴を再照合し、旧UIで表せない追加商品や
+新しい下書きがあれば、native intentを作る前に停止する。同じtabのwritable属性・
+寸法・保護・元の数式を退避から復元し、独立GETで元のsource digestを照合する。
+自身の復元STOPだけを終了し、必要なら元の受付を再開する。切替や復元が未完了・
+UNKNOWNの場合はこの復元経路へ入れない。旧record・入力snapshot・記帳履歴は保持する。
+合成transportでの往復成功は、Google本番での切替・復元実行の承認や成功ではない。
+
+Sheetsのmetadataは列移動に追随する[位置参照](https://developers.google.com/workspace/sheets/api/guides/metadata)として使い、
+入力は[data-filter更新](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchUpdateByDataFilter)で指定する。
+APIによるUI変換はinstallable edit triggerを起動しないが、これは
+[Googleのtrigger制約](https://developers.google.com/apps-script/guides/triggers/installable#restrictions)であり、
+既存snapshot・UUID・backend検証を省略する根拠にはしない。

@@ -26,7 +26,7 @@ def rig(monkeypatch, kind='correction'):
     elif kind=='medical':
         from app.receipt_confirmation import ReceiptConfirmation
         from test_receipt_confirmation import DB
-        db=DB();service=ReceiptConfirmation(runtime.owner.store,db,Mock())
+        db=DB();service=ReceiptConfirmation(runtime.owner.store,db,Mock(side_effect=lambda source,folder:dict(version=source['version'])))
         source=dict(source_id=SID,version='1',sha256=sha256(RAW).hexdigest(),mime_type='image/png')
         service.observe_medical(source,'synthetic-folder')
         entry=p.make_medical_case(service,next(iter(service.items)))
@@ -624,6 +624,20 @@ def test_medical_observation_reads_google_again_instead_of_using_old_service_cac
     result=restored(runtime,transport,args).register(rid)
     assert result['issues']==['native_snapshot_changed'] and port.calls.count('rearm')==0
     assert fresh.owner.store.value['confirmation_items'][entry['native_ref']['key']]['inputs'][-1]=='Concurrent native note'
+
+
+def test_medical_same_bytes_with_new_drive_version_cannot_bypass_exact_registration_binding(monkeypatch):
+    runtime,transport,ai,port,accounting,args,parent,entry,service,before=rig(monkeypatch,'medical')
+    runtime.stage_native(entry)
+    rid=register(port,entry,dict(date='2026-01-02',merchant='Synthetic clinic',amount=100,category='医療・保険｜病院'))
+    initial=before();saved=deepcopy(port.read(rid)['row'][:7]);parent_before=deepcopy(parent.value)
+    # The legacy verifier accepts the same bytes after metadata changes. The
+    # unified native adapter must separately keep the approved exact version.
+    service.verify_source.side_effect=lambda source,folder:dict(version='2')
+    result=restored(runtime,transport,args).register(rid)
+    assert result['issues']==['native_snapshot_changed'] and result['financial_write_count']==0
+    assert port.read(rid)['row'][:7]==saved and port.calls.count('rearm')==0
+    assert before()==initial and parent.value==parent_before and accounting.calls==ai.analyze_receipt.call_count==0
 
 
 def test_lost_native_rearm_reply_does_not_clear_started_fence_or_repeat_intake(monkeypatch):

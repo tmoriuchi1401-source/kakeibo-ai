@@ -29,7 +29,9 @@ function receiptReviewRegisterAllowed_() {
   if(props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true')throw Error('review_registration_disabled');
 }
 function receiptReviewRegistrationEnable() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptReviewRegistrationEnableCore_());
+}
+function receiptReviewRegistrationEnableCore_() {
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     if(props.getProperty(REVIEW_STOP) || props.getProperty(REVIEW_REGISTER_ALLOWED)==='true')
       throw Error('review_registration_not_ready');
@@ -41,14 +43,14 @@ function receiptReviewRegistrationEnable() {
     receiptReviewRequests_(ports,catalog.entries);
     props.setProperty(REVIEW_REGISTER_ALLOWED,'true');
     return {registration_enabled:true,financial_write_count:0};
-  });
 }
 function receiptReviewRegistrationDisable() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptReviewRegistrationDisableCore_());
+}
+function receiptReviewRegistrationDisableCore_() {
     receiptReviewConfig_();
     PropertiesService.getScriptProperties().deleteProperty(REVIEW_REGISTER_ALLOWED);
     return {registration_enabled:false,financial_write_count:0};
-  });
 }
 function receiptReviewRegistrationStatus(requestId,verifySource) {
   return receiptSheetsLocked_(()=>{
@@ -81,12 +83,13 @@ function receiptReviewStart() {
   });
 }
 function receiptReviewStop() {
-  return receiptSheetsLocked_(()=>{
+  return receiptSheetsLocked_(()=>receiptReviewStopCore_());
+}
+function receiptReviewStopCore_() {
     const props=PropertiesService.getScriptProperties(),c=receiptReviewConfig_();
     c.enabled=false;props.setProperty('RECEIPT_REVIEW_CONFIG_JSON',JSON.stringify(c));
     props.deleteProperty('RECEIPT_GITHUB_TOKEN');
     return {state:'受付OFF・金融write OFF'}; // Keep requests, drafts and uncertainty latch.
-  });
 }
 function receiptReviewSource_(s) {
   receiptSheetsSource_(s,true);
@@ -131,6 +134,9 @@ function receiptReviewOriginals_(e) {
 function receiptReviewSnapshot_(row,e) {
   receiptReviewCase_(e);
   if(e.schema==='receipt-review-purpose-v1')return purposeReviewSnapshot_(row,e);
+  const expanded=row.length===REVIEW_COLUMN_LAYOUT.width,capacity=expanded?REVIEW_COLUMN_LAYOUT.max_items:REVIEW_LIMIT;
+  const flat=receiptColumnItems_(row);
+  if(expanded)row=row.slice(0,112);
   if(row.length===112)row=purposeExtendGeneral_(row).slice(0,98);
   const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b);
   if(row.length!==98 || row[0]!==e.case_id || row[1]!=='一般' ||
@@ -138,17 +144,18 @@ function receiptReviewSnapshot_(row,e) {
      !same(row.slice(81,96),receiptReviewMachine_(e)) || row[8]!=='register:'+e.request_id ||
      typeof row[7]!=='string' || row[7].length>2000) throw Error('row_binding_invalid');
   const originals=receiptReviewOriginals_(e),items=[];
-  if(originals.length>8)throw Error('capacity_exceeded');
+  if(originals.length>capacity)throw Error('capacity_exceeded');
   const binding=receiptSheetsHash_(receiptCanonical_([e.case_id,e.source]));
-  for(let i=0;i<8;i++) {
-    let [name,quantity,amount,major,minor,kind,target,mode,confirmed]=row.slice(9+9*i,18+9*i);
-    const key=e.slots[i],old=originals.find(x=>x.item_id===key),blank=v=>v==='' || v===null;
+  const slots=receiptColumnKeys_(e,capacity);
+  for(let i=0;i<capacity;i++) {
+    let [name,quantity,amount,major,minor,kind,target,mode,confirmed]=flat.slice(9*i,9*i+9);
+    const key=slots[i],old=originals.find(x=>x.item_id===key),blank=v=>v==='' || v===null;
     if(!old && blank(name) && blank(quantity) && blank(amount)) {
       if(!blank(major) || !blank(minor) || ![null,'','商品'].includes(kind) ||
          ![null,'','指定なし'].includes(target) || ![null,'','採用'].includes(mode))throw Error('empty_addition_invalid');
       name='';quantity='';amount='';major='';minor='';kind='商品';target='';mode='採用';confirmed=false;
     } else confirmed=true; // Registration approves used slots, never empty ones.
-    if(!['商品','外税','値引き'].includes(kind) || ![null,'','指定なし',...Array.from({length:8},(_,j)=>'商品'+(j+1))].includes(target))
+    if(!['商品','外税','値引き'].includes(kind) || ![null,'','指定なし',...Array.from({length:capacity},(_,j)=>'商品'+(j+1))].includes(target))
       throw Error('item_controls_invalid');
     if(name)quantity=receiptQuantity_(quantity);
     items.push({_item_id:key,_binding:binding,name,quantity,amount,category:major || minor?[major,minor]:null,
@@ -174,6 +181,19 @@ function receiptReviewSnapshot_(row,e) {
     input_version:receiptSheetsHash_(receiptCanonical_(inputs)),inputs,operations:converted.operations};
 }
 
+function receiptReviewWriteRequest_(x,ss) {
+  const sheet=ss.getSheetByName(x.tab);
+  if(!sheet || x.row<2 || x.row>1000)throw Error('review_range_invalid');
+  return {updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:x.row-1,endRowIndex:x.row,
+    startColumnIndex:x.column || 0,endColumnIndex:(x.column || 0)+x.values.length},
+    rows:[{values:x.values.map(v=>({userEnteredValue:receiptColumnLiteral_(v)}))}],fields:'userEnteredValue'}};
+}
+function receiptReviewSendRequests_(requests,c) {
+  const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+':batchUpdate',
+    {method:'post',contentType:'application/json',followRedirects:false,muteHttpExceptions:true,
+     headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},payload:JSON.stringify({requests})});
+  if(reply.getResponseCode()!==200)throw Error('review_write_unknown');
+}
 function receiptReviewPorts_(c) {
   const ss=SpreadsheetApp.openById(c.spreadsheet_id);
   function read(name,width,headers) {
@@ -209,7 +229,7 @@ function receiptReviewPorts_(c) {
     if(headers && receiptCanonical_(rows[0])!==receiptCanonical_(headers))throw Error('review_header_invalid');
     return rows;
   }
-  return {
+  const ports={
     readCases:()=>read(REVIEW_CASE_TAB,7,REVIEW_CASE_HEADERS),
     readRequests:()=>read(RECEIPT_SHEETS_TAB,10,RECEIPT_SHEETS_HEADERS),
     readTax:()=>read('_receipt_tax_corrections',8,REVIEW_TAX_HEADERS),
@@ -223,25 +243,17 @@ function receiptReviewPorts_(c) {
     readUI:()=>{
       const width=ss.getSheetByName('確認').getMaxColumns();
       if(![98,112].includes(width))throw Error('review_ui_width_invalid');
-      return read('確認',width).slice(1);
+      const rows=read('確認',width).slice(1);
+      if(rows.some(r=>r[0]==='_layout '+REVIEW_COLUMN_LAYOUT.schema))throw Error('review_layout_unbound');
+      return rows;
     },
     decorate:(number,e)=>receiptReviewDecorate_(ss,number,e),
     // One batch, one attempt. stringValue prevents names/notes becoming formulas.
     write:changes=>{
-      const requests=changes.map(x=>{
-        const sheet=ss.getSheetByName(x.tab);
-        if(!sheet || x.row<2 || x.row>1000)throw Error('review_range_invalid');
-        return {updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:x.row-1,endRowIndex:x.row,
-          startColumnIndex:x.column || 0,endColumnIndex:(x.column || 0)+x.values.length},
-          rows:[{values:x.values.map(v=>({userEnteredValue:typeof v==='boolean'?{boolValue:v}:
-            typeof v==='number'?{numberValue:v}:{stringValue:String(v)}}))}],fields:'userEnteredValue'}};
-      });
-      const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+':batchUpdate',
-        {method:'post',contentType:'application/json',followRedirects:false,muteHttpExceptions:true,
-         headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},payload:JSON.stringify({requests})});
-      if(reply.getResponseCode()!==200)throw Error('review_write_unknown');
+      receiptReviewSendRequests_(changes.map(x=>receiptReviewWriteRequest_(x,ss)),c);
     }
   };
+  return receiptColumnActive_()?receiptColumnPorts_(c,ports,ss):ports;
 }
 function receiptReviewCatalog_(ports) {
   const rows=ports.readCases(),seen=[new Set(),new Set(),new Set(),new Set()],entries=[];
@@ -382,8 +394,9 @@ function receiptReviewRegister_(rid,ports) {
 }
 
 function receiptReviewEdited(e) {
-  if(!e || !e.range || e.range.getSheet().getName()!=='確認' || e.range.getRow()<2 ||
-     e.range.getColumn()!==9 || e.range.getNumRows()!==1 || e.range.getNumColumns()!==1)return null;
+  if(!e || !e.range || e.range.getSheet().getName()!=='確認' || e.range.getNumRows()!==1 || e.range.getNumColumns()!==1)return null;
+  if(receiptColumnActive_()?e.range.getRow()!==REVIEW_COLUMN_LAYOUT.register_row || e.range.getColumn()<2:
+      e.range.getRow()<2 || e.range.getColumn()!==9)return null;
   const match=/^register:([a-f0-9-]{36})$/.exec(e.value);
   if(!match || e.oldValue!=='ready:'+match[1])return null;
   return receiptSheetsLocked_(()=>{
@@ -395,6 +408,10 @@ function receiptReviewEdited(e) {
        triggers[0].getEventType()!==ScriptApp.EventType.ON_EDIT ||
        String(triggers[0].getUniqueId())!==String(e.triggerUid))throw Error('review_book_mismatch');
     receiptReviewEditor_(e,c);
+    if(receiptColumnActive_()) {
+      const ss=SpreadsheetApp.openById(c.spreadsheet_id);
+      receiptColumnVerifyControls_(ss,receiptReviewPorts_(c));
+    }
     return receiptReviewRegister_(match[1],receiptReviewPorts_(c));
   });
 }
@@ -411,7 +428,7 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   const {rows,entries}=receiptReviewCatalog_(ports),table=receiptReviewRequests_(ports,entries);
   if(['tax_begin','tax_finish'].includes(command.action))return receiptReviewTaxCommand_(command,ports,c,entries,table);
   if(command.action==='policy_recheck')return receiptReviewPolicyCommand_(command,ports,c,entries,table);
-  if(command.action==='status')return {enabled:c.enabled,ui_width:ports.uiWidth?ports.uiWidth():98,
+  if(command.action==='status')return {enabled:c.enabled,ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
     stopped:!!PropertiesService.getScriptProperties().getProperty(REVIEW_STOP),
     case_count:entries.length,request_count:table.length-1,
     processing_count:table.slice(1).filter(r=>['検証中','記帳照合中'].includes(r[7])).length,financial_write_count:0};
@@ -429,10 +446,11 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
     const e=receiptReviewCase_(command.entry);let row=command.row;
     const width=ports.uiWidth?ports.uiWidth():98;
     if(width===112 && e.schema!==PURPOSE_SCHEMA)row=purposeExtendGeneral_(row);
+    if(width===REVIEW_COLUMN_LAYOUT.width)row=receiptColumnExpand_(row,e);
     if(entries.some(x=>x.request_id===e.request_id || purposeCaseConflict_(x,e)))
       throw Error('review_intake_duplicate');
     if(row.length!==width || receiptCanonical_(row.slice(81,96))!==receiptCanonical_(receiptReviewMachine_(e)) ||
-       row[0]!==e.case_id || (e.schema===PURPOSE_SCHEMA?receiptCanonical_(row)!==receiptCanonical_(purposeReviewRow_(e)):
+       row[0]!==e.case_id || (e.schema===PURPOSE_SCHEMA?receiptCanonical_(row)!==receiptCanonical_(width===REVIEW_COLUMN_LAYOUT.width?receiptColumnExpand_(purposeReviewRow_(e),e):purposeReviewRow_(e)):
          row[1]!=='一般' || row[3]!==e.import_row[6] || row[8]!=='ready:'+e.request_id) ||
        ports.readUI().some(r=>r[0]===e.case_id) || rows.length>=1000)throw Error('review_intake_binding_invalid');
     const text=receiptCanonical_(e);
