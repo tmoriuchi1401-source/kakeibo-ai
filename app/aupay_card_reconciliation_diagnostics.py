@@ -32,6 +32,7 @@ EFFECT_STATES = {
 # Exact literals only. A syntactically safe-looking external message is NOT a code.
 ERROR_CODES = frozenset({
     'competing_run','pending_state_changed','apply_timeout','money_book_changed_before_write',
+    'parent_pending','previous_dispatch_no_retry',
     'review_book_changed','review_projection_changed','saved_review_changed','review_insert_invalid',
     'review_saved_financial_activity','money_review_record_missing','projection_drive_write_unknown',
     'review_classification_changed','saved_review_mismatch','review_request_pending','review_only_required',

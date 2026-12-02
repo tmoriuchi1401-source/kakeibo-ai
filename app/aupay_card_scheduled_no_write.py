@@ -22,6 +22,61 @@ FINANCIAL_SHA256 = "b2d38c1d198771a624cfa8e7169cca9bf8008c60e6bbfc7a9095f876676e
 DOCUMENTS_SHA256 = "a051adbb8306e951d3776d3961ac0cb6dac282e72f6c13a7dcfb8649a81a8077"
 ANCHOR_SHA256 = "7a1e1f0e0b16d6a2f93a2e556308c9dbc1475946fcb5b6216df64dcd0779fd31"
 
+# Separately reviewed before-reservation failure during the review-parent
+# incident. This is not a general allowance for failed runs or pending parents.
+GUARD_RUN=46977531740
+GUARD_JOB=143809126848
+GUARD_EXECUTION=dict(id=GUARD_RUN,head_sha='2d5003e3b748aa337a88aa9b3e8a3813dbb763a9',head_branch='main',run_attempt=1,
+    status='completed',conclusion='failure',event='schedule',path='.github/workflows/aupay-card-incremental-apply.yml',created_at='2026-12-02T21:44:11Z')
+GUARD_CHECKPOINT='2026-12-02T01:18:09+09:00'
+GUARD_NATIVE='f4f4d9f76ff3cbe0ec50167a4c68ed5d1aad58de7945f4f0f66c5811b5054379'
+GUARD_PARENT_CARD='6f2c52e4ba730ea946e5d1b89bb521e669d113fba063ca6bfd983f097890388a'
+GUARD_ANCHOR='b96aefbc3c88c79966ddfc9c46fd2ec011309a089e4a579e20a32943b81e0bda'
+
+
+def verify_guard_run(github):
+    actual=github.get(f'actions/runs/{GUARD_RUN}')
+    require(all(actual.get(k)==v for k,v in GUARD_EXECUTION.items()),'no_write_run_unproven')
+    jobs=github.get(f'actions/runs/{GUARD_RUN}/jobs?per_page=100')
+    require(jobs['total_count']==len(jobs['jobs'])==1,'no_write_jobs_unproven');job=jobs['jobs'][0]
+    require(job['id']==GUARD_JOB and job['run_id']==GUARD_RUN and job['name']=='apply'
+        and job['status']=='completed' and job['conclusion']=='failure','no_write_job_unproven')
+    for number,name,conclusion in ((5,'Live main and run guard with job-start validated and flags','success'),
+        (6,'Install reviewed hash-pinned wheels before Google credentials','success'),
+        (7,'One checkpoint Apply with protected reviews and exact readback','failure')):
+        steps=[s for s in job['steps'] if s['number']==number]
+        require(len(steps)==1 and steps[0]['name']==name and steps[0]['status']=='completed'
+            and steps[0]['conclusion']==conclusion,'no_write_step_unproven')
+
+
+def verify_guard_state(native,parent,checkpoint_value,*,github,coverage=None):
+    """Retain every native fence; unrelated normal accounting may progress.
+
+    Immutable audit proves the pinned attempt reached no reservation/financial
+    entry and left the seven accounting tables unchanged. Runtime proofs pin
+    the card state/anchor, rather than freezing all unrelated source ledgers.
+    Later checkpoints need the existing authenticated coverage chain.
+    """
+    from .aupay_card_incremental_recovery import _hash,_rows
+    from .aupay_card_incremental_coverage import PROTOCOL,successful_coverage_proofs
+    from .aupay_card_window_preview import checkpoint
+    cp=datetime.fromisoformat(checkpoint_value)
+    require(cp>=datetime.fromisoformat(GUARD_CHECKPOINT),'no_write_checkpoint_regression')
+    checkpoint(native,checkpoint_value)
+    require(all(v['phase']=='ready' and not v['attempt'] and not v['error'] for v in parent['sources'].values()),'parent_pending')
+    rows=[json.loads(r['summary_json']) for r in _rows(native,'recurring.sqlite3','recurring_runs')]
+    require(sum(_hash(row)==GUARD_ANCHOR for row in rows)==1,'no_write_coverage_anchor_changed')
+    if checkpoint_value==GUARD_CHECKPOINT:
+        require(_hash(native)==GUARD_NATIVE and _hash(parent['sources']['aupay_card'])==GUARD_PARENT_CARD,'no_write_state_changed')
+        return
+    coverage=successful_coverage_proofs(native,parent,checkpoint_value) if coverage is None else coverage
+    successors=[r for r in rows if r.get('coverage_protocol')==PROTOCOL and r.get('checkpoint_before')==GUARD_CHECKPOINT
+        and r.get('github_execution',{}).get('id') in coverage and
+        datetime.fromisoformat(r['github_execution']['created_at'].replace('Z','+00:00'))>datetime.fromisoformat(GUARD_EXECUTION['created_at'].replace('Z','+00:00'))]
+    require(len(successors)==1,'no_write_followup_unproven')
+    proof=coverage[successors[0]['github_execution']['id']];actual=github.get(f"actions/runs/{proof['id']}")
+    require(all(actual.get(k)==v for k,v in proof.items()),'no_write_followup_unproven')
+
 
 def verify_run(github):
     run = github.get(f"actions/runs/{RUN}")
