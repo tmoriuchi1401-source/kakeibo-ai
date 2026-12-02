@@ -174,11 +174,13 @@ owner OAuth、同じScriptのScriptLockを使う非金融の切替operatorを提
 同値セルの連続区間とサイズ制限付きgzipで保存する。既存の1MB上限を変更しない。
 新しいDriveファイル、Secret、workflow、会計writerは追加しない。
 
-切替は、原本・会計7表の値/数式・無関係なtab属性を共通lock内で新しく固定し、
+切替は、全既存案件の原本metadata、会計7表の値/数式、無関係なtab属性・補助履歴を共通lock内で新しく固定し、
 同じtabの変換、独立GET読戻し、自身のSTOP終了、既存受付の再開、最終読戻しの順とする。
 正常なカード等の完了で古くなる会計全体のdigestを事前承認recordへ固定しない。
 UIの入力・catalog・受付履歴は別に固定し、その変更は切替前に停止する。
 応答不明はnativeの未完了intentを残し、同じrecordを再実行しない。親ledgerのpendingは作らない。
+過去の完了結果が保存済みのmetadata版差を含んでも、旧source参照・snapshot・履歴を更新しない。
+UI保存のための前後照合を、新しい登録・版変更・金融権限の承認へ流用しない。
 
 ScriptLockは所有者のSheets直接編集を止めない。実切替には、所有者が短い保守時間中に
 対象tabを編集しないことの明示確認を必要とする。二度の事前GETや読戻しをCASと呼ばない。

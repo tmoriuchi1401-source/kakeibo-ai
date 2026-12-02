@@ -198,15 +198,21 @@ def test_actual_owner_scriptlock_archive_read_tab_transpose_and_metadata_result_
     assert db.calls==ai.analyze_receipt.call_count==0
 
 
-def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_unrelated_completed_card_progress(monkeypatch,tmp_path):
+@pytest.mark.parametrize('unexpected',['none','historical_source_change','auxiliary_change'])
+def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_unrelated_completed_card_progress(monkeypatch,tmp_path,unexpected):
     from app import production_flow as flow,production_source as source,receipt_hosted as hosted
     from app import receipt_confirmation_production as context,receipt_hosted_review as review,receipt_purpose_owner as purposes
     from app import google_clients as clients,receipt_parent_recovery as recovery
     from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
     runtime,native,config,_,_,port,db,parent,ai=script_fixture(monkeypatch)
-    config['receiver_lifecycle']='pause_and_resume'
     receiver=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);receiver['enabled']=True
     port.state['properties'].update(RECEIPT_REVIEW_CONFIG_JSON=json.dumps(receiver),RECEIPT_REVIEW_REGISTER_ENABLED='true')
+    from test_receipt_column_layout import ordinary
+    from app import receipt_review_cases as general
+    historical=ordinary(1,source_id='synthetic-historical-ui-original');port.intake(historical,general.make_row(historical))
+    config=c.approval_configuration(c.bundle(c.capture(ScriptObserver(port),expected_enabled=True)),
+        'Synthetic approved same-tab UI cutover',native.transport.binding.file_id,
+        owner_quiescence_confirmed=True,receiver_lifecycle='pause_and_resume')
     # The fixed approval predates this normal card update. Only fresh unrelated
     # evidence inside the existing lock is used; no global record re-approval.
     parent.begin('aupay_card','c'*32);parent.complete('aupay_card',dict(written=5),0)
@@ -226,13 +232,23 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
     monkeypatch.setattr(context,'open_context',opened_context)
     monkeypatch.setattr(hosted,'production_authority',lambda _,current:ReviewOnlyReceiptAuthority(current,parent))
     monkeypatch.setattr(review,'_open_port',lambda *_:(port,dict(spreadsheet_id=config['spreadsheet_id'])))
-    monkeypatch.setattr(review,'open_registration_observer',lambda *_:ScriptObserver(port))
+    class Observer(ScriptObserver):
+        def catalog(self):
+            result=super().catalog()
+            result['valueRanges'].append(dict(values=[['Synthetic immutable policy history'],
+                ['unexpected' if unexpected=='auxiliary_change' and port.state.get('column_grid') else 'prior']]))
+            return result
+    monkeypatch.setattr(review,'open_registration_observer',lambda *_:Observer(port))
     monkeypatch.setattr(recovery,'financial_observation',lambda *_:dict(financial_sha256=c.digest(db.rows),financial_metadata_sha256='f'*64))
+    source_reads=[]
     class Reader:
         def files(self):return self
         def get(self,**kw):
-            s=next(e['source'] for e in native.value['receipt_hosted_v1']['review_only_plan']['entries'] if e['source']['source_id']==kw['fileId'])
-            return SimpleNamespace(execute=lambda **_:dict(id=kw['fileId'],version=s['version'],sha256Checksum=s['sha256'],mimeType=s['mime_type'],trashed=False,
+            s=next(e['source'] for e in [historical,*native.value['receipt_hosted_v1']['review_only_plan']['entries']] if e['source']['source_id']==kw['fileId'])
+            source_reads.append(kw['fileId']);old=s==historical['source']
+            version='12' if old else s['version']  # Historical version drift is retained, never rebound.
+            if old and unexpected=='historical_source_change' and port.state.get('column_grid'):version='13'
+            return SimpleNamespace(execute=lambda **_:dict(id=kw['fileId'],version=version,sha256Checksum=s['sha256'],mimeType=s['mime_type'],trashed=False,
                 parents=[native.value['manifest']['folder_id']],owners=[dict(emailAddress=native.value['manifest']['owner_email'])]))
     monkeypatch.setattr(clients,'read_only_drive_service',lambda:Reader())
     monkeypatch.setattr(clients,'read_only_sheets_service',lambda:object())
@@ -254,11 +270,20 @@ def test_actual_parent_scan_sanitized_child_factory_script_and_readback_accept_u
                 raise AssertionError(getattr(error,'receipt_diagnostics',{}),str(cause) if isinstance(cause,StateError) else type(cause).__name__) from error
         return SimpleNamespace(returncode=0,stdout=json.dumps(result),stderr='')
     monkeypatch.setattr(flow.subprocess,'run',child)
-    result=flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']()
+    execute=flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']
+    if unexpected!='none':
+        with pytest.raises(AssertionError):execute()
+        assert native.value[c.HISTORY][c.digest(config)]['phase']=='started'
+        assert (db.rows,parent.value,native.value['receipt_hosted_v1'])==initial
+        assert all(s['phase']=='ready' for s in parent.value['sources'].values()) and db.calls==ai.analyze_receipt.call_count==0
+        assert port.state['properties'].get('RECEIPT_REVIEW_STOPPED')
+        return
+    result=execute()
     assert result['written']==0 and len(seen)==1 and opened==[False,True]
     assert native.value[c.HISTORY][c.digest(config)]['phase']=='complete'
     assert (db.rows,parent.value,native.value['receipt_hosted_v1'])==initial
     assert all(s['phase']=='ready' for s in parent.value['sources'].values()) and db.calls==ai.analyze_receipt.call_count==0
+    assert set(source_reads)=={historical['source']['source_id'],native.value['receipt_hosted_v1']['review_only_plan']['entries'][0]['source']['source_id']}
     status=ScriptObserver(port).registration_status(native.value['receipt_hosted_v1']['review_only_plan']['entries'][0]['request_id'])
     assert status['registration_enabled'] and status['backend_enabled'] and not status['stopped']
 

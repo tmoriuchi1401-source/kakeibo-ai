@@ -346,17 +346,28 @@ def run_from_environment(settings,env):
     port,binding=_open_port(env,manifest,settings.spreadsheet_id,folder)
     require(binding['spreadsheet_id']==config['spreadsheet_id'])
     reader=read_only_drive_service();sheets=read_only_sheets_service()
-    sources={e['source']['source_id']:e['source'] for e in native.value['receipt_hosted_v1']['review_only_plan']['entries'] if e.get('source')}
+    catalog=observer.catalog();require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
+    entries=[json.loads(row[4]) for row in catalog['valueRanges'][0].get('values',[])[1:]]
+    sources={e['source']['source_id']:e['source'] for e in entries if e.get('source')}
+    fixed_sources={e['source']['source_id']:e['source'] for e in native.value['receipt_hosted_v1']['review_only_plan']['entries'] if e.get('source')}
+    require(all(sources.get(sid)==source for sid,source in fixed_sources.items()))
     def observe():
         # No original download/reanalysis. UI cutover may not change even metadata.
         metadata={sid:reader.files().get(fileId=sid,fields='id,version,sha256Checksum,mimeType,parents,owners(emailAddress),trashed').execute(num_retries=0) for sid in sorted(sources)}
-        require(all(m.get('id')==sid and m.get('trashed') is False and m.get('version')==sources[sid]['version']
+        require(all(m.get('id')==sid and m.get('trashed') is False and m.get('sha256Checksum')==sources[sid]['sha256']
+            and m.get('mimeType')==sources[sid]['mime_type'] for sid,m in metadata.items()))
+        # A terminal historical result may already record metadata-only drift.
+        # Retain its old source/snapshot verbatim; compare ALL fresh original
+        # metadata before/after without granting a new registration or authority.
+        # The fixed manual pair keeps its stricter approved version/location.
+        require(all(m.get('version')==fixed_sources[sid]['version']
             and m.get('parents')==[folder] and m.get('owners')==[dict(emailAddress=manifest['owner_email'])]
-            and m.get('sha256Checksum')==sources[sid]['sha256'] and m.get('mimeType')==sources[sid]['mime_type'] for sid,m in metadata.items()))
+            for sid,m in metadata.items() if sid in fixed_sources))
         book=observer.book_metadata()
         require(book['spreadsheetId']==config['spreadsheet_id'])
         other_sheets=[s for s in book['sheets'] if s['properties']['title']!='確認']
-        return dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,review_book_properties=book.get('properties',{}))
+        return dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,
+            review_auxiliary_sha256=digest(observer.catalog()['valueRanges'][2:]),review_book_properties=book.get('properties',{}))
     def pause(key,payload):
         require(port.cutover_columns('pause',key,native.transport.binding.file_id,payload)==
             dict(record_digest=key,receiver_paused=True,financial_write_count=0))

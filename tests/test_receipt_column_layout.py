@@ -18,11 +18,13 @@ from test_receipt_purpose_owner import manual_rig
 from test_receipt_hosted import restored
 
 
-def ordinary(count):
+def ordinary(count,*,source_id=None):
     value=fixture();source=next(iter(value['current_sources'].values()))
+    if source_id:source=deepcopy(source);source['source_id']=source_id
     parsed=ReceiptResult(date='2026-01-02',merchant='Synthetic shop',total=max(1,count*100),payment_method='現金',
         items=[ReceiptItem(name='Synthetic product '+str(i+1),quantity=1,amount=100,major_category='食費',minor_category='食品') for i in range(count)])
-    row=deepcopy(value['import_rows'][0]);row[6]=parsed.total;row[10]=canonical_hash(parsed.model_dump());row[11]=''
+    row=deepcopy(value['import_rows'][0]);row[0]='receipt:'+source['source_id'];row[3]=source['source_id']
+    row[6]=parsed.total;row[10]=canonical_hash(parsed.model_dump());row[11]=''
     return general.make_case(source,row,candidate_rows(row[0],row[10],parsed),value['categories'])
 
 
