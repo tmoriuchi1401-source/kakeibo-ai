@@ -93,6 +93,14 @@ single Actions owner and its shared concurrency are required; Apps Script
 registration/claim/finish retains its ScriptLock. Do not bypass that lock with
 direct Sheets PUT or enable an uncoordinated legacy/remote writer.
 
+Retained completed receipts are held before the legacy aggregate path's import
+status handling; they must not become new receipt writes or false child errors.
+The existing operator's separately approved, evidence-bound review parent
+reconciliation is documented in
+[the legacy receipt incident](review-legacy-receipt-parent-incident.md).
+It preserves all fences and uses the same lock/archive/operator release; no
+automatic retry, approval derivation, ordinary guard bypass or financial call.
+
 Original retention requires fresh independent accounting completion for ALL
 members, immediately before deletion. Folder position, normal provenance,
 processed timestamp, import ID, one completed Unit, and synthetic completion are
