@@ -1,0 +1,31 @@
+# 通常接続・旧経路の廃止（開発中、未配備）
+
+PR243の固定原本・非金融移行を通常の記帳権限へ拡大しない。移行完了の実証と、
+通常接続の開発・本番承認を分ける。既存の確認タブ、40商品、登録1回、OAuth、
+GitHub Cloudの共通lock、native validator/writerを引き継ぐ。
+
+通常接続は金融flagの変更だけでは完成しない。旧2件のreview_only_planが通常inboxを
+歴史folderへ固定しており、通常の確認preflightには旧医療apply・旧UIへのrenderが残る。
+旧plan/UUID/入力/結果を失わず退役させ、実際の親子起動の入口を統合側へ切り替える必要がある。
+旧待機6件とPDFを表示したことは、native判断反映や金融接続の完成を意味しない。
+
+固定原本planのnative snapshotは移行許可の証拠として不変に保持する。一方、正当な
+native判断・記帳の後には事業状態のsnapshotが変わる。正常な変化のたびに原本planや
+OAuthを変更したり、旧snapshotを再適用したりしない。原本metadataの観測と、操作対象の
+native freshness/金融権限を分離し、両方を独立検証する。
+
+`receipt_native_source_observer.py`はそのための未接続の読み取り部品である。受信JSONを
+witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの実readerから
+固定native keyと現在のsnapshotを読み直す。SourceID/hash/versionを含むsource digestは
+既設planと完全一致するものだけを受け付け、owner OAuth/SA両方のmetadataと権限を照合する。
+医療は本人所有の既設bindingだけとし、結果は常にAI・金融・原本操作の権限なしとする。
+新たな認証・永続store・writer・一般共有ファイルの受付は提供しない。
+
+移行用の既存`SharedSourceBindings.verify`とそのsnapshot制限は変更しない。
+この部品だけを本番のfactoryへ接続しない。既存の登録snapshot/UUID・Root requestの
+所有権・native current digest・金融実行権限・既存writer intent/readbackの検証を伴う
+接続差分と、実起動構成での検証をまとめてから本番承認を求める。
+
+未完了：旧planの退役、通常inboxの起動接続、native判断/金融適用、通常取引の修正開始導線、
+PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資産削除、iPhone実機、実定期成功。
+登録チェックを入れただけで権限を生成せず、金融write・原本操作・削除は既存承認境界を維持する。
