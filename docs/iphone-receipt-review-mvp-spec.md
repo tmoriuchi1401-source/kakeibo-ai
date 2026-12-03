@@ -234,3 +234,9 @@ UI adapterは既存のlogical field・validator・writer・purpose・金融境�
 共有済みであることだけでは登録actorや金融権限を増やさず、通常inboxの所有権guardは変更しない。
 実装と読取り検証は本番plan設置・Script配備・旧案件移行の承認を代替しない。
 詳細と未接続部分は[共有原本・旧種類受付の接続](receipt-shared-original-review.md)に保持する。
+
+PDF Unitの表示も同じ40商品枠に対応させ、元のUnit/商品IDと全履歴を維持したまま
+必要項目だけを既存native snapshot・validatorへ変換する。0・上限超過・claim済みは保留し、
+医療・給与の解析候補は入力欄へ初期設定しない。商品追加・除外・数量・配賦の変更は、
+既存native validatorが対応するまでは安全に保留し、部分記帳に変換しない。
+この表示・検証接続はnative記帳権限の発行・本番金融writeを有効にしない。

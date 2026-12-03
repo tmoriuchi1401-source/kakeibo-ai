@@ -10,11 +10,13 @@ const PURPOSE_KINDS={medical:['医療','ACCOUNTING_POST','receipt_confirmation',
   legacy_manual:['原本手入力','ACCOUNTING_POST','receipt_confirmation',['date','merchant','amount','payment','kind']],
   pdf_structure:['PDF構造','STRUCTURE_REVIEW','pdf_registry',['partition']],
   pdf_metadata:['PDF種類','METADATA_REVIEW','pdf_registry',['action','kind']],
-  pdf_accounting:['PDF明細','ACCOUNTING_POST','pdf_registry',['date','merchant','amount','category','payment','item']],
+  pdf_accounting:['PDF明細','ACCOUNTING_POST','pdf_registry',['date','merchant','amount','payment','action']],
   money:['金銭照合','RECONCILIATION_REVIEW','money',['action']],
   correction:['既存取引修正','TRANSACTION_CORRECTION','corrections',['date','merchant','amount','category','item']],
   hold:['保留','DISPLAY_ONLY','legacy_hold',[]]};
 function purposeHoldLabel_(reason) {
+  if(reason==='native_pdf_unit_item_capacity')return 'PDFの商品数が上限'+REVIEW_COLUMN_LAYOUT.max_items+'件を超過。欠落・集約・部分記帳せず保留（登録不可）';
+  if(reason==='native_pdf_sensitive_manual_connection_required')return '医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）';
   if(reason.startsWith('LEGACY_UNMAPPED_HOLD'))return 'LEGACY_UNMAPPED_HOLD：原本版・候補の対応確認待ち（登録不可）';
   return {native_pending_unknown_no_retry:'旧処理の結果不明・再送禁止（登録不可）',
     native_source_revision_hold:'原本版が変わったため保留（登録不可）',
@@ -87,6 +89,13 @@ function purposeReviewRow_(e) {
     for(let i=0;i<8;i++)row.splice(9+9*i,9,'','','','','','商品','指定なし','採用',false);
     row.splice(3,3,e.draft.amount,0,e.draft.amount);row[96]='不明';
   }
+  if(e.kind==='pdf_accounting') {
+    const view=JSON.parse(e.native_snapshot_json).items_view;
+    if(view) {
+      for(let i=0;i<REVIEW_COLUMN_LAYOUT.legacy_items;i++)row.splice(9+9*i,9,...view.cells.slice(i*9,(i+1)*9));
+      row.splice(3,3,e.draft.amount,view.item_ids.reduce((s,_,i)=>s+view.cells[i*9+2],0),0);
+    }
+  }
   return row;
 }
 function purposeReviewSnapshot_(row,e) {
@@ -94,14 +103,16 @@ function purposeReviewSnapshot_(row,e) {
   if(e.hold_reason)throw Error('review_purpose_display_only_hold');
   const expanded=row.length===REVIEW_COLUMN_LAYOUT.width;
   const expected=expanded?receiptColumnExpand_(purposeReviewRow_(e),e):purposeReviewRow_(e),editable=PURPOSE_KINDS[e.kind][3],columns=[7,...editable.map(f=>98+PURPOSE_FIELDS.indexOf(f))];
-  const manual=e.kind==='legacy_manual';
-  if(manual)columns.push(...Array.from({length:72},(_,i)=>9+i),96);
+  const manual=['legacy_manual','pdf_accounting'].includes(e.kind);
+  if(manual)columns.push(...Array.from({length:72},(_,i)=>9+i));
+  if(e.kind==='legacy_manual')columns.push(96);
   if(manual && expanded)columns.push(...Array.from({length:REVIEW_COLUMN_LAYOUT.width-112},(_,i)=>112+i));
   if(row.length!==expected.length || row[8]!=='register:'+e.request_id ||
      row.some((v,n)=>!columns.includes(n) && !(manual?[4,5,6,8]:[6,8]).includes(n) && receiptCanonical_(v)!==receiptCanonical_(expected[n])) ||
      columns.some(n=>!purposeLiteral_(row[n]) && !(manual && (n>=17 && n<=80 && n%9===8 || n>=112 && (n-112)%9===8) && typeof row[n]==='boolean')))throw Error('review_purpose_row_binding_invalid');
   const inputs=Object.fromEntries(editable.map(f=>[f,row[98+PURPOSE_FIELDS.indexOf(f)]]));inputs.note=row[7];
-  if(manual){inputs.items=receiptColumnItems_(row);inputs.tax_mode=row[96];}
+  if(manual)inputs.items=receiptColumnItems_(row);
+  if(e.kind==='legacy_manual')inputs.tax_mode=row[96];
   return {schema:e.schema,case_id:e.case_id,source:e.source,purpose:e.purpose,native_ref:e.native_ref,
     baseline_digest:e.baseline_digest,input_version:receiptSheetsHash_(receiptCanonical_(inputs)),inputs};
 }
@@ -125,10 +136,10 @@ function purposeCaseConflict_(a,b) {
   return !native || native.purpose==='ACCOUNTING_POST';
 }
 function purposeSnapshotBinding_(s,e) {
-  const manual=e.kind==='legacy_manual';
+  const manual=['legacy_manual','pdf_accounting'].includes(e.kind);
   if(!purposeKeys_(s,['schema','case_id','source','purpose','native_ref','baseline_digest','input_version','inputs']) ||
      ['schema','case_id','source','purpose','native_ref','baseline_digest'].some(k=>receiptCanonical_(s[k])!==receiptCanonical_(e[k])) ||
-     !purposeKeys_(s.inputs,[...PURPOSE_KINDS[e.kind][3],'note',...(manual?['items','tax_mode']:[])]) ||
+     !purposeKeys_(s.inputs,[...PURPOSE_KINDS[e.kind][3],'note',...(manual?['items']:[]),...(e.kind==='legacy_manual'?['tax_mode']:[])]) ||
      !Object.entries(s.inputs).filter(([k])=>!(manual && k==='items')).every(([,v])=>purposeLiteral_(v)) ||
      manual && (!Array.isArray(s.inputs.items) || ![72,REVIEW_COLUMN_LAYOUT.max_items*9].includes(s.inputs.items.length) ||
        s.inputs.items.some((v,n)=>!purposeLiteral_(v) && !(n%9===8 && typeof v==='boolean'))) ||

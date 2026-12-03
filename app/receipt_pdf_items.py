@@ -1,0 +1,79 @@
+"""Forty-slot codec for EXISTING PDF Unit item validation, without authority.
+
+Project only the fields needed by the unified tab, not the large historical
+readings. Native Unit/record/item identities and all evidence remain upstream.
+No client, state save, confirmation proof, AI or financial writer is opened.
+"""
+from copy import deepcopy
+
+from .drive_run_state import StateError
+from .page_receipt_model import digest
+from .receipt_review_layout import MAX_ITEMS,ITEM_WIDTH
+from . import receipt_item_review as native
+
+LABELS={'product':'商品','tax':'外税','discount':'値引き'}
+
+
+def project(unit_id,unit):
+    from .pdf_intake_registry import TERMINAL
+    from .receipt_review_purposes import json_number
+    candidate=unit.get('candidate')
+    if not candidate or not candidate.get('record'):raise ValueError('pdf_native_items_required')
+    record=native.validate(candidate['record'])
+    if record['legacy']['identity']['receipt_unit_id']!=unit_id:raise StateError('review_purpose_native_snapshot_changed')
+    if (unit.get('status') in TERMINAL or unit.get('intent') is not None or unit.get('readback') is not None
+            or unit.get('posting_authority') is not None or candidate.get('posting') is not None):
+        raise StateError('review_purpose_native_unknown_no_retry')
+    count=len(record['items'])
+    if not 1<=count<=MAX_ITEMS:raise ValueError('pdf_native_item_capacity')
+    cells=[]
+    for item,raw in zip(record['items'],record['legacy']['parsed']['items']):
+        category=item['category'].split('｜') if item['category'] else ['','']
+        if len(category)!=2:raise StateError('review_purpose_native_snapshot_changed')
+        cells.extend([item['name'],json_number(raw['quantity']),item['amount'],*category,LABELS[item['kind']],
+            '指定なし','採用',False])
+    cells+=['']*((MAX_ITEMS-count)*ITEM_WIDTH)
+    result=dict(schema='native-pdf-unit-items-view-v1',unit_id=unit_id,unit_digest=digest(unit),
+        record_digest=record['digest'],item_ids=[i['item_id'] for i in record['items']],cells=cells,
+        fields=deepcopy(record['legacy']['prefill']),structure_confirmation_required='review_evidence' in record)
+    result['digest']=digest(result)
+    return result
+
+
+def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories):
+    """Translate every slot, then call the native snapshot/evaluator unchanged.
+
+    Unsupported edits are held, never omitted or silently adopted. Quantity,
+    added/excluded items and tax allocation still require native support; this
+    codec must not bypass the native validator to make them postable.
+    """
+    view=project(unit_id,unit)
+    if view['digest']!=projection_digest:raise StateError('review_purpose_native_snapshot_changed')
+    if (type(inputs) is not dict or set(inputs)!={'items','date','merchant','amount','payment','note','action'}
+            or type(inputs['items']) is not list or len(inputs['items'])!=MAX_ITEMS*ITEM_WIDTH
+            or inputs['action'] not in {'原本と全商品を確認','保留する'}):
+        raise ValueError('pdf_native_item_input_required')
+    record=unit['candidate']['record'];current=native.fields(record)
+    for name in ('date','merchant','amount','payment'):current[name]=inputs[name]
+    current['memo']=inputs['note'];current['action']='保留する' if inputs['action']=='保留する' else '記帳する'
+    if 'review_evidence' in record:current['structure_confirmation']='未選択' if current['action']=='保留する' else '確認済み'
+    count=len(record['items'])
+    for i in range(MAX_ITEMS):
+        actual=inputs['items'][i*ITEM_WIDTH:(i+1)*ITEM_WIDTH];expected=view['cells'][i*ITEM_WIDTH:(i+1)*ITEM_WIDTH]
+        if i>=count:
+            if any(v!='' for v in actual):raise ValueError('pdf_native_added_item_connection_required')
+            continue
+        if any(type(actual[n]) is not type(expected[n]) or actual[n]!=expected[n] for n in (1,5,6,7,8)):
+            raise ValueError('pdf_native_item_structure_connection_required')
+        if any(type(actual[n]) is not str for n in (0,3,4)) or type(actual[2]) is not int:
+            raise ValueError('pdf_native_item_input_required')
+        if 'review_evidence' not in record and (actual[0]!=expected[0] or actual[2]!=expected[2]):
+            raise ValueError('pdf_native_item_edit_connection_required')
+        item=current['items'][i];item.update(name=actual[0],amount=actual[2],category='｜'.join(actual[3:5]) if any(actual[3:5]) else '')
+    card=native.card(record,categories=categories);snapshot=native.snapshot(card,current)
+    observed=native.check_snapshot(snapshot,card)
+    validation=native.evaluate(record,observed,categories)
+    return dict(snapshot=snapshot,validation=validation,
+        unit_binding=dict(receipt_unit_id=unit_id,segmentation_digest=unit['candidate']['manifest']['segmentation_digest'],
+            item_identities=list(view['item_ids'])),posting_authority=False,ai_authority=False,
+        financial_write_count=0,native_apply=False)

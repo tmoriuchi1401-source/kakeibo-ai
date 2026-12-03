@@ -48,6 +48,12 @@ def item_keys(entry, capacity=MAX_ITEMS):
         keys += ['new:' + digest([entry['case_id'], i])[:24] for i in range(len(keys), capacity)]
         if keys[:LEGACY_ITEMS] != entry['slots']:raise ValueError('review_item_binding')
         return keys
+    if entry.get('kind')=='pdf_accounting':
+        import json
+        view=json.loads(entry['native_snapshot_json']).get('items_view')
+        if view:
+            keys=view['item_ids'][:capacity]
+            return keys+['new:'+digest([entry['case_id'],i])[:24] for i in range(len(keys),capacity)]
     return ['new:' + digest([entry['case_id'], i])[:24] for i in range(capacity)]
 
 
@@ -75,6 +81,12 @@ def expand(row, entry):
             values = [old['name'], old['quantity'], old['amount'], *(old['category'] or ['', '']),
                       LABELS[old['kind']], '指定なし', '採用', False]
         start = item_offset(i);result[start:start+ITEM_WIDTH] = values
+    if entry.get('kind')=='pdf_accounting':
+        import json
+        view=json.loads(entry['native_snapshot_json']).get('items_view')
+        if view:
+            for i in range(MAX_ITEMS):
+                start=item_offset(i);result[start:start+ITEM_WIDTH]=deepcopy(view['cells'][i*ITEM_WIDTH:(i+1)*ITEM_WIDTH])
     return result
 
 

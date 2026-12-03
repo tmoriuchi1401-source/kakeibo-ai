@@ -15,7 +15,7 @@ from .pdf_intake_authority import validate_page
 
 
 class PDFReviews:
-    def __init__(self, store, read_metadata, config, *, shared_sources=None):
+    def __init__(self, store, read_metadata, config, *, shared_sources=None,read_categories=None):
         if type(store) is not RegistryStore:
             raise StateError('review_purpose_native_connection_unavailable')
         self.store, self.read_metadata, self.config = store, read_metadata, deepcopy(config)
@@ -23,6 +23,7 @@ class PDFReviews:
         if shared_sources is not None and type(shared_sources) is not SharedSourceBindings:
             raise StateError('review_purpose_native_connection_unavailable')
         self.shared_sources=shared_sources
+        self.read_categories=read_categories
 
     def source(self, native_source, *, native_ref=None):
         """Fresh Google checksum, exact version and existing owner/location.
@@ -96,10 +97,21 @@ class PDFReviews:
                 raise ValueError('pdf_sensitive_kind_cannot_be_generalized')
             proposal = dict(page_key=observed['page_key'], human_page_kind=chosen,
                             page=page, action=inputs['action'])
-        else:
-            # Unit items/independent posting proof are a different purpose.
-            # Scalar amount/category input is never a replacement for its items.
-            raise StateError('review_purpose_native_connection_unavailable')
+        elif entry['kind']=='pdf_accounting':
+            from .receipt_pdf_items import to_native_snapshot
+            if self.read_categories is None or not observed['items_view'] or observed['items_hold']:
+                raise StateError('review_purpose_native_connection_unavailable')
+            before=self.store.load();unit=before['pages'][observed['page_key']]['units'][observed['unit_id']]
+            categories=self.read_categories()
+            proposal=to_native_snapshot(observed['unit_id'],unit,observed['items_view']['digest'],inputs,categories)
+            if self.store.load()!=before or self.read_categories()!=categories:
+                raise StateError('review_purpose_native_snapshot_changed')
+            self.observe(entry)
+            good=proposal['validation']['status']=='ready_to_confirm'
+            return dict(state='検証済み・未記帳' if good else '保留',issues=[] if good else ['native_validation_required'],
+                posting_authority=False,financial_write_count=0,native_proposal=proposal,native_apply=False,
+                ai_authority=False,source_action_authority=False)
+        else:raise StateError('review_purpose_native_connection_unavailable')
         self.observe(entry)  # Race after validation must not publish success.
         return dict(state='検証済み・未記帳', issues=[], posting_authority=False,
                     financial_write_count=0, native_proposal=proposal,
@@ -135,4 +147,9 @@ def open_reviews(env, settings):
     fields = 'id,mimeType,parents,version,trashed,size,sha256Checksum,owners(emailAddress)'
     def metadata(sid):
         return read_only_drive_service().files().get(fileId=sid, fields=fields).execute(num_retries=0)
-    return PDFReviews(store, metadata, store.io.config,shared_sources=shared)
+    def categories():
+        from .sheets import SheetsDB
+        from .receipt_hosted_writer import ReadOnlyFinancialDB
+        from .google_clients import read_only_sheets_service
+        return ReadOnlyFinancialDB(SheetsDB(settings.spreadsheet_id,service=read_only_sheets_service())).categories()
+    return PDFReviews(store, metadata, store.io.config,shared_sources=shared,read_categories=categories)

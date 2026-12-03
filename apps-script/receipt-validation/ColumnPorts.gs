@@ -22,7 +22,8 @@ function receiptColumnItems_(row) {
   return Array.from({length:count},(_,i)=>row.slice(receiptColumnOffset_(i),receiptColumnOffset_(i)+9)).flat();
 }
 function receiptColumnKeys_(e,count) {
-  const keys=e.schema==='receipt-review-b1'?e.candidate_rows.slice(0,count).map(r=>r[0]):[];
+  const keys=e.schema==='receipt-review-b1'?e.candidate_rows.slice(0,count).map(r=>r[0]):
+    e.kind==='pdf_accounting'?(JSON.parse(e.native_snapshot_json).items_view?.item_ids || []).slice(0,count):[];
   for(let i=keys.length;i<count;i++)keys.push('new:'+receiptSheetsHash_(receiptCanonical_([e.case_id,i])).slice(0,24));
   if(e.schema==='receipt-review-b1' && receiptCanonical_(keys.slice(0,REVIEW_COLUMN_LAYOUT.legacy_items))!==receiptCanonical_(e.slots))
     throw Error('review_item_binding');
@@ -46,6 +47,10 @@ function receiptColumnExpand_(row,e) {
         {product:'商品',tax:'外税',discount:'値引き'}[p.kind],'指定なし','採用',false];
     }
     out.splice(receiptColumnOffset_(i),9,...values);
+  }
+  if(e.kind==='pdf_accounting') {
+    const view=JSON.parse(e.native_snapshot_json).items_view;
+    if(view)for(let i=0;i<m.max_items;i++)out.splice(receiptColumnOffset_(i),9,...view.cells.slice(i*9,(i+1)*9));
   }
   return out;
 }
@@ -274,7 +279,7 @@ function receiptColumnLiteral_(v) {
 function receiptColumnEditable_(e,registered=false) {
   if(registered || e.hold_reason || e.schema==='receipt-review-b1' && e.candidate_rows.length>REVIEW_COLUMN_LAYOUT.max_items)return new Set();
   const out=new Set([7,8]);
-  if(e.schema==='receipt-review-b1' || e.kind==='legacy_manual') {
+  if(e.schema==='receipt-review-b1' || ['legacy_manual','pdf_accounting'].includes(e.kind)) {
     for(let i=0;i<REVIEW_COLUMN_LAYOUT.max_items;i++)for(let j=0;j<8;j++)out.add(receiptColumnOffset_(i)+j);
     out.add(96);
   }
@@ -376,7 +381,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     requests.push({updateCells:{range:cell(r),rows:[{values:[value]}],fields}});
   });
   const putFormula=(logical,formula)=>{formulaValues[m.fields.findIndex(f=>f[1]===logical)]=[formula];};
-  if(e.schema==='receipt-review-b1' || e.kind==='legacy_manual') {
+  if(e.schema==='receipt-review-b1' || ['legacy_manual','pdf_accounting'].includes(e.kind)) {
     const totals=receiptColumnTotals_(e);putFormula(4,totals[0]);putFormula(5,totals[1]);
   }
   putFormula(6,receiptColumnResult_(e,!!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews')));

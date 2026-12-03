@@ -54,10 +54,23 @@ existing identities, metadata and 34 native references; the candidate plan has
 not been installed. No originals, sharing, scopes, native state or accounting
 data were changed by that observation.
 
+The PDF Unit codec projects only the original item IDs, fields and draft values
+into all 40 existing slots. Full historical readings remain in the native
+registry, protected by its full Unit digest. This avoids placing a 38-item raw
+record near the catalog payload limit. Python and the actual column Script
+independently round-trip every displayed item into the existing native item
+snapshot/evaluator. Zero/missing items and 41-item Units are held; claimed,
+completed and previously authorized Units cannot be re-registered. Medical or
+payroll pages remain held without parser-item prefills. No partial posting,
+item aggregation, scalar-total substitute or confirmation-proof minting occurs.
+Quantity changes, item addition/exclusion and allocation changes remain held
+until the existing native validator supports them. Validation-only registration
+does not issue the separately authenticated native posting proof or call Apply.
+
 Main/validated promotion, existing Script deployment, pointer/plan installation
 and real migration remain separately approved production changes. Neither kind
 nor PDF structure/metadata validation applies native proposals or grants AI,
-financial or source-action authority. Native PDF Unit item/writer connection,
+financial or source-action authority. Native PDF Unit posting-proof/writer connection,
 legacy medical version reconciliation, remaining owned intake version holds,
 normal routing, device acceptance and legacy retirement remain unfinished.
 The five-source connection is not evidence of those completions.

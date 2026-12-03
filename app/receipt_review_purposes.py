@@ -30,7 +30,7 @@ KINDS = {
     'medical': ('医療', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','category','payment')),
     'pdf_structure': ('PDF構造', 'STRUCTURE_REVIEW', 'pdf_registry', ('partition',)),
     'pdf_metadata': ('PDF種類', 'METADATA_REVIEW', 'pdf_registry', ('action','kind')),
-    'pdf_accounting': ('PDF明細', 'ACCOUNTING_POST', 'pdf_registry', ('date','merchant','amount','category','payment','item')),
+    'pdf_accounting': ('PDF明細', 'ACCOUNTING_POST', 'pdf_registry', ('date','merchant','amount','payment','action')),
     'money': ('金銭照合', 'RECONCILIATION_REVIEW', 'money', ('action',)),
     'correction': ('既存取引修正', 'TRANSACTION_CORRECTION', 'corrections', ('date','merchant','amount','category','item')),
     'hold': ('保留', 'DISPLAY_ONLY', 'legacy_hold', ()),
@@ -44,6 +44,8 @@ HOLD_LABELS = {
     'native_pdf_complete_page_inventory_required':'PDFの全ページ対応を確認待ち（登録不可）',
     'native_pdf_registration_owner_binding_required':'PDFの原本所有者と既存受付の対応を確認待ち（登録不可）',
     'native_pdf_unit_item_connection_required':'PDFの商品別入力・既存記帳接続を確認待ち（登録不可）',
+    'native_pdf_unit_item_capacity':f'PDFの商品数が上限{MAX_ITEMS}件を超過。欠落・集約・部分記帳せず保留（登録不可）',
+    'native_pdf_sensitive_manual_connection_required':'医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）',
 }
 
 
@@ -171,6 +173,11 @@ def make_row(entry):
         for i in range(8):row[9+i*9:18+i*9]=['','','','','','商品','指定なし','採用',False]
         row[3:6]=[entry['draft']['amount'],0,entry['draft']['amount']]
         row[96]='不明'
+    if entry['kind']=='pdf_accounting':
+        view=json.loads(entry['native_snapshot_json']).get('items_view')
+        if view:
+            for i in range(LEGACY_ITEMS):row[9+i*9:18+i*9]=deepcopy(view['cells'][i*9:(i+1)*9])
+            row[3:6]=[entry['draft']['amount'],sum(view['cells'][i*9+2] for i in range(len(view['item_ids']))),0]
     return row
 
 
@@ -183,17 +190,19 @@ def snapshot_from_row(row, entry):
     expected = expand(make_row(entry),entry) if expanded else make_row(entry)
     editable = KINDS[entry['kind']][3]
     inputs_at = {COLUMNS[name] for name in editable} | {7}
-    if entry['kind']=='legacy_manual':inputs_at |= set(range(9,81)) | {96}
-    if expanded and entry['kind']=='legacy_manual':inputs_at |= set(range(WIDTH,COLUMN_WIDTH))
+    items_kind=entry['kind'] in {'legacy_manual','pdf_accounting'}
+    if items_kind:inputs_at |= set(range(9,81))
+    if entry['kind']=='legacy_manual':inputs_at.add(96)
+    if expanded and items_kind:inputs_at |= set(range(WIDTH,COLUMN_WIDTH))
     if (type(row) is not list or len(row) != len(expected) or row[8] != 'register:'+entry['request_id']
-            or any(row[n] != expected[n] for n in range(len(expected)) if n not in inputs_at | ({4,5,6,8} if entry['kind']=='legacy_manual' else {6,8}))
-            or any(not (literal(row[n]) or entry['kind']=='legacy_manual' and
+            or any(row[n] != expected[n] for n in range(len(expected)) if n not in inputs_at | ({4,5,6,8} if items_kind else {6,8}))
+            or any(not (literal(row[n]) or items_kind and
                 (n in range(17,81,9) or expanded and n>=WIDTH and (n-WIDTH)%9==8) and type(row[n]) is bool) for n in inputs_at)):
         raise StateError('review_purpose_row_binding_invalid')
     inputs = {name: json_number(row[COLUMNS[name]]) for name in editable}
     inputs['note'] = row[7]
-    if entry['kind']=='legacy_manual':
-        inputs.update(items=[json_number(v) for v in item_values(row)],tax_mode=row[96])
+    if items_kind:inputs.update(items=[json_number(v) for v in item_values(row)])
+    if entry['kind']=='legacy_manual':inputs['tax_mode']=row[96]
     return dict(schema=SCHEMA,case_id=entry['case_id'],source=deepcopy(entry['source']),
                 purpose=entry['purpose'],native_ref=deepcopy(entry['native_ref']),baseline_digest=entry['baseline_digest'],
                 input_version=digest(inputs),inputs=inputs)
@@ -204,8 +213,9 @@ def validate_snapshot(snapshot, entry):
     check_case(entry)
     expected = {'schema','case_id','source','purpose','native_ref','baseline_digest','input_version','inputs'}
     names = set(KINDS[entry['kind']][3]) | {'note'}
-    manual=entry['kind']=='legacy_manual'
-    if manual:names |= {'items','tax_mode'}
+    manual=entry['kind'] in {'legacy_manual','pdf_accounting'}
+    if manual:names.add('items')
+    if entry['kind']=='legacy_manual':names.add('tax_mode')
     if (set(snapshot) != expected or entry['hold_reason']
             or any(snapshot.get(k) != entry[k] for k in ('schema','case_id','source','purpose','native_ref','baseline_digest'))
             or type(snapshot.get('inputs')) is not dict or set(snapshot['inputs']) != names

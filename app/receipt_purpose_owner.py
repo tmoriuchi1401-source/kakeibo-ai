@@ -256,7 +256,20 @@ def observe_pdf(store, kind, key):
         matched=[(k,r) for k,r in records.items() if key in r['units']]
         if len(matched)!=1: raise StateError('review_purpose_native_snapshot_changed')
         page_key,record=matched[0]
-        return dict(page_key=page_key,page=record['page'],unit_id=key,unit_digest=digest(record['units'][key]))
+        from .receipt_pdf_items import project
+        unit=record['units'][key];view=None;held=''
+        try:view=project(key,unit)
+        except ValueError as error:
+            if str(error) not in {'pdf_native_items_required','pdf_native_item_capacity'}:raise
+            held='native_pdf_unit_item_capacity' if str(error)=='pdf_native_item_capacity' else 'native_pdf_unit_item_connection_required'
+        except StateError as error:
+            if str(error)!='review_purpose_native_unknown_no_retry':raise
+            held='native_pending_unknown_no_retry'
+        if (record['page']['automatic_classification'] in {'medical','payroll'}
+                or record['page']['human_page_kind'] in {'medical','payroll'} or record['page']['clearly_sensitive']):
+            held='native_pdf_sensitive_manual_connection_required'
+            view=None  # Medical remains fully manual; do not prefill parser items.
+        return dict(page_key=page_key,page=record['page'],unit_id=key,unit_digest=digest(unit),items_view=view,items_hold=held)
     raise StateError('review_purpose_native_connection_unavailable')
 
 
@@ -278,11 +291,15 @@ def make_pdf_case(store,kind,key):
             reason='native_pdf_registration_owner_binding_required'
         else:
             # Source verification does not connect Unit-item editing/posting.
-            reason='native_pdf_unit_item_connection_required' if kind=='pdf_accounting' else ''
+            reason=(observed['items_hold'] or ('native_pdf_unit_item_connection_required' if service.read_categories is None else '')) if kind=='pdf_accounting' else ''
     if kind=='pdf_structure' and [p['page_number'] for p in pages]!=list(range(1,source['page_count']+1)):
         reason='native_pdf_complete_page_inventory_required'
-    return p.make_case(kind,key,observed,source=verified_source,hold_reason=reason,
-        choices=['種類を確認'] if kind=='pdf_metadata' else [],
+    draft={};categories=[]
+    if kind=='pdf_accounting' and observed['items_view'] and not reason:
+        fields=observed['items_view']['fields'];draft={k:fields[k] for k in ('date','merchant','amount','payment')};draft['note']=fields['memo']
+        categories=['｜'.join(pair) for pair in service.read_categories()]
+    return p.make_case(kind,key,observed,source=verified_source,hold_reason=reason,draft=draft,categories=categories,
+        choices=['種類を確認'] if kind=='pdf_metadata' else ['原本と全商品を確認','保留する'] if kind=='pdf_accounting' else [],
         original_url='https://drive.google.com/file/d/'+source['source_file_id']+'/view',
         display=dict(existing_id=observed.get('unit_id',''),before='PDF native確認の接続待ち',
                      pages=json.dumps([[r['page_number'],r['stable_page_identity']] for r in pages],separators=(',',':'))))
