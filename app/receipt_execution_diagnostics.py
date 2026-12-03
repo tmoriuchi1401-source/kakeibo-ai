@@ -14,7 +14,8 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',
     'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py','receipt_manual_posting.py',
     'receipt_review_column_cutover.py','receipt_review_column_migration.py','receipt_review_column_reconciliation.py',
-    'receipt_source_operation.py','receipt_native_migration.py','receipt_shared_sources.py','receipt_pdf_items.py','receipt_intake_review.py'})
+    'receipt_source_operation.py','receipt_native_migration.py','receipt_shared_sources.py','receipt_pdf_items.py','receipt_intake_review.py',
+    'receipt_registered_pdf.py','receipt_pdf_posting.py','pdf_intake_runner.py','receipt_native_source_observer.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
 RPC_ERRORS=frozenset({'transport_timeout','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
 BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS',

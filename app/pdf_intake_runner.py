@@ -128,10 +128,10 @@ def exact_readback(db, expected, before_digest=None):
 
 class ScopedWriter(PlanningDB):
     """Existing materializer, exact append plan, no update/delete/schema API."""
-    def __init__(self,db,categories,expected,before_digest):
+    def __init__(self,db,categories,expected,before_digest,*,guard=None):
         super().__init__(categories)
         self.real,self.expected,self.before_digest=db,expected,before_digest
-        self.offset=0
+        self.offset=0;self.guard=guard
     def append(self,title,rows):
         operation={'table':title,'rows':rows}
         if self.offset>=len(self.expected['operations']) or operation!=self.expected['operations'][self.offset]:
@@ -141,6 +141,7 @@ class ScopedWriter(PlanningDB):
             if exact_readback(self.real,prefix,self.before_digest)!='complete':raise StateError('pdf_intake_prefix_readback_required')
         elif digest(ledger_snapshot(self.real))!=self.before_digest:
             raise StateError('pdf_intake_existing_ledger_changed')
+        if self.guard is not None:self.guard()
         self.real.append_raw(title,rows)
         self.offset+=1
         self.plan.extend((title,deepcopy(row)) for row in rows)
@@ -246,29 +247,38 @@ class PageIntake:
             raise StateError('pdf_intake_plan_replay_changed')
         return self._post(key,uid,record,validation,categories,expected,apply=apply)
 
-    def _post(self,key,uid,record,validation,categories,expected,*,apply,authorized=None):
+    def _post(self,key,uid,record,validation,categories,expected,*,apply,authorized=None,registered=None):
         page=record['page'];unit=record['units'][uid];candidate=unit['candidate']
         check_duplicates(self.db,ledger_source_id(uid),ReceiptResult.model_validate(validation['parsed']))
         if not apply:return {'status':'ready_to_write','write':0,'plan':expected}
         if self.written>=self.unit_limit:return {'status':'unit_limit','write':0}
         # Fresh page, source, master and ledger after plan; claim exact plan once.
-        self.gate().authorize(page)
-        if authorized is not None:
-            self.gate().authorize(page,'receipt_posting',**authorized)
+        if registered is None:
+            self.gate().authorize(page)
+            if authorized is not None:self.gate().authorize(page,'receipt_posting',**authorized)
+        else:
+            from .receipt_pdf_posting import RegisteredPDFExecution
+            if type(registered) is not RegisteredPDFExecution or authorized is not None:
+                raise StateError('pdf_registered_execution_required')
+            registered.authorize(self,key,uid,record,expected)
         latest=self.store.load()
         if latest['pages'][key]!=record:raise StateError('pdf_intake_candidate_stale')
         if self.db.categories()!=categories:raise StateError('pdf_intake_category_master_changed')
         check_duplicates(self.db,ledger_source_id(uid),ReceiptResult.model_validate(validation['parsed']))
         before_digest=digest(ledger_snapshot(self.db))
-        intent={'request_id':str(uuid4()),'plan':expected,'candidate_digest':candidate['record']['digest'],
+        intent={'request_id':registered.request_id if registered is not None else str(uuid4()),'plan':expected,'candidate_digest':candidate['record']['digest'],
                 'source_hash':page['source']['source_content_hash'],'status':'claimed','claimed_at':self.clock(),
                 'posting_binding':authorized}
         intent['before_ledger_digest']=before_digest
+        if registered is not None:
+            intent.update(registered.claim_fields());registered.before_claim(self,latest,before_digest,intent)
         latest['pages'][key]['units'][uid]['intent']=intent;latest['generation']+=1
         self.store.save(latest);self.written+=1
+        if registered is not None:registered.after_claim(self,latest)
         from .receipt_pipeline import ReceiptPipeline
         try:
-            scoped=ScopedWriter(self.db,categories,expected,before_digest)
+            guard=None if registered is None else lambda:registered.authorize(self,key,uid,record,expected)
+            scoped=ScopedWriter(self.db,categories,expected,before_digest,guard=guard)
             ReceiptPipeline(scoped,None,clock=lambda:candidate['prepared_at'])._materialize_result(
                 ReceiptResult.model_validate(validation['parsed']),ledger_source_id(uid),
                 original_uri(page['source']['source_file_id'],page['page_number']),[])
@@ -277,12 +287,14 @@ class PageIntake:
             return {'status':exact_readback(self.db,expected,before_digest),'write_outcome':'unknown','retry_allowed':False}
         actual=exact_readback(self.db,expected,before_digest)
         if actual!='complete':return {'status':actual,'write_outcome':'unknown','retry_allowed':False}
+        if registered is not None:registered.authorize(self,key,uid,record,expected)
         latest=self.store.load();saved=latest['pages'][key]['units'][uid]
         if saved['intent']!=intent:raise StateError('pdf_intake_posting_intent_changed')
         saved['status']='imported';saved['intent']['status']='complete'
         saved['readback']={'plan_digest':expected['digest'],'receipt_id':'R-'+ledger_source_id(uid),
                            'import_id':'receipt:'+ledger_source_id(uid),'verified_at':self.clock()}
         latest['generation']+=1;self.store.save(latest)
+        if registered is not None:registered.after_native_complete(self,latest)
         return {'status':'imported','write':1,'items':expected['item_count'],'total':expected['total']}
 
     def prepare_manual(self,key,uid,snapshot):
@@ -339,9 +351,45 @@ class PageIntake:
         if expected['digest']!=prepared['plan_digest']:raise StateError('pdf_intake_plan_digest_changed')
         return self._post(key,uid,record,validation,self.db.categories(),expected,apply=apply,authorized=bound)
 
+    def post_registered(self,execution,*,apply=False):
+        """Existing owner registration and private parent, one exact native Unit.
+
+        No normal-analysis gate or fabricated manual proof is used. The typed
+        execution checks the real receiver, fixed source, private financial
+        attempt and durable owner intent before every existing writer append.
+        """
+        from .receipt_pdf_posting import RegisteredPDFExecution
+        from .receipt_item_confirmation import ConfirmedItems
+        if type(execution) is not RegisteredPDFExecution:
+            raise StateError('pdf_registered_execution_required')
+        bundle=execution.plan;key,uid=bundle['page_key'],bundle['unit_id']
+        record=self.store.load()['pages'][key];unit=record['units'][uid]
+        if unit['intent'] is not None or unit['status'] in TERMINAL:
+            raise StateError('pdf_registered_reconciliation_required')
+        if digest(unit)!=bundle['unit_digest'] or unit['posting_authority'] is not None:
+            raise StateError('pdf_intake_confirmed_snapshot_changed')
+        categories=self.db.categories();candidate=unit['candidate'];snapshot=bundle['native_snapshot']
+        current=check_snapshot(snapshot,card(candidate['record'],categories=categories))
+        proof=ConfirmedItems(**bundle['confirmation'])
+        if (proof.request_id!=execution.request_id or proof.candidate_digest!=candidate['record']['digest']
+                or proof.snapshot_digest!=digest(snapshot) or proof.input_digest!=digest(current)
+                or proof.identity_digest!=digest(candidate['record']['legacy']['identity'])
+                or current['action']!='記帳する'):
+            raise StateError('pdf_intake_confirmation_actor_mismatch')
+        validation=evaluate(candidate['record'],current,categories,confirmation=proof)
+        if validation['status']!='ready_to_confirm':
+            raise StateError('pdf_intake_confirmation_plan_changed')
+        expected=plan(validation['parsed'],uid,record['page'],categories,candidate['prepared_at'])
+        execution.authorize(self,key,uid,record,expected)
+        return self._post(key,uid,record,validation,categories,expected,apply=apply,registered=execution)
+
     def recover(self,key,uid,record,*,apply):
         """Resolve a lost response by exact read-back; never repeat an append."""
         unit=record['units'][uid];intent=unit['intent'];page=record['page']
+        if apply and intent.get('posting_origin')=='registered_owner_pdf_v1' and intent['status']!='complete':
+            # Its owner result and financial parent may also be UNKNOWN. Old
+            # automatic/manual recovery cannot independently close that fence.
+            raise StateError('pdf_registered_reconciliation_required')
         old=None if intent['status']=='complete' else intent['before_ledger_digest']
         actual=exact_readback(self.db,intent['plan'],old)
         if actual=='complete' and intent['status']=='claimed' and apply:

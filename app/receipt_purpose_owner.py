@@ -99,7 +99,10 @@ def check_request(value, rid=None):
     posting = value.get('posting') if type(value) is dict else None
     if posting is not None:
         if value.get('state') != 'complete':raise StateError('review_purpose_owner_request_invalid')
-        from .receipt_manual_posting import check_intent
+        if posting.get('schema')=='receipt-pdf-posting-intent-v1':
+            from .receipt_pdf_posting import check_intent
+        else:
+            from .receipt_manual_posting import check_intent
         check_intent(posting, value, rid)
         value = {k: v for k, v in value.items() if k != 'posting'}
     try:

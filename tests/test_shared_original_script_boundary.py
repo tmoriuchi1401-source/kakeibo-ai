@@ -67,8 +67,8 @@ def owned_rig(monkeypatch,kind):
     return runtime,transport,ai,port,accounting,args,parent,service,entry,key,bindings
 
 
-def rig(monkeypatch,kind='pdf_metadata'):
-    runtime,transport,ai,port,accounting,args,parent,old,original,db,meta=setup_pdf(monkeypatch,kind)
+def rig(monkeypatch,kind='pdf_metadata',item_count=None,classification='unknown'):
+    runtime,transport,ai,port,accounting,args,parent,old,original,db,meta=setup_pdf(monkeypatch,kind,item_count=item_count,classification=classification)
     metadata=deepcopy(meta);metadata['owners']=[dict(emailAddress=OWNER)]
     metadata['permissions']=[dict(type='user',emailAddress=mail,role=role) for mail,role in ((OWNER,'owner'),(ACTOR,'writer'),(SA,'writer'))]
     native=runtime.owner.store;value=deepcopy(native.value);value['manifest']['owner_email']=ACTOR

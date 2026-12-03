@@ -1,0 +1,26 @@
+{
+  "base_git_sha": "591517a1b98c4562a73ff6dfe6b6d9f9ee064380",
+  "base_sha256": "b30b5fc08c59bd9f442232c3af60ff73fdeb3cce73fda8a8a77f0a1be8599ad3",
+  "blocks": [
+    {
+      "before": "    if source == 'receipts':\n        from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment\n        if manual_posting(env) is not None:\n            env = scoped_environment(env)\n",
+      "after": "    if source == 'receipts':\n        from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment\n        from .receipt_pdf_posting import configuration as pdf_posting, preview_from_environment as preview_pdf\n        if pdf_posting(env) is not None:\n            env=scoped_environment(env)\n            if not apply:return preview_pdf(env)\n        if manual_posting(env) is not None:\n            env = scoped_environment(env)\n"
+    },
+    {
+      "before": "            from .receipt_validation_reconciliation import prepare_scan\n            from .receipt_manual_posting import prepare_scan as prepare_manual_scan\n            scan=prepare_manual_scan(prepared)\n            if scan is None:scan=prepare_scan(prepared)\n            if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)\n",
+      "after": "            from .receipt_validation_reconciliation import prepare_scan\n            from .receipt_manual_posting import prepare_scan as prepare_manual_scan\n            from .receipt_pdf_posting import prepare_scan as prepare_pdf_scan\n            scan=prepare_pdf_scan(prepared)\n            if scan is None:scan=prepare_manual_scan(prepared)\n            if scan is None:scan=prepare_scan(prepared)\n            if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)\n"
+    },
+    {
+      "before": "            from .receipt_manual_posting import configuration as manual_posting, preflight as manual_preflight, execution_request\n            posting_plan = manual_posting(env)\n            if posting_plan is not None:\n                execution_request(env, posting_plan, apply=True)\n",
+      "after": "            from .receipt_manual_posting import configuration as manual_posting, preflight as manual_preflight, execution_request\n            posting_plan = manual_posting(env)\n            from .receipt_pdf_posting import configuration as pdf_posting, preflight as pdf_preflight, execution_request as pdf_execution\n            pdf_plan=pdf_posting(env)\n            if pdf_plan is not None:\n                pdf_execution(env,pdf_plan,apply=True)\n                from .receipt_confirmation_production import open_context\n                _,native,_,_=open_context(env,False)\n                pdf_preflight(native,pdf_plan) # GET-only before the financial parent.\n            if posting_plan is not None:\n                execution_request(env, posting_plan, apply=True)\n"
+    },
+    {
+      "before": "                _, native, _, _ = open_context(env, False)\n                manual_preflight(native, posting_plan)  # GET-only before the financial parent reservation.\n            if posting_plan is None and review_only_configuration(env) is not None:\n                from hashlib import sha256\n                from .receipt_hosted_writer import ReviewOnlyReceiptAuthority\n",
+      "after": "                _, native, _, _ = open_context(env, False)\n                manual_preflight(native, posting_plan)  # GET-only before the financial parent reservation.\n            if posting_plan is None and pdf_plan is None and review_only_configuration(env) is not None:\n                from hashlib import sha256\n                from .receipt_hosted_writer import ReviewOnlyReceiptAuthority\n"
+    },
+    {
+      "before": "        if manual_posting(os.environ) is not None and args.scope != 'drive_receipts':\n            raise StateError('receipt_manual_posting_scope_required')\n    request=os.environ.get(\"CARD_EXPENSE_REQUEST\",\"\")\n    if (args.scope==\"card_expenses\") != bool(request):\n",
+      "after": "        if manual_posting(os.environ) is not None and args.scope != 'drive_receipts':\n            raise StateError('receipt_manual_posting_scope_required')\n        from .receipt_pdf_posting import configuration as pdf_posting\n        if pdf_posting(os.environ) is not None and args.scope!='drive_receipts':\n            raise StateError('receipt_pdf_posting_scope_required')\n    request=os.environ.get(\"CARD_EXPENSE_REQUEST\",\"\")\n    if (args.scope==\"card_expenses\") != bool(request):\n"
+    }
+  ]
+}

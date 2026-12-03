@@ -40,7 +40,41 @@ PDFの商品構造を既存validatorへ渡す際は、`receipt_registered_pdf`�
 MAC、AI許可、金融grantは生成しない。本人が「原本と全商品を確認」を選び登録した場合だけ、
 既存validatorの限定された商品構造確認を満たす。その他のnative保留条件、数量/追加/除外の
 未対応保留、医療privacyは維持する。検証済みの同じ登録を読取り観測する場合も再claimしない。
-native state/authority/金融writeは0で、記帳接続の完成を意味しない。
+この登録validatorだけではnative state/authority/金融writeは0で、記帳接続の完成を意味しない。
+
+## PDF Unitの限定記帳接続（Draft、未配備・未有効化）
+
+`receipt_pdf_posting`は、別途明示承認された1つのPDF Unitを既存の金融親attempt、
+既存owner RPCとScriptLock、native RegistryStoreのCAS、PageIntakeとmaterializerへ接続する。
+新しいwriter、認証、Sheet、Cloud基盤、OIDC/MAC発行器は追加しない。既存owner Secretに
+固定した`review_pdf_posting`がない通常・定期実行はこの経路へ入らない。この設定は未導入である。
+旧2案件に対する金融承認をPDFへ流用しない。
+
+固定対象は1案件のcase/source/nativeRef/商品ID/登録UUID/凍結入力/既存の未記帳結果、
+予定明細のdigest・件数・合計、既設9原本planとregistryの接続digest、承認理由と有効期間である。
+無関係な正常定期処理によるRoot全体や会計全体の更新を承認recordへ固定しない。
+既存の共通Actions lock内で最新の全会計7表・値・数式・表構造とnative registryを読み直し、
+同じ対象と予定内容が一致する場合だけ新しい実行時planに固定する。原本planの再適用はしない。
+
+Google上の実支払額入力、商品合計、差額0と正確な生成式をowner RPCでも照合する。
+空欄の支払額、privacy未確定、医療・給与、native保留、既存claim、既存確認、入力不一致、
+上限超過は記帳へ進めない。全商品は既存native codec/validatorの制約内で処理し、
+未対応の数量・追加・除外は保留する。Rootの通常金融flagはOFFのままとする。
+
+Rootの旧登録request/resultを保持したまま、同じUUIDに限定金融intentを追加する。
+その保存・独立読戻し後にだけ同じowner RPCで「記帳照合中」へ遷移し、再claim/rearmしない。
+各append前にprivate金融親、期限、原本metadata・既存共有権限、同じ凍結入力、
+Root intent、全registry、既存の会計prefixを再確認する。native intentも同じUUIDを用いる。
+金融7表の読戻しで予定明細以外の差分がない場合だけnative完了・同じ確認タブへの結果表示を行う。
+旧未記帳の検証結果は上書きせず、記帳intent内に結果を追記する。
+
+応答不明、部分反映、CAS不一致、予期しない会計差分はRoot/native/金融親の停止を保持する。
+既存の通常・旧手動PDF recoverからこの未完了intentを自動完了させない。再送・穴埋め禁止。
+結果表示の応答不明でも旧登録UUIDを再送しない。原本bytes取得・AI・原本操作は0である。
+
+合成検証は実際の親の一時scan生成・子引数/設定の受渡しと認証情報除外、owner HTTP codec、
+実Script、native CAS、既存materializer、7表読戻し、結果表示を通す。実Google記帳の証拠とは扱わない。
+本番main/Script反映、固定設定導入、金融writeは既存の別承認境界を維持する。
 
 PR243の実Google読戻しで確認した、支払額未入力の差額数式のeffectiveValue省略も回帰対象とする。
 同じPDF案件の空の支払入力と、承認済み配置から生成される正確な差額式だけを空文字として読む。

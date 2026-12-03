@@ -15,9 +15,9 @@ from test_pdf_intake_authority import page
 from test_pdf_intake_authority import RAW as PDF_RAW
 
 
-def setup_pdf(monkeypatch, kind='pdf_metadata',item_count=None):
+def setup_pdf(monkeypatch, kind='pdf_metadata',item_count=None,classification='unknown'):
     runtime, transport, ai, port, accounting, args, parent, _, _, _ = rig(monkeypatch)
-    runner, key, uid, db = pdf_rig('unknown',item_count=item_count)
+    runner, key, uid, db = pdf_rig(classification,item_count=item_count)
     source = runner.store.load()['pages'][key]['page']['source']
     # Complete the same source inventory, without observing originals or AI.
     for number in (1, 3):

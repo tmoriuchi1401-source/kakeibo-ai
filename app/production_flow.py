@@ -119,6 +119,10 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     source_preview=source=='receipts' and not apply and source_configuration(env) is not None
     if source == 'receipts':
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
+        from .receipt_pdf_posting import configuration as pdf_posting, preview_from_environment as preview_pdf
+        if pdf_posting(env) is not None:
+            env=scoped_environment(env)
+            if not apply:return preview_pdf(env)
         if manual_posting(env) is not None:
             env = scoped_environment(env)
             if not apply:return preview_from_environment(env)
@@ -132,7 +136,9 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             # existing authenticated parent, before that sanitizing boundary.
             from .receipt_validation_reconciliation import prepare_scan
             from .receipt_manual_posting import prepare_scan as prepare_manual_scan
-            scan=prepare_manual_scan(prepared)
+            from .receipt_pdf_posting import prepare_scan as prepare_pdf_scan
+            scan=prepare_pdf_scan(prepared)
+            if scan is None:scan=prepare_manual_scan(prepared)
             if scan is None:scan=prepare_scan(prepared)
             if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)
             # Validate the intake contract before the ordinary receipt writer.
@@ -377,12 +383,19 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
             from .receipt_purpose_owner import review_only_configuration
             from .receipt_manual_posting import configuration as manual_posting, preflight as manual_preflight, execution_request
             posting_plan = manual_posting(env)
+            from .receipt_pdf_posting import configuration as pdf_posting, preflight as pdf_preflight, execution_request as pdf_execution
+            pdf_plan=pdf_posting(env)
+            if pdf_plan is not None:
+                pdf_execution(env,pdf_plan,apply=True)
+                from .receipt_confirmation_production import open_context
+                _,native,_,_=open_context(env,False)
+                pdf_preflight(native,pdf_plan) # GET-only before the financial parent.
             if posting_plan is not None:
                 execution_request(env, posting_plan, apply=True)
                 from .receipt_confirmation_production import open_context
                 _, native, _, _ = open_context(env, False)
                 manual_preflight(native, posting_plan)  # GET-only before the financial parent reservation.
-            if posting_plan is None and review_only_configuration(env) is not None:
+            if posting_plan is None and pdf_plan is None and review_only_configuration(env) is not None:
                 from hashlib import sha256
                 from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
                 prepared=dict(env,RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())
@@ -424,6 +437,9 @@ def validate_scope(args) -> None:
         from .receipt_manual_posting import configuration as manual_posting
         if manual_posting(os.environ) is not None and args.scope != 'drive_receipts':
             raise StateError('receipt_manual_posting_scope_required')
+        from .receipt_pdf_posting import configuration as pdf_posting
+        if pdf_posting(os.environ) is not None and args.scope!='drive_receipts':
+            raise StateError('receipt_pdf_posting_scope_required')
     request=os.environ.get("CARD_EXPENSE_REQUEST","")
     if (args.scope=="card_expenses") != bool(request):
         raise StateError("card_expense_request_scope_required")

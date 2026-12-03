@@ -1,0 +1,282 @@
+"""Existing materializer planning and typed intent, all synthetic/isolated."""
+from copy import deepcopy
+from hashlib import sha256
+import json,time
+from types import SimpleNamespace
+
+import pytest
+
+from app import receipt_pdf_posting as posting
+from app.drive_run_state import StateError
+from app.page_receipt_model import digest
+from app.receipt_hosted_review import OwnerReviewPort
+from app.receipt_purpose_owner import make_pdf_case
+from test_shared_original_script_boundary import rig as shared_rig
+from test_receipt_column_layout import ColumnScriptReview
+from test_receipt_hosted_connection import hosted
+from test_receipt_pdf_review import PDF_RAW
+
+
+def prepared(monkeypatch,count=38):
+    runtime,transport,ai,old,accounting,args,parent,service,_,db,meta,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
+    from app.receipt_reimport_production import digest as manifest_digest
+    native=runtime.owner.store;root=deepcopy(native.value);root['manifest']['folder_id']=old.state['config']['folder_id']
+    native.expected_digest=manifest_digest(root['manifest']);native.save(root)
+    service.read_categories=db.categories
+    uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
+    entry=make_pdf_case(service,'pdf_accounting',uid)
+    bridge=ColumnScriptReview();bridge.state['config']=old.state['config'];bridge.bootstrap_transport=transport;bridge.flags=flags
+    config=json.loads(bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config.update(old.state['config'])
+    bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
+    bridge.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=old.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']
+    monkeypatch.setattr('test_receipt_column_layout.RAW',PDF_RAW)
+    runtime.review=bridge;runtime.stage_native(entry);bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100))
+    # Synthetic Sheets has no calculation engine. Retain actual formula cells;
+    # supply their deterministic values, never claim a live Google result.
+    from app import receipt_review_layout as layout
+    col=bridge.state['column_grid'][0].index(entry['case_id'])
+    for logical,value in ((4,count*100),(5,0)):
+        index=next(i for i,(_,key) in enumerate(layout.fields()) if key==logical)
+        bridge.state['column_grid'][index][col]=value
+    class Session:
+        def post(self,url,**kwargs):
+            function=kwargs['json']['function'];assert kwargs['allow_redirects'] is False
+            command=kwargs['json']['parameters'][0]
+            if function=='receiptHostedBackend':answer=bridge.call(hosted(**command))
+            else:
+                assert function=='receiptHostedPostValidated'
+                answer=bridge.call(dict(action='manual_post',command=command))
+            return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+                '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':answer}))
+    binding=bridge.status()['binding'];port=OwnerReviewPort(Session(),binding['script_id'],'synthetic-deployment-id')
+    port.binding=dict(binding,deployment_id=port.deployment_id);runtime.review=port
+    runtime.register(entry['request_id'])
+    service.store.io.config=dict(file_id='synthetic-native-pdf-registry',folder_id='synthetic-private-folder',
+        inbox_id='historical-pdf-inbox',processed_id='historical-pdf-processed',owner_digest=digest(runtime.review.binding['owner_email']))
+    bundle=posting.prepare(runtime,entry,db=db,observe_financial=lambda:financial(db,accounting))
+    native=runtime.owner.store;rid=entry['request_id'];row=runtime.review.read(rid)['row']
+    scope=dict(schema=posting.SCHEMA,native_file_id=native.transport.binding.file_id,spreadsheet_id=native.spreadsheet_id,
+        entry=entry,request=deepcopy(native.value['receipt_hosted_v1']['requests'][rid]),row=row,effect=posting.effect(bundle['native_plan']),
+        registry_binding_digest=digest(service.store.io.config),source_binding_digest=service.shared_sources.expected_digest,
+        approval_reference='Synthetic one-Unit financial approval',
+        not_before=int(time.time())-10,expires_at=int(time.time())+3600)
+    return runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope
+
+
+def financial(db,accounting):
+    from app.sheets import HEADERS
+    from app.receipt_parent_recovery import TABLES
+    values={}
+    for render in ('FORMULA','UNFORMATTED_VALUE'):
+        values[render]=[dict(range="'"+title+"'!A1:Z10000",majorDimension='ROWS',values=
+            deepcopy([HEADERS.get(title,['Synthetic retained header'])]+(db.data.get(title,[]) if title in db.data else accounting.rows.get(title,[])[1:])))
+            for title in sorted(TABLES)]
+    meta=dict(spreadsheetId='synthetic-sheet',tables=sorted(TABLES))
+    return dict(values=values,metadata=meta,financial_sha256=digest(values),financial_metadata_sha256=digest(meta))
+
+
+def test_current_native_plan_uses_unit_ledger_identity_all38_rows_and_never_writes(monkeypatch):
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=prepared(monkeypatch)
+    before=deepcopy((runtime.owner.store.value,service.store.load(),db.data,parent.value,bridge.state))
+    again=posting.prepare(runtime,entry,db=db,observe_financial=lambda:financial(db,accounting))
+    assert again==bundle and scope['effect']['receipt_count']==scope['effect']['import_count']==1
+    assert scope['effect']['expense_rows']==38 and scope['effect']['total']==3800
+    assert posting.validate_plan(scope)==scope
+    assert posting.configuration(dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_pdf_posting=posting.pack_plan(scope)))))==scope
+    posting.preflight(runtime.owner.store,scope)
+    assert (runtime.owner.store.value,service.store.load(),db.data,parent.value,bridge.state)==before
+    assert bridge.calls.count('claim')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['uuid','native_ref','row','budget','kind','expiry'])
+def test_changed_scope_never_becomes_a_financial_plan(monkeypatch,change):
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=prepared(monkeypatch,1)
+    candidate=deepcopy(scope)
+    if change=='uuid':candidate['entry']['request_id']='00000000-0000-4000-8000-000000000000'
+    elif change=='native_ref':candidate['request']['native_ref']['snapshot_digest']='0'*64
+    elif change=='row':candidate['row'][6]='0'*64
+    elif change=='budget':candidate['effect']['expense_rows']=41
+    elif change=='kind':candidate['entry']['kind']='pdf_metadata'
+    else:candidate['expires_at']=candidate['not_before']+86401
+    with pytest.raises((StateError,KeyError)):posting.validate_plan(candidate)
+    assert not db.writes
+
+
+def financial_args(monkeypatch,count=38):
+    from app.receipt_hosted_writer import ProductionReceiptAuthority
+    from app.pdf_intake_runner import PageIntake
+    values=prepared(monkeypatch,count);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
+        GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
+        MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply')
+    authority=ProductionReceiptAuthority(env,parent)
+    def forbidden(*_):pytest.fail('no source bytes, AI or legacy proof issuer')
+    runner=PageIntake(service.store,forbidden,db,None,forbidden,unit_limit=1)
+    args=dict(db=db,authority=authority,runner=runner,observe_financial=lambda:financial(db,accounting),apply=True)
+    return values,args
+
+
+def test_real_column_rpc_native_cas_and_materializer_preserve_zero_result_and_uuid(monkeypatch):
+    values,args=financial_args(monkeypatch);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    native=runtime.owner.store;rid=entry['request_id'];before=deepcopy(native.value)
+    assert posting.post(runtime,scope,**args)['written']==1
+    request=runtime.owner.read()['requests'][rid];intent=request['posting']
+    assert {k:v for k,v in request.items() if k!='posting'}==before['receipt_hosted_v1']['requests'][rid]
+    assert intent['phase']=='complete' and intent['result']['financial_write_count']==40
+    unit=service.store.load()['pages'][bundle['page_key']]['units'][bundle['unit_id']]
+    assert unit['status']=='imported' and unit['intent']['request_id']==rid and unit['intent']['status']=='complete'
+    assert unit['posting_authority'] is None and not native.value['receipt_hosted_v1']['financial_write_enabled']
+    assert len(db.data['支出明細'])==38 and len(db.writes)==3 and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('claim')==1
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert len(db.writes)==3
+
+
+@pytest.mark.parametrize('after',[1,2,3])
+def test_lost_append_response_preserves_claim_and_both_fences_without_retry(monkeypatch,after):
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    db.fail_after=after
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    rid=entry['request_id'];root=deepcopy(runtime.owner.store.value);registry=service.store.load();ledger=deepcopy(db.data)
+    assert root['receipt_hosted_v1']['requests'][rid]['posting']['phase']=='writer_started'
+    unit=registry['pages'][bundle['page_key']]['units'][bundle['unit_id']]
+    assert unit['intent']['status']=='claimed' and unit['intent']['request_id']==rid
+    assert bridge.read(rid)['row'][7]=='記帳照合中'
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    with pytest.raises(StateError,match='registered_reconciliation_required'):
+        args['runner'].recover(bundle['page_key'],bundle['unit_id'],registry['pages'][bundle['page_key']],apply=True)
+    assert runtime.owner.store.value==root and service.store.load()==registry and db.data==ledger and len(db.writes)==after
+
+
+def test_lost_delivered_begin_response_never_claims_or_writes_native_unit(monkeypatch):
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    native=runtime.owner.store;old=service.store.load();real=runtime.review.post_validated
+    def lose(action,*rest):
+        answer=real(action,*rest)
+        if action=='begin':raise TimeoutError('synthetic lost delivered begin')
+        return answer
+    monkeypatch.setattr(runtime.review,'post_validated',lose)
+    with pytest.raises(TimeoutError):posting.post(runtime,scope,**args)
+    assert service.store.load()==old and not db.writes
+    assert 'writing_row' not in native.value['receipt_hosted_v1']['requests'][entry['request_id']]['posting']
+    assert bridge.read(entry['request_id'])['row'][7]=='記帳照合中'
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert not db.writes
+
+
+def test_readonly_preview_does_not_claim_rewrite_or_begin_financial_parent(monkeypatch):
+    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    parent.complete('receipts',dict(written=0),0)
+    env=dict(args['authority'].env,MANUAL_MODE='preview',RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest())
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(review_pdf_posting=posting.pack_plan(scope)))
+    env.pop('RECEIPT_PARENT_ATTEMPT');args.update(authority=ReviewOnlyReceiptAuthority(env,parent),apply=False)
+    before=deepcopy((runtime.owner.store.value,service.store.load(),db.data,accounting.rows,parent.value,bridge.state))
+    assert posting.post(runtime,scope,**args)['written']==0
+    assert (runtime.owner.store.value,service.store.load(),db.data,accounting.rows,parent.value,bridge.state)==before
+    assert not db.writes and bridge.calls.count('claim')==1
+
+
+def test_actual_parent_child_launch_uses_same_fixed_config_and_excludes_unrelated_credentials(monkeypatch,tmp_path):
+    from app import production_flow as flow,production_source as source,receipt_hosted as hosted
+    from app import receipt_confirmation_production as context,receipt_purpose_owner as purposes,receipt_hosted_review as review
+    from app import receipt_parent_recovery as recovery,google_clients as clients
+    from app.receipt_hosted_writer import ProductionReceiptAuthority
+    values,args=financial_args(monkeypatch,9);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    native=runtime.owner.store;parent.complete('receipts',dict(written=0),0)
+    env=dict(args['authority'].env,RECEIPT_CONFIRMATION_BINDING='synthetic-existing-confirmation',
+        RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-review',
+        GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_pdf_posting=posting.pack_plan(scope))),
+        GEMINI_API_KEY='synthetic-never-ai',GOOGLE_GMAIL_TOKEN_JSON='synthetic-never-mail',
+        BANK_AUDIT_KEY_JSON='synthetic-never-bank',AUPAY_CARD_RECURRING_AUTHORITY_JSON='synthetic-never-card')
+    env.pop('RECEIPT_PARENT_ATTEMPT')
+    settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id,receipt_drive_folder_id='distinct-normal-inbox',validate=lambda **_:None)
+    monkeypatch.setattr(context,'open_context',lambda *_:(settings,native,db,lambda *_:pytest.fail('no historical inbox/bytes fallback')))
+    monkeypatch.setattr(hosted,'production_authority',lambda _,e:ProductionReceiptAuthority(e,parent))
+    monkeypatch.setattr(purposes,'open_services',lambda *_a,**_kw:runtime.purpose_services)
+    monkeypatch.setattr(review,'open_review',lambda *_:runtime.review)
+    monkeypatch.setattr(posting,'open_runner',lambda current,current_db,**_:args['runner'])
+    monkeypatch.setattr(recovery,'financial_observation',lambda *_a,**_kw:financial(db,accounting))
+    monkeypatch.setattr(clients,'read_only_sheets_service',lambda:object())
+    monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:db)
+    monkeypatch.setattr(source,'make_receipt_pipeline',lambda *_:pytest.fail('no ordinary intake/AI fallback'))
+    actual_run=flow.subprocess.run;seen=[]
+    def child(command,**kw):
+        if command[0]=='node':return actual_run(command,**kw)
+        assert command[-2:]==['receipts','apply'];e=kw['env'];seen.append(deepcopy(e))
+        assert not {'GEMINI_API_KEY','GOOGLE_GMAIL_TOKEN_JSON','BANK_AUDIT_KEY_JSON','AUPAY_CARD_RECURRING_AUTHORITY_JSON'} & e.keys()
+        assert e['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']==env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']
+        marker=json.loads(__import__('pathlib').Path(e['RECEIPT_SCAN_PLAN']).read_bytes())
+        assert marker==dict(sources=[],multipage_sources=[],hosted_receipts=True,pdf_posting=True)
+        with monkeypatch.context() as selected:
+            for k,v in e.items():selected.setenv(k,str(v))
+            try:result=source.receipts(settings,apply=True)
+            except Exception as error:raise AssertionError(getattr(error,'receipt_diagnostics',{})) from error
+        return SimpleNamespace(returncode=0,stdout=json.dumps(result),stderr='')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    result=flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']()
+    assert result['written']==1 and len(seen)==1 and len(db.writes)==3
+    assert all(r['phase']=='ready' for r in parent.value['sources'].values())
+    assert runtime.owner.read()['requests'][entry['request_id']]['posting']['phase']=='complete'
+    assert accounting.calls==ai.analyze_receipt.call_count==0 and bridge.calls.count('claim')==1
+
+
+@pytest.mark.parametrize('change',['wrong_parent','wrong_actor','missing_paid','changed_category','unknown_privacy','privacy_observation_changed'])
+def test_bad_boundary_is_rejected_before_any_financial_intent_or_native_claim(monkeypatch,change):
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    native=runtime.owner.store;before=native.payload
+    if change=='wrong_parent':parent.complete('receipts',dict(written=0),0)
+    elif change=='wrong_actor':args['authority'].env['GITHUB_TRIGGERING_ACTOR']='another-owner'
+    elif change=='missing_paid':scope['row'][5]=scope['row'][5].replace('"amount":100','"amount":""')
+    elif change=='changed_category':monkeypatch.setattr(db,'categories',lambda:[('日用品','洗剤')])
+    else:
+        current=service.store.load();record=current['pages'][bundle['page_key']]
+        if change=='unknown_privacy':
+            record['page']['automatic_classification']='unknown'
+            from app.pdf_intake_authority import review_identity
+            record['page']['review_identity']=review_identity(record['page'])
+        else:record['status']='privacy_observation_changed'
+        current['generation']+=1;service.store.save(current)
+    with pytest.raises((StateError,ValueError)):posting.post(runtime,scope,**args)
+    assert native.payload==before and not db.writes and bridge.calls.count('manual_post')==0
+
+
+def test_other_accounting_table_change_after_append_cannot_publish_success(monkeypatch):
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    original=args['observe_financial']
+    def observe():
+        value=original()
+        if db.writes:
+            for part in value['values'].values():
+                target=next(r for r in part if r['range'].startswith("'収入明細'!"))
+                target['values'].append(['Synthetic unrelated change'])
+            value['financial_sha256']=digest(value['values'])
+        return value
+    args['observe_financial']=observe
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert runtime.owner.store.value['receipt_hosted_v1']['requests'][entry['request_id']]['posting']['phase']=='writer_started'
+    assert bridge.read(entry['request_id'])['row'][7]=='記帳照合中' and len(db.writes)==3
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert len(db.writes)==3
+
+
+@pytest.mark.parametrize('change',['no_binding','no_hosted','no_config','no_marker','extra_marker','inbox_sources'])
+def test_bad_child_launch_never_falls_through_to_inbox_ai_or_any_google_constructor(monkeypatch,tmp_path,change):
+    from app import production_source as source
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    marker=dict(sources=[],multipage_sources=[],hosted_receipts=True,pdf_posting=True)
+    if change=='no_marker':marker.pop('pdf_posting')
+    if change=='extra_marker':marker['review_only']=True
+    if change=='inbox_sources':marker['sources']=[dict(synthetic='not permitted')]
+    path=tmp_path/'scan.json';path.write_text(json.dumps(marker),encoding='utf-8')
+    monkeypatch.setenv('RECEIPT_SCAN_PLAN',str(path))
+    monkeypatch.setenv('RECEIPT_CONFIRMATION_BINDING','synthetic-existing-confirmation')
+    monkeypatch.setenv('RECEIPT_HOSTED_REVIEW_BINDING','synthetic-existing-review')
+    monkeypatch.setenv('GOOGLE_RECEIPT_OWNER_TOKEN_JSON',json.dumps({} if change=='no_config' else dict(review_pdf_posting=posting.pack_plan(scope))))
+    if change=='no_binding':monkeypatch.delenv('RECEIPT_CONFIRMATION_BINDING')
+    if change=='no_hosted':monkeypatch.delenv('RECEIPT_HOSTED_REVIEW_BINDING')
+    monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:pytest.fail('bad boundary must stop before Google factory'))
+    monkeypatch.setattr(source,'make_receipt_pipeline',lambda *_:pytest.fail('no fallback'))
+    with pytest.raises(ValueError,match='receipt_pdf_posting_scan_invalid'):
+        source.receipts(SimpleNamespace(validate=lambda **_:None),apply=True)
+    assert not db.writes
