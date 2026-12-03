@@ -546,5 +546,6 @@ function receiptHostedRearm_(command,ports,c,acceptance) {
   else sheet.getRange(number,9).setDataValidation(SpreadsheetApp.newDataValidation()
       .requireCheckbox('register:'+e.request_id,'ready:'+e.request_id).setAllowInvalid(false).build());
   PropertiesService.getScriptProperties().deleteProperty(REVIEW_STOP);
-  return {request_id:e.request_id,previous_request_id:old.request_id};
+  return e.schema===PURPOSE_SCHEMA?{case_id:e.case_id,request_id:e.request_id,previous_request_id:old.request_id,
+    entry_digest:receiptSheetsHash_(text),verified:true}:{request_id:e.request_id,previous_request_id:old.request_id};
 }

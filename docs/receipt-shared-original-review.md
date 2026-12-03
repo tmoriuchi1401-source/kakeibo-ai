@@ -166,6 +166,10 @@ lost acknowledgement still leaves the original started fence. There is no
 fallback to an older receiver or automatic read/write retry. Read rejections
 report only an allowlisted HTTP/status pair; Google messages and cell values
 are excluded.
+The same verified acknowledgement is used after native validation-only rearm,
+including the previous UUID; its old result/history and lost-reply fence are
+retained. This removes the same extra lookup from that related native path.
+Ordinary receipt financial and result-publication readbacks are unchanged.
 
 The fixed migration also reuses `SheetsReadPacer` to leave a 61-second gap
 between one completed case's verification and the next new intake. It neither

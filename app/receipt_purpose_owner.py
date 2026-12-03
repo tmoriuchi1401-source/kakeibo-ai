@@ -497,13 +497,15 @@ def register(runtime, rid, state, frozen):
         # nonce for the SAME immutable native snapshot, as ordinary review does.
         from uuid import uuid4
         runtime.purpose_services.observe(entry)
+        if runtime.review.status().get('native_intake_ack')!='entry-digest-v1':raise StateError('review_purpose_upgrade_required')
         replacement=deepcopy(entry);replacement['request_id']=str(uuid4())
         next_rid=replacement['request_id']
         next_request={k:deepcopy(v) for k,v in request.items() if k!='result'}
         next_request.update(state='started',phase='intake',entry_digest=digest(replacement),snapshot_digest=entry['baseline_digest'])
         state['requests'][next_rid]=next_request;runtime.owner.save(state)
-        runtime.review.rearm(rid,finished,replacement)
-        if runtime.review.lookup_case(entry['case_id'],next_rid)!=replacement:
+        answer=runtime.review.rearm(rid,finished,replacement)
+        if (type(answer) is not dict or answer.get('verified') is not True or
+                answer!=dict(case_id=entry['case_id'],request_id=next_rid,previous_request_id=rid,entry_digest=digest(replacement),verified=True)):
             raise StateError('review_purpose_rearm_unknown')
         next_request['state']='draft';runtime.owner.save(state)
     return result
