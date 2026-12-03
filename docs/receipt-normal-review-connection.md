@@ -97,6 +97,8 @@ main591517aで行った新規の読取り専用CORE previewは、Amazonのclient
 
 既存`SourceDiagnostics`が実際の`GmailPreviewAuthError`を認識せず、既知の安全な
 token状態とprovider error enumも失っていたため、それらだけを既存の子→親診断へ追加した。
+既存OAuth clientの公開IDだけのSHA256も保持し、Cloudと手元の認証が同じprojectかを
+特定できるようにした。token/client secret/メールアカウントのdigestを出力するものではない。
 CLIの実client準備から親の失敗集計までを合成回帰で通し、メール・token・provider説明文・
 stderrを公開しないことを確認する。診断はリトライや金融/復旧権限ではない。
 合成CIは実Google認証の有効性を保証しない。本番反映後の新しいGET-only診断と、

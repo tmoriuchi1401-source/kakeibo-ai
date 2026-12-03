@@ -160,3 +160,24 @@ def test_untrusted_credential_diagnostics_cannot_echo_or_classify_private_text(c
     base=dict(stage='clients',exception_class='GmailPreviewAuthError',http_status=None,external_writes='not_started',
         retry_hint='not_classified',gmail_credential_status='refresh_failed',oauth_error='invalid_grant')
     assert safe_diagnostic(dict(base,**change))=={}
+
+
+def test_real_gmail_client_boundary_binds_public_client_only_without_token_fingerprint(monkeypatch):
+    from app import amazon_gmail_preview as gmail
+    from hashlib import sha256
+    client='1234567890-abcdefghijklmnopqrst.apps.googleusercontent.com'
+    secret=json.dumps(dict(client_id=client,refresh_token='SECRET token',client_secret='SECRET credential'))
+    def rejected(_):raise gmail.GmailPreviewAuthError('gmail_token_status: invalid_or_revoked')
+    monkeypatch.setattr(gmail,'credentials_from_token',rejected)
+    monkeypatch.setattr(gmail,'build',lambda *_a,**_kw:pytest.fail('auth failure must not open Gmail'))
+    with pytest.raises(gmail.GmailPreviewAuthError) as caught:gmail.gmail_readonly_service(secret)
+    diagnostic=SourceDiagnostics();diagnostic.mark('clients');proof=diagnostic.report(caught.value)
+    assert proof['oauth_client_id_digest']==sha256(client.encode()).hexdigest()
+    assert sha256(secret.encode()).hexdigest() not in json.dumps(proof) and 'SECRET' not in json.dumps(proof)
+    assert proof['gmail_credential_status']=='invalid_or_revoked' and safe_diagnostic(proof)==proof
+
+
+def test_private_or_malformed_client_fingerprint_is_rejected():
+    base=dict(stage='clients',exception_class='GmailPreviewAuthError',http_status=None,external_writes='not_started',
+        retry_hint='not_classified',oauth_client_id_digest='SECRET provider response')
+    assert safe_diagnostic(base)=={}

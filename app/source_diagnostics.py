@@ -1,4 +1,5 @@
 """Value-free source diagnostics. Observations never authorize a retry or write."""
+import re
 from .aupay_card_reconciliation_diagnostics import exception_summary
 
 STAGES = frozenset({'entry', 'settings', 'state_open', 'clients', 'authority', 'window',
@@ -37,6 +38,10 @@ def safe_diagnostic(value):
         item=value['oauth_error']
         if (result.get('gmail_credential_status')!='refresh_failed' or type(item) is not str or item not in OAUTH_ERRORS):return {}
         result['oauth_error']=item
+    if 'oauth_client_id_digest' in value:
+        item=value['oauth_client_id_digest']
+        if value['exception_class']!='GmailPreviewAuthError' or type(item) is not str or not re.fullmatch('[a-f0-9]{64}',item):return {}
+        result['oauth_client_id_digest']=item
     return result
 
 
@@ -60,6 +65,9 @@ class SourceDiagnostics:
         value=dict(stage=self.stage,exception_class=name,http_status=status,external_writes=self.external_writes,retry_hint=retry)
         if name=='GmailPreviewAuthError':
             from .amazon_gmail_preview import GmailPreviewAuthError
+            fingerprint=getattr(error,'oauth_client_id_digest',None)
+            if type(error) is GmailPreviewAuthError and type(fingerprint) is str and re.fullmatch('[a-f0-9]{64}',fingerprint):
+                value['oauth_client_id_digest']=fingerprint
             if type(error) is GmailPreviewAuthError and error.args and type(error.args[0]) is str and error.args[0] in GMAIL_STATUS:
                 value['gmail_credential_status']=GMAIL_STATUS[error.args[0]]
                 # Provider descriptions, identities, tokens and response bodies
