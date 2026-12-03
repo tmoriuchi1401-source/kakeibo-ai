@@ -78,6 +78,32 @@ class ColumnScriptReview(ScriptReview):
         return self.call(dict(action='register',request_id=entry['request_id'],case_column=col+1))
 
 
+@pytest.mark.parametrize('count',[0,1,8,9,38,40,41])
+def test_new_case_gets_confirmed_presentation_without_touching_old_case_and_expands_used_groups(count,monkeypatch):
+    port=ColumnScriptReview();old=ordinary(1,source_id='synthetic-old-source')
+    port.intake(old,general.make_row(old));before=deepcopy(port.state)
+    if count==0:
+        *_,entry,_service,_before=manual_rig(monkeypatch)
+        row=purpose.make_row(entry)
+    else:
+        entry=ordinary(count,source_id='synthetic-next-source');entry['source']['sha256']='e'*64
+        entry['baseline_digest']=general.digest({k:v for k,v in entry.items() if k not in {'request_id','baseline_digest'}})
+        row=general.make_row(entry)
+    port.intake(entry,row)
+    state=port.state
+    assert state['column_column_metadata'][2]['pixelSize']==layout.manifest()['case_width']
+    fields=[key for _,key in layout.fields()];name=fields.index(layout.item_offset(0))+1;heading=fields.index('heading:0')+1
+    fmt=state['column_cells'][str(name)+':3']['userEnteredFormat']
+    assert fmt['textFormat']['fontSize']==11 and fmt['wrapStrategy']=='WRAP'
+    assert state['column_cells'][str(heading)+':3']['userEnteredFormat']['textFormat']['bold'] is True
+    for key,value in before['column_cells'].items():
+        if key.endswith(':2'):assert state['column_cells'][key]==value
+    assert state['cases'][:len(before['cases'])]==before['cases'] and state['requests']==before['requests']
+    groups=state['column_row_groups']
+    assert len(groups)==4
+    assert [g['collapsed'] for g in groups]==[min(count,40)<=start for start in (8,16,24,32)]
+
+
 def test_one_authored_manifest_drives_python_script_and_all_item_limits():
     m=layout.manifest()
     assert script([dict(action='column_manifest')])['outputs'][0]==m

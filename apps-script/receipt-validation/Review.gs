@@ -41,6 +41,7 @@ function receiptReviewRegistrationEnableCore_() {
       throw Error('review_existing_trigger_required');
     const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports);
     receiptReviewRequests_(ports,catalog.entries);
+    receiptColumnRepairNativePresentation_(c,ports,catalog.entries);
     props.setProperty(REVIEW_REGISTER_ALLOWED,'true');
     return {registration_enabled:true,financial_write_count:0};
 }
@@ -211,6 +212,13 @@ function receiptReviewBatchDiagnostic_(reply,requests) {
   const code=reply.getResponseCode(),http=Number.isInteger(code) && code>=300 && code<=599?code:0;
   return 'review_write_unknown|http='+http+'|request='+index+'|kind='+kind+'|status='+status;
 }
+function receiptReviewReadDiagnostic_(reply) {
+  // Never publish Google's message, ranges or values.
+  const statuses=['INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','RESOURCE_EXHAUSTED','FAILED_PRECONDITION','ABORTED','OUT_OF_RANGE','INTERNAL','UNAVAILABLE','DATA_LOSS','DEADLINE_EXCEEDED'];
+  let status='UNKNOWN';try {const s=JSON.parse(reply.getContentText()).error?.status;if(statuses.includes(s))status=s;}catch(_) {}
+  const code=reply.getResponseCode(),http=Number.isInteger(code) && code>=300 && code<=599?code:0;
+  return 'review_read_unknown|http='+http+'|status='+status;
+}
 function receiptReviewPorts_(c) {
   const ss=SpreadsheetApp.openById(c.spreadsheet_id);
   function read(name,width,headers) {
@@ -221,7 +229,7 @@ function receiptReviewPorts_(c) {
     const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+
       '?ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
-    if(reply.getResponseCode()!==200)throw Error('review_read_unknown');
+    if(reply.getResponseCode()!==200)throw Error(receiptReviewReadDiagnostic_(reply));
     const body=JSON.parse(reply.getContentText()),s=body.sheets?.[0],g=s?.properties?.gridProperties;
     if(body.spreadsheetId!==c.spreadsheet_id || body.sheets?.length!==1 || s.properties.title!==name ||
        !Number.isInteger(g?.rowCount) || g.rowCount<1 || g.rowCount>1000 || g.columnCount<width ||
@@ -556,7 +564,7 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   if(command.action==='policy_recheck')return receiptReviewPolicyCommand_(command,ports,c,entries,table);
   if(command.action==='status') {
     const shared=receiptReviewSharedPlan_(c);
-    return {enabled:c.enabled,ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
+    return {enabled:c.enabled,native_intake_ack:'entry-digest-v1',ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
     source_binding_operator:receiptReviewSourceOperatorStatus_(),
     ...(shared?{shared_source_bindings:'native-five-v1',shared_source_binding_digest:shared.plan.digest,shared_source_native_file_id:shared.config.native_file_id}:{}),
     stopped:!!PropertiesService.getScriptProperties().getProperty(REVIEW_STOP),
@@ -602,7 +610,10 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
     ports.decorate(uiBefore.length+2,e);
     if(ports.afterDecoration)ports.afterDecoration();
     props.deleteProperty(REVIEW_STOP);
-    return {case_id:e.case_id};
+    // This acknowledgement follows both independent REST readbacks and the
+    // decoration verification. Bind it to this exact request, never a column.
+    return e.schema===PURPOSE_SCHEMA?{case_id:e.case_id,request_id:e.request_id,
+      entry_digest:receiptSheetsHash_(text),verified:true}:{case_id:e.case_id};
   }
   const index=table.findIndex(r=>r[0]===command.request_id),before=table[index];
   if(index<1 || receiptCanonical_(before)!==receiptCanonical_(command.before))throw Error('review_stale_request');

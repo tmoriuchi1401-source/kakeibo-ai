@@ -417,6 +417,7 @@ def stage(runtime, entry):
     from .receipt_review_layout import supported_status
     status=runtime.review.status()
     if not supported_status(status): raise StateError('review_purpose_upgrade_required')
+    if status.get('native_intake_ack')!='entry-digest-v1':raise StateError('review_purpose_upgrade_required')
     bound=runtime.purpose_services._source_bindings(entry)
     if bound is not None and any(status.get(k)!=v for k,v in bound.receiver_binding().items()):
         raise StateError('review_shared_source_receiver_upgrade_required')
@@ -425,8 +426,10 @@ def stage(runtime, entry):
     state['requests'][rid]=request
     runtime.owner.save(state)
     runtime.writer.authority.check();runtime.purpose_services.observe(entry)
-    runtime.review.intake(entry,p.make_row(entry))
-    if runtime.review.lookup_case(entry['case_id'],rid)!=entry: raise StateError('review_purpose_intake_unknown')
+    answer=runtime.review.intake(entry,p.make_row(entry))
+    if (type(answer) is not dict or answer.get('verified') is not True
+            or answer!=dict(case_id=entry['case_id'],request_id=rid,entry_digest=digest(entry),verified=True)):
+        raise StateError('review_purpose_intake_unknown')
     request['state']='draft';runtime.owner.save(state)
     return dict(case_id=entry['case_id'],financial_write_count=0,status='held' if entry['hold_reason'] else 'needs_review')
 

@@ -144,3 +144,55 @@ and request is retained; only newly staged draft requests/columns may be added.
 The temporary migration flag is removed after migration; the fixed read-only
 source pointer is retained. Real installation, deployment and migration remain
 unperformed until their separate production approval.
+
+## Verified intake acknowledgement and operator reconciliation
+
+The PR242 live migration installed the fixed metadata pointer under the existing
+owner and common lock. Its third bounded run stopped after the sixth case's
+Script intake completed: receiver traces show `intake` through `after_lock`,
+followed by a failing `lookup_case` at `read_cases`. The Google read exception's
+underlying HTTP/provider cause is **unconfirmed**. Independent readback finds
+the exact six columns and their inputs, five draft request records and one
+started intake. Accounting, originals, native business records and parent
+ledger remain unchanged. No old run is resent and no started fence is cleared
+by ordinary intake.
+
+Native intake now returns an entry-digest/UUID acknowledgement only after its
+existing independent catalog/UI readbacks and decoration verification. Python
+requires the advertised receiver capability before reserving the started
+request, then checks the exact acknowledgement. This avoids the redundant
+post-success lookup that caused the observed split. A missing, mismatched or
+lost acknowledgement still leaves the original started fence. There is no
+fallback to an older receiver or automatic read/write retry. Read rejections
+report only an allowlisted HTTP/status pair; Google messages and cell values
+are excluded.
+
+The same manual `drive_receipts` metadata operator can separately select a
+fixed `receipt-native-intake-reconciliation-v1` record. It names one failed
+intake request, case, entry/request digests, source-plan digest, failed run and
+explicit approval reference. It cannot combine migration/financial operators
+or intercept a schedule. Only `kind=intake`, `phase=intake`, financial OFF and
+an unregistered request are eligible. All unrelated fences remain mandatory.
+
+Inside the common lock, independent Google CellData/column metadata, every
+literal input, source/native identity, checkbox UUID, immutable catalog and
+absence of a registration are checked twice. Existing source services verify
+the native reference; current accounting and unrelated observations are fixed
+inside this lock window rather than frozen while awaiting approval. Preview
+is entirely read-only. Apply performs one existing native-store CAS/save:
+archive the unchanged old started request and evidence in an append-only
+history entry, and transition only that proven intake to draft. It invokes
+no intake, claim, finish, writer or source action. Unknown save response or
+any mismatch stops; the same fixed record cannot be applied twice. This is
+an operator reconciliation requiring separate production approval, not a
+general owner-guard exception.
+
+New case columns reuse the approved cutover typography, 220px width, headings
+and borders without copying another case's values, checkbox, validation or
+link. Needed product groups expand without refolding existing drafts. The
+existing registration-enable maintenance step can repair presentation of the
+fixed native columns under ScriptLock while registration is disabled; values,
+rules, UUIDs and old five columns are retained, and failed verification leaves
+STOP. PDF tax mode remains fixed because the existing Unit snapshot does not
+accept it as an editable input. Device acceptance, full migration, native
+financial connection, normal routing and legacy retirement remain unfinished.
