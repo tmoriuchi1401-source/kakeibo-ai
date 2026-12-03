@@ -28,7 +28,7 @@ owner変更や家族許可範囲の変更を認める設定ではない。
 1. この変更を main に反映し、CI が成功した SHA を既存の `KAKEIBO_VALIDATED_MAIN_SHA` に設定する。既存の production 設定、Sheets / Drive のサービスアカウント権限を確認する。
 2. 既存2プロジェクトのコード・manifest・デプロイ・設定・受付・会計・復元手段を固定する。Gitの旧owner専用UIより、現行の家族認証を優先する。既存カテゴリScript等と貼り合わせない。
 3. 両Scriptの`MANUAL_OWNER_EMAIL`に旧コードで固定されていた同じownerを設定し、既存2名の許可設定と照合する。backendの`MANUAL_SPREADSHEET_ID`、両者の家族設定、既存audience、本人確認Scriptのbackend URLは保持する。秘密値を出力しない。
-4. backendの`MANUAL_CLOUD_QUEUE_ENABLED`をfalseのまま必要な差分のみ配置し、既存デプロイの版を更新する。backendのowner実行、家族用Scriptのアクセス者実行と既存アクセス範囲を維持する。URL・project・scope・共有を変えない。backendの自動例外本文ログは停止する。受付シートは作り直さない。
+4. backendの`MANUAL_CLOUD_QUEUE_ENABLED`をfalseのまま必要な差分のみ配置し、既存デプロイの版を更新する。backendのowner実行、家族用Scriptのアクセス者実行と既存アクセス範囲を維持する。URL・project・scope・共有・既存監査設定を変えない。認証処理の失敗は固定エラーへ置き換え、秘密値やGoogle例外本文を出さない。受付シートは作り直さない。manifestが既存配備と一致する場合は再配備しない。
 5. `KAKEIBO_MANUAL_QUEUE_MODE=preview`で受付件数・旧状態の除外・起動境界を読み取り専用で検証する。これは本番の新規記帳検証ではない。`apply`入力を送っても、この設定では書込み前に拒否する。会計・受付・原本・他の永続状態が不変であることを独立確認する。旧トークンは失効を確認し、Googleの旧propertyも値を再掲せず除去する。
 6. 起動・金融処理の承認後にだけCloud設定を`apply`、backendの受付をtrueへ切り替える。新規受付から記帳・取消・同じ画面の結果まで、本人と妻それぞれの認証を確認する。新たな実記帳試験は別途金融承認に従い、合成テストを実機完了と扱わない。
 
