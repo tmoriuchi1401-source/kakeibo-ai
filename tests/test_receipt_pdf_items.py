@@ -1,0 +1,122 @@
+"""Native Unit -> 40 cells -> existing item validator, without granting proof."""
+from copy import deepcopy
+import json
+import pytest
+from app import receipt_pdf_items as codec
+from app.drive_run_state import StateError
+from test_pdf_intake_runner import rig
+
+
+@pytest.mark.parametrize('count',[1,8,9,38,40,41])
+def test_all_native_item_ids_and_values_round_trip_or_capacity_hold_without_writes(count):
+    runner,key,uid,db=rig(item_count=count);before=deepcopy(runner.store.load());unit=before['pages'][key]['units'][uid]
+    if count>40:
+        with pytest.raises(ValueError,match='capacity'):codec.project(uid,unit)
+    else:
+        view=codec.project(uid,unit)
+        assert len(view['cells'])==360 and len(view['item_ids'])==count
+        assert view['item_ids']==[i['item_id'] for i in unit['candidate']['record']['items']]
+        assert len(json.dumps(view,ensure_ascii=True))<40000
+        inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='Synthetic shop',amount=count*100,
+            payment='現金',note='',action='原本と全商品を確認')
+        result=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+        assert len(result['snapshot']['items'])==count and result['unit_binding']['item_identities']==view['item_ids']
+        assert result['validation']['item_sum']==count*100
+        assert result['financial_write_count']==0 and result['posting_authority'] is result['ai_authority'] is False
+    assert runner.store.load()==before and not db.writes
+
+
+def test_zero_items_is_not_replaced_with_a_total_line():
+    with pytest.raises(ValueError,match='items_required'):codec.project('original-native-unit',dict(candidate=None))
+
+
+def test_legacy_eight_slot_payload_cannot_silently_truncate_a_large_unit():
+    runner,key,uid,db=rig(item_count=38);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
+    inputs=dict(items=view['cells'][:72],date='2026-10-07',merchant='',amount=3800,payment='',note='',action='原本と全商品を確認')
+    with pytest.raises(ValueError,match='input_required'):codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    assert not db.writes
+
+
+def test_sensitive_page_keeps_native_history_without_prefilling_parser_products(monkeypatch):
+    from test_receipt_pdf_review import setup_pdf
+    from app.receipt_purpose_owner import make_pdf_case
+    from app import receipt_review_purposes as p
+    runtime,_,ai,_,accounting,_,_,service,_,db,_=setup_pdf(monkeypatch,'pdf_accounting')
+    data=service.store.load();key=next(k for k,r in data['pages'].items() if r['units']);uid=next(iter(data['pages'][key]['units']))
+    data['pages'][key]['page']['clearly_sensitive']=True
+    monkeypatch.setattr(service.store,'load',lambda:deepcopy(data))
+    service.read_categories=db.categories;entry=make_pdf_case(service,'pdf_accounting',uid)
+    assert entry['hold_reason']=='native_pdf_sensitive_manual_connection_required'
+    assert json.loads(entry['native_snapshot_json'])['items_view'] is None
+    assert p.make_row(entry)[9:81]==['']*72
+    assert service.store.load()==data and ai.analyze_receipt.call_count==accounting.calls==0
+
+
+@pytest.mark.parametrize('change',['quantity','exclude','added','kind','target','bound_unit','view'])
+def test_unsupported_structure_or_changed_binding_is_held_without_dropping_items(change):
+    runner,key,uid,db=rig(item_count=9);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='Synthetic shop',amount=900,payment='',note='',action='原本と全商品を確認')
+    if change=='quantity':inputs['items'][1]=2
+    if change=='exclude':inputs['items'][7]='除外'
+    if change=='added':inputs['items'][9*9]='Added product'
+    if change=='kind':inputs['items'][5]='値引き'
+    if change=='target':inputs['items'][6]='商品2'
+    if change=='bound_unit':uid='another-native-unit'
+    if change=='view':view['digest']='0'*64
+    before=deepcopy(runner.store.load())
+    with pytest.raises((StateError,ValueError)):codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    assert runner.store.load()==before and not db.writes
+
+
+def test_claimed_unit_stays_fenced_and_hold_does_not_mint_confirmation_proof():
+    runner,key,uid,db=rig(item_count=1);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='',amount=100,payment='',note='retained',action='保留する')
+    result=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    assert result['validation']['status']=='held' and result['native_apply'] is False
+    unit['intent']={'status':'claimed'}
+    with pytest.raises(StateError,match='unknown_no_retry'):codec.project(uid,unit)
+
+
+def test_preparation_without_claim_is_not_reported_as_unknown_or_silently_replaced():
+    runner,key,uid,db=rig(item_count=3);unit=runner.store.load()['pages'][key]['units'][uid]
+    unit['candidate']['posting']={'snapshot':{'old':'retained'},'parsed':{},'plan_digest':'a'*64,'unit_binding':{}}
+    before=deepcopy(unit)
+    with pytest.raises(StateError,match='existing_confirmation'):codec.project(uid,unit)
+    assert unit==before and unit['intent'] is None and unit['posting_authority'] is None
+
+
+@pytest.mark.parametrize('count',[1,8,9,38,40,41])
+def test_actual_column_script_registration_uses_complete_native_unit_and_same_result(monkeypatch,count):
+    from app.receipt_purpose_owner import make_pdf_case
+    from test_receipt_pdf_review import setup_pdf,PDF_RAW
+    from test_receipt_column_layout import ColumnScriptReview
+    from test_receipt_hosted import restored
+    from app import receipt_review_layout as layout
+    from app import receipt_review_purposes as p
+    from test_receipt_hosted_connection import script
+    runtime,transport,ai,old,accounting,args,parent,service,_,db,meta=setup_pdf(monkeypatch,'pdf_accounting',item_count=count)
+    service.read_categories=db.categories;uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
+    entry=make_pdf_case(service,'pdf_accounting',uid)
+    port=ColumnScriptReview();port.state['config']=old.state['config'];runtime.review=port;args['review']=port
+    receiver=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);receiver.update(old.state['config'])
+    port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(receiver)
+    monkeypatch.setattr('test_receipt_column_layout.RAW',PDF_RAW)
+    before=deepcopy((service.store.load(),db.data,parent.value));runtime.stage_native(entry)
+    if count>layout.MAX_ITEMS:
+        assert entry['hold_reason']=='native_pdf_unit_item_capacity'
+        with pytest.raises(StateError,match='display_only_hold'):port.register_case(entry,dict(action='原本と全商品を確認'))
+    else:
+        assert not entry['hold_reason']
+        view=json.loads(entry['native_snapshot_json'])['items_view']
+        assert layout.item_keys(entry)[:count]==view['item_ids']
+        # Both codecs independently round-trip the exact full item projection.
+        row=layout.expand(p.make_row(entry),entry)
+        assert script([dict(action='column_to',row=row,entry=entry)])['outputs'][0]==layout.to_column(row,entry)
+        port.register_case(entry,dict(action='原本と全商品を確認'))
+        frozen=deepcopy(port.read(entry['request_id'])['row'][:7])
+        result=restored(runtime,transport,args).register(entry['request_id'])
+        assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0
+        assert port.read(entry['request_id'])['row'][:7]==frozen
+        assert len(json.loads(frozen[5])['inputs']['items'])==layout.MAX_ITEMS*layout.ITEM_WIDTH
+    assert (service.store.load(),db.data,parent.value)==before
+    assert not db.writes and ai.analyze_receipt.call_count==accounting.calls==0

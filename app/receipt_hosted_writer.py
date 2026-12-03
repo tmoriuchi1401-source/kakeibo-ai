@@ -27,6 +27,7 @@ class ReadOnlyFinancialDB:
     """Existing E2E read facade, also used by native validation composition."""
     def __init__(self, db): self.db, self.sid, self.svc = db, db.sid, db.svc
     def categories(self): return self.db.categories()
+    def sheet_titles(self): return self.db.sheet_titles()
     def get(self, region): return self.db.get(region)
     def get_raw(self, region): return self.db.get_raw(region)
     def _execute_sheet_read(self, request): return self.db._execute_sheet_read(request)

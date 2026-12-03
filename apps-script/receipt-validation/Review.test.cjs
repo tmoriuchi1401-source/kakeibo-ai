@@ -131,6 +131,11 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if(options.method!=='get' || options.followRedirects!==false || parsed.searchParams.get('alt')!=='media')throw Error('forbidden bootstrap read');
         return {getResponseCode:()=>input.bootstrap_status??200,getContentText:()=>input.bootstrap_state_text};
       }
+      if(input.drive_metadata_by_id?.[sid]) {
+        if(options.method!=='get' || options.followRedirects!==false)throw Error('forbidden metadata read');
+        if(parsed.searchParams.get('alt')==='media')throw Error('source bytes forbidden in metadata-only fixture');
+        return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(input.drive_metadata_by_id[sid])};
+      }
       const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s && s.source_id===sid);
       if(!source || options.method!=='get' || options.followRedirects!==false)throw Error('forbidden source read');
       const fault=input.drive_fault;
@@ -386,7 +391,8 @@ for(const command of input.commands || []) {
         triggerUid:input.event_trigger || 'synthetic-trigger',
         user:input.editor_missing?undefined:{getEmail:()=>input.editor_override || config.owner_email},
         value:'register:'+command.request_id,oldValue:'ready:'+command.request_id}));
-    } else if(command.action==='start')outputs.push(ctx.receiptReviewStart());
+    } else if(command.action==='source_binding_install')outputs.push(ctx.receiptHostedInstallSourceBindings(command.command));
+    else if(command.action==='start')outputs.push(ctx.receiptReviewStart());
     else if(command.action==='registration_enable')outputs.push(ctx.receiptReviewRegistrationEnable());
     else if(command.action==='registration_disable')outputs.push(ctx.receiptReviewRegistrationDisable());
     else if(command.action==='registration_status')outputs.push(ctx.receiptReviewRegistrationStatus(command.request_id,

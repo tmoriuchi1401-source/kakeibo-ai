@@ -115,6 +115,8 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
            amazon_catchup: bool = False) -> dict:
     from .receipt_review_column_cutover import selected_configuration as column_configuration
     column_preview=source=='receipts' and not apply and column_configuration(env) is not None
+    from .receipt_source_operation import selected_configuration as source_configuration
+    source_preview=source=='receipts' and not apply and source_configuration(env) is not None
     if source == 'receipts':
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
         if manual_posting(env) is not None:
@@ -122,7 +124,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             if not apply:return preview_from_environment(env)
     if source=='receipts' and apply and env.get('GITHUB_ACTIONS')=='true' and not env.get('RECEIPT_CONFIRMATION_BINDING'):
         raise StateError('receipt_confirmation_binding_required')
-    if source=='receipts' and (apply or column_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
+    if source=='receipts' and (apply or column_preview or source_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
         with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:
             prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))
             # The ordinary confirmation child deliberately has no owner token.
@@ -151,7 +153,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     # Keep both in memory, never tee/upload/cache them. Disable legacy job summary.
     child_env = dict(env)
     child_env.pop("GITHUB_STEP_SUMMARY", None)
-    if source != 'receipts' or not (apply or column_preview):
+    if source != 'receipts' or not (apply or column_preview or source_preview):
         child_env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON', None)
     if source in {"receipt_reimport", "receipt_confirmation"}:
         for name in ("GOOGLE_GMAIL_TOKEN_JSON", "AUPAY_CARD_AUDIT_KEY_JSON",
@@ -365,7 +367,9 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
     def run(source):
         from .receipt_review_column_cutover import selected_configuration as column_configuration
         column_preview=source=='receipts' and not apply and column_configuration(env) is not None
-        if not apply and not column_preview:
+        from .receipt_source_operation import selected_configuration as source_configuration
+        source_preview=source=='receipts' and not apply and source_configuration(env) is not None
+        if not apply and not (column_preview or source_preview):
             return execute(source)
         if ledger is None:
             raise StateError("production_ledger_required")

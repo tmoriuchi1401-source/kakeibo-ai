@@ -25,11 +25,12 @@ HEADERS = ('処理目的', '日付', '店舗・施設', '実支払額・変更�
            'PDF区切り・結合', '種類・privacy判断', '保留・対象外理由')
 COLUMNS = {name: 98 + n for n, name in enumerate(FIELDS)}
 KINDS = {
+    'intake': ('種類確認', 'METADATA_REVIEW', 'receipt_confirmation', ('action','kind')),
     'legacy_manual': ('原本手入力', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','payment','kind')),
     'medical': ('医療', 'ACCOUNTING_POST', 'receipt_confirmation', ('date','merchant','amount','category','payment')),
     'pdf_structure': ('PDF構造', 'STRUCTURE_REVIEW', 'pdf_registry', ('partition',)),
     'pdf_metadata': ('PDF種類', 'METADATA_REVIEW', 'pdf_registry', ('action','kind')),
-    'pdf_accounting': ('PDF明細', 'ACCOUNTING_POST', 'pdf_registry', ('date','merchant','amount','category','payment','item')),
+    'pdf_accounting': ('PDF明細', 'ACCOUNTING_POST', 'pdf_registry', ('date','merchant','amount','payment','action')),
     'money': ('金銭照合', 'RECONCILIATION_REVIEW', 'money', ('action',)),
     'correction': ('既存取引修正', 'TRANSACTION_CORRECTION', 'corrections', ('date','merchant','amount','category','item')),
     'hold': ('保留', 'DISPLAY_ONLY', 'legacy_hold', ()),
@@ -43,6 +44,10 @@ HOLD_LABELS = {
     'native_pdf_complete_page_inventory_required':'PDFの全ページ対応を確認待ち（登録不可）',
     'native_pdf_registration_owner_binding_required':'PDFの原本所有者と既存受付の対応を確認待ち（登録不可）',
     'native_pdf_unit_item_connection_required':'PDFの商品別入力・既存記帳接続を確認待ち（登録不可）',
+    'native_pdf_unit_item_capacity':f'PDFの商品数が上限{MAX_ITEMS}件を超過。欠落・集約・部分記帳せず保留（登録不可）',
+    'native_pdf_sensitive_manual_connection_required':'医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）',
+    'native_pdf_native_complete':'旧履歴では処理完了。再登録せず保持（登録不可）',
+    'native_pdf_existing_confirmation_hold':'保存済み入力・確認準備との照合待ち。旧履歴を保持（登録不可）',
 }
 
 
@@ -117,7 +122,7 @@ def check_case(entry):
             held_url = entry['hold_reason'] and re.fullmatch(
                 r'https://drive\.google\.com/file/d/[A-Za-z0-9_-]{10,150}/view',entry['original_url'])
             if not notice_url and not held_url: raise ValueError()
-        if entry['kind'] in {'medical','pdf_structure','pdf_metadata','pdf_accounting'} and source is None and not entry['hold_reason']:
+        if entry['kind'] in {'intake','medical','pdf_structure','pdf_metadata','pdf_accounting'} and source is None and not entry['hold_reason']:
             raise ValueError()
         if entry['kind']=='legacy_manual':
             from .receipt_legacy_posting import check_manual_evidence
@@ -170,6 +175,11 @@ def make_row(entry):
         for i in range(8):row[9+i*9:18+i*9]=['','','','','','商品','指定なし','採用',False]
         row[3:6]=[entry['draft']['amount'],0,entry['draft']['amount']]
         row[96]='不明'
+    if entry['kind']=='pdf_accounting':
+        view=json.loads(entry['native_snapshot_json']).get('items_view')
+        if view:
+            for i in range(LEGACY_ITEMS):row[9+i*9:18+i*9]=deepcopy(view['cells'][i*9:(i+1)*9])
+            row[3:6]=[entry['draft']['amount'],sum(view['cells'][i*9+2] for i in range(len(view['item_ids']))),0]
     return row
 
 
@@ -182,17 +192,19 @@ def snapshot_from_row(row, entry):
     expected = expand(make_row(entry),entry) if expanded else make_row(entry)
     editable = KINDS[entry['kind']][3]
     inputs_at = {COLUMNS[name] for name in editable} | {7}
-    if entry['kind']=='legacy_manual':inputs_at |= set(range(9,81)) | {96}
-    if expanded and entry['kind']=='legacy_manual':inputs_at |= set(range(WIDTH,COLUMN_WIDTH))
+    items_kind=entry['kind'] in {'legacy_manual','pdf_accounting'}
+    if items_kind:inputs_at |= set(range(9,81))
+    if entry['kind']=='legacy_manual':inputs_at.add(96)
+    if expanded and items_kind:inputs_at |= set(range(WIDTH,COLUMN_WIDTH))
     if (type(row) is not list or len(row) != len(expected) or row[8] != 'register:'+entry['request_id']
-            or any(row[n] != expected[n] for n in range(len(expected)) if n not in inputs_at | ({4,5,6,8} if entry['kind']=='legacy_manual' else {6,8}))
-            or any(not (literal(row[n]) or entry['kind']=='legacy_manual' and
+            or any(row[n] != expected[n] for n in range(len(expected)) if n not in inputs_at | ({4,5,6,8} if items_kind else {6,8}))
+            or any(not (literal(row[n]) or items_kind and
                 (n in range(17,81,9) or expanded and n>=WIDTH and (n-WIDTH)%9==8) and type(row[n]) is bool) for n in inputs_at)):
         raise StateError('review_purpose_row_binding_invalid')
     inputs = {name: json_number(row[COLUMNS[name]]) for name in editable}
     inputs['note'] = row[7]
-    if entry['kind']=='legacy_manual':
-        inputs.update(items=[json_number(v) for v in item_values(row)],tax_mode=row[96])
+    if items_kind:inputs.update(items=[json_number(v) for v in item_values(row)])
+    if entry['kind']=='legacy_manual':inputs['tax_mode']=row[96]
     return dict(schema=SCHEMA,case_id=entry['case_id'],source=deepcopy(entry['source']),
                 purpose=entry['purpose'],native_ref=deepcopy(entry['native_ref']),baseline_digest=entry['baseline_digest'],
                 input_version=digest(inputs),inputs=inputs)
@@ -203,8 +215,9 @@ def validate_snapshot(snapshot, entry):
     check_case(entry)
     expected = {'schema','case_id','source','purpose','native_ref','baseline_digest','input_version','inputs'}
     names = set(KINDS[entry['kind']][3]) | {'note'}
-    manual=entry['kind']=='legacy_manual'
-    if manual:names |= {'items','tax_mode'}
+    manual=entry['kind'] in {'legacy_manual','pdf_accounting'}
+    if manual:names.add('items')
+    if entry['kind']=='legacy_manual':names.add('tax_mode')
     if (set(snapshot) != expected or entry['hold_reason']
             or any(snapshot.get(k) != entry[k] for k in ('schema','case_id','source','purpose','native_ref','baseline_digest'))
             or type(snapshot.get('inputs')) is not dict or set(snapshot['inputs']) != names
@@ -216,7 +229,7 @@ def validate_snapshot(snapshot, entry):
     return deepcopy(snapshot['inputs'])
 
 
-def validate_medical(snapshot, entry, service):
+def validate_medical(snapshot, entry, service,*,source_binding=None):
     """Read-only reuse of the existing fully manual Medical parser/planner."""
     from .receipt_confirmation import ReceiptConfirmation
     from .receipt_validation import validate_receipt_result
@@ -226,7 +239,12 @@ def validate_medical(snapshot, entry, service):
     old = service.items.get(entry['native_ref']['key'])
     if digest(old) != entry['native_ref']['snapshot_digest'] or old.get('kind') != 'medical' or old.get('status') != 'waiting':
         raise StateError('review_purpose_native_snapshot_changed')
-    if any(old['source'].get(k) != entry['source'][k] for k in ('source_id','version','sha256','mime_type')):
+    expected={k:old['source'][k] for k in ('source_id','version','sha256','mime_type')};expected['classification']='medical'
+    if source_binding is not None:
+        from .receipt_shared_sources import SharedSourceBindings
+        if type(source_binding) is not SharedSourceBindings:raise StateError('review_purpose_native_source_changed')
+        expected=source_binding.verify_medical(entry['native_ref'],old['source'])['source']
+    if expected!=entry['source']:
         raise StateError('review_purpose_native_source_changed')
     service.verify_source(old['source'],old['folder_id'])
     item = deepcopy(old)
@@ -240,7 +258,7 @@ def validate_medical(snapshot, entry, service):
                 parsed=parsed.model_dump(),native_plan=plan,native_inputs=item['inputs'])
 
 
-def make_medical_case(service, key):
+def make_medical_case(service, key,*,source_binding=None):
     from .receipt_confirmation import ReceiptConfirmation, medical_categories
     if type(service) is not ReceiptConfirmation:
         raise StateError('review_purpose_native_validator_required')
@@ -251,6 +269,10 @@ def make_medical_case(service, key):
     source['classification'] = 'medical'  # Existing manual owner, never AI permission.
     values = old['inputs']
     held='' if old['status']=='waiting' else 'native_pending_unknown_no_retry' if old['status']=='pending' else 'native_source_revision_hold'
+    if not held and source_binding is not None:
+        from .receipt_shared_sources import SharedSourceBindings
+        if type(source_binding) is not SharedSourceBindings:raise StateError('review_purpose_native_source_changed')
+        source=source_binding.verify_medical(dict(namespace='receipt_confirmation',key=key,snapshot_digest=digest(old)),old['source'])['source']
     return make_case('medical',key,old,source=None if held else source,hold_reason=held,
         original_url='https://drive.google.com/file/d/'+source['source_id']+'/view',
         draft=dict(zip(('date','merchant','amount','category','payment'),values[:5]),note=values[7]),

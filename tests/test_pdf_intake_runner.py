@@ -28,13 +28,16 @@ class DB:
         if len(self.writes)==self.fail_after:raise TimeoutError()
 
 
-def rig(kind='normal'):
+def rig(kind='normal',item_count=None):
     value=page(classification=kind,source_id='newPDFSourceFile01')
     store=RegistryStore(Memory(),'anchor');key=store.register(value);db=DB()
     p=PageUnit.model_validate(value)
     result={'date':'2026-10-07','merchant':'synthetic店','total':730,'payment_method':'','transaction_kind':'purchase','note':'',
             'items':[{'name':'牛乳','quantity':1,'amount':250,'major_category':'食費','minor_category':'食料品','note':'','confidence':.99},
                      {'name':'洗剤','quantity':1,'amount':480,'major_category':'日用品','minor_category':'洗剤','note':'','confidence':.99}]}
+    if item_count is not None:
+        result['items']=[dict(result['items'][0],name='Synthetic product '+str(i+1),amount=100) for i in range(item_count)]
+        result['total']=100*item_count
     reading=PageReceiptExtraction.model_validate({'receipts':[{'bbox':{'left':0,'top':0,'right':1,'bottom':1},'receipt':result,'item_boxes':[]}],
         'separation_complete':True,'mixed_page_kind_suspected':False,'cross_page_continuation_suspected':False})
     extracted=build_receipt_units(p,reading,reading,CATEGORIES)

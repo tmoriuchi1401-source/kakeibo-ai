@@ -1,0 +1,22 @@
+{
+  "base_git_sha": "1fba7e0639cdbde600acc5959dbeb2e411d8592e",
+  "base_sha256": "9f968d163772069a6e5ecfa48cb56f9e12d12769aa9626eabfb94d8ce72a26d1",
+  "blocks": [
+    {
+      "before": "",
+      "after": "    from .receipt_source_operation import selected_configuration as source_configuration\n    source_preview=source=='receipts' and not apply and source_configuration(env) is not None\n"
+    },
+    {
+      "before": "    if source=='receipts' and (apply or column_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):\n",
+      "after": "    if source=='receipts' and (apply or column_preview or source_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):\n"
+    },
+    {
+      "before": "    if source != 'receipts' or not (apply or column_preview):\n",
+      "after": "    if source != 'receipts' or not (apply or column_preview or source_preview):\n"
+    },
+    {
+      "before": "        if not apply and not column_preview:\n",
+      "after": "        from .receipt_source_operation import selected_configuration as source_configuration\n        source_preview=source=='receipts' and not apply and source_configuration(env) is not None\n        if not apply and not (column_preview or source_preview):\n"
+    }
+  ]
+}

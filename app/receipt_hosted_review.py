@@ -37,7 +37,7 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings'}:
             raise StateError('receipt_review_command_forbidden')
         from .receipt_execution_diagnostics import mark
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
@@ -79,6 +79,10 @@ class OwnerReviewPort:
 
     def begin_bootstrap(self, rid, plan_digest):
         return self._execute('receiptHostedBootstrap',[dict(action='begin',request_id=rid,plan_digest=plan_digest)])
+
+    def install_source_bindings(self,operation_id,file_id,payload_sha256):
+        return self._execute('receiptHostedInstallSourceBindings',[dict(action='install',operation_id=operation_id,
+            file_id=file_id,payload_sha256=payload_sha256)])
 
     def registration_status(self,rid):
         if not isinstance(rid,str) or not re.fullmatch('[a-f0-9-]{36}',rid):

@@ -46,6 +46,13 @@ def without_incident_receipt_delta(path,source):
     Unknown changes, including inside a declared block, fail this comparison.
     """
     if path=='app/production_flow.py':
+        native=json.loads((ROOT/'tests/fixtures/receipt_native_source_shared_delta.json').read_text())
+        assert native['base_git_sha']=='1fba7e0639cdbde600acc5959dbeb2e411d8592e'
+        assert native['base_sha256']=='9f968d163772069a6e5ecfa48cb56f9e12d12769aa9626eabfb94d8ce72a26d1'
+        for block in native['blocks']:
+            assert source.count(block['after'])==1,'fixed native-source preview delta changed'
+            source=source.replace(block['after'],block['before'],1)
+        assert sha(source)==native['base_sha256'],'unreviewed main241 execution change'
         preview=json.loads((ROOT/'tests/fixtures/receipt_column_preview_shared_delta.json').read_text())
         assert preview['base_git_sha']=='a78f06a4fe5c62a042a3fdf65b67277f51827b5f'
         assert preview['base_sha256']=='3de397b78a174e39a5627a44904160c6b614484020191eee07b1e00f07f556cf'
@@ -133,7 +140,8 @@ def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta(
     ('app/production_flow.py','source != "bank" or bank_apply','source != "bank" or True'),
     ('app/production_flow.py',"if source=='receipts':","if source in {'receipts','bank'}:"),
     ('app/production_flow.py','scan=prepare_scan(prepared)','scan=prepare_scan(env)'),
-    ('app/production_flow.py','not (apply or column_preview)','not apply'),
+    ('app/production_flow.py','not (apply or column_preview or source_preview)','not apply'),
+    ('app/production_flow.py',"source=='receipts' and not apply and source_configuration(env)","source in {'receipts','bank'} and not apply and source_configuration(env)"),
     ('app/production_flow.py',"source=='receipts' and not apply and column_configuration(env)","source in {'receipts','bank'} and not apply and column_configuration(env)"),
     ('app/production_run.py',"if source=='receipts' and error.receipt_diagnostics:","if error.receipt_diagnostics:"),
     ('app/production_run.py','return str(error) if','return str(error) or'),

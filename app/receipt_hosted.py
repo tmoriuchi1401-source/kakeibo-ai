@@ -31,6 +31,8 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        from .receipt_source_operation import guard_history
+        guard_history(self.store.value)
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
         if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not resolved(self.store.value,k,r) for k,r in cutovers.items()):
@@ -473,6 +475,12 @@ class HostedReceiptPipeline:
         if 'review_only_plan' in state:
             from .receipt_purpose_owner import stage_review_only_plan
             self.last_staged_count = stage_review_only_plan(self)
+        from .receipt_purpose_owner import NativePurposeServices
+        from .receipt_shared_sources import SharedSourceBindings
+        bound=self.purpose_services._get('sources') if type(self.purpose_services) is NativePurposeServices else None
+        if type(bound) is SharedSourceBindings and bound.stage_enabled:
+            from .receipt_native_migration import stage_bound
+            self.last_staged_count+=stage_bound(self,bound)
         if self.review is None:
             if any(r['state'] == 'review' for r in state['records'].values()):
                 raise StateError('receipt_hosted_pat_free_review_connection_required')

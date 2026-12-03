@@ -3,6 +3,36 @@
  * OAuth caller here (the edit trigger separately verifies event.user).
  * No GitHub credential, public run identifier, permit issuer or financial API.
  */
+function receiptHostedInstallSourceBindings(command) {
+  return receiptSheetsLocked_(()=>{
+    const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
+    receiptReviewEnabled_(c);receiptReviewRegisterAllowed_();
+    if(!purposeKeys_(command,['action','operation_id','file_id','payload_sha256']) || command.action!=='install' ||
+       ![command.operation_id,command.payload_sha256].every(v=>typeof v==='string' && /^[a-f0-9]{64}$/.test(v)) ||
+       typeof command.file_id!=='string' || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
+       props.getProperty('RECEIPT_REVIEW_SHARED_SOURCES_JSON'))throw Error('source_binding_installation_invalid');
+    let reply;
+    try {reply=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
+      {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});}
+    catch(_) {throw Error('review_shared_source_unknown');}
+    if(reply.getResponseCode()!==200)throw Error('review_shared_source_unknown');
+    const text=reply.getContentText();if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('source_binding_installation_invalid');
+    const root=JSON.parse(text),plan=root.receipt_shared_source_bindings_v1,
+      record=root.receipt_native_source_installation_history?.[command.operation_id];
+    if(!plan || !record || record.schema!=='receipt-native-source-operation-v1' || record.phase!=='started' ||
+       record.operation_id!==command.operation_id || record.native_file_id!==command.file_id || record.plan_digest!==plan.digest)
+      throw Error('source_binding_installation_invalid');
+    const pointer={schema:'receipt_shared_source_bindings_v1',native_file_id:command.file_id,digest:plan.digest},
+      checked=receiptReviewSharedPlan_(c,pointer);
+    if(checked.payload_sha256!==command.payload_sha256)throw Error('source_binding_installation_invalid');
+    const peers=receiptReviewSourceOperatorStatus_().peer_properties_sha256;
+    props.setProperty('RECEIPT_REVIEW_SHARED_SOURCES_JSON',JSON.stringify(pointer));
+    const after=receiptReviewSharedPlan_(c),status=receiptReviewSourceOperatorStatus_();
+    if(after.payload_sha256!==command.payload_sha256 || receiptCanonical_(status.pointer)!==receiptCanonical_(pointer) ||
+       status.peer_properties_sha256!==peers)throw Error('source_binding_installation_unknown');
+    return {schema:'receipt-native-source-operation-v1',operation_id:command.operation_id,pointer,financial_write_count:0};
+  });
+}
 function receiptHostedResult_(r) {
   if(r.state==='結果不明・照合待ち')return r.financial_write_count===null &&
     !Object.prototype.hasOwnProperty.call(r,'exact_readback') && Array.isArray(r.issues) && r.issues.length>0;
@@ -493,7 +523,7 @@ function receiptHostedRearm_(command,ports,c,acceptance) {
   const ui=ports.readUI(),matches=ui.map((r,i)=>({r,i})).filter(x=>x.r[0]===e.case_id);
   if(matches.length!==1 || receiptCanonical_(matches[0].r.slice(81,96))!==receiptCanonical_(receiptReviewMachine_(old)) ||
      matches[0].r[8]!=='register:'+old.request_id || catalog.rows.length>=1000)throw Error('hosted_rearm_ui_changed');
-  if(e.source)receiptReviewSourceAtRegistration_(e.source,c);acceptance();
+  if(e.source)receiptReviewSourceAtRegistration_(e.source,c,e);acceptance();
   const text=receiptCanonical_(e),stored=[...purposeSourceFields_(e),text,receiptSheetsHash_(text),e.request_id];
   const number=matches[0].i+2,previous=matches[0].r;
   receiptReviewChange_(ports,[{tab:REVIEW_CASE_TAB,row:catalog.rows.length+1,values:stored},
