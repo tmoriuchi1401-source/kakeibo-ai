@@ -125,7 +125,7 @@ function receiptColumnRead_(c,sheet,entries) {
   const m=REVIEW_COLUMN_LAYOUT,height=m.fields.length,cells=new Map();
   const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata,rowGroups,columnGroups)'),
     {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
-  if(probe.getResponseCode()!==200)throw Error('review_read_unknown');
+  if(probe.getResponseCode()!==200)throw Error(receiptReviewReadDiagnostic_(probe));
   const info=JSON.parse(probe.getContentText()),bound=info.sheets?.[0],limit=bound?.properties?.gridProperties?.columnCount;
   const gridHeight=bound?.properties?.gridProperties?.rowCount;
   if(info.spreadsheetId!==c.spreadsheet_id || info.sheets?.length!==1 || bound.properties.sheetId!==sheet.getSheetId() || bound.properties.title!=='確認' ||
@@ -136,7 +136,7 @@ function receiptColumnRead_(c,sheet,entries) {
       (readBindings?'columnMetadata(developerMetadata),':'')+'rowData(values(effectiveValue,userEnteredValue,dataValidation))))';
     const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
-    if(reply.getResponseCode()!==200)throw Error('review_read_unknown');
+    if(reply.getResponseCode()!==200)throw Error(receiptReviewReadDiagnostic_(reply));
     const b=JSON.parse(reply.getContentText()),s=b.sheets?.[0],data=s?.data?.[0];
     if(b.spreadsheetId!==c.spreadsheet_id || b.sheets?.length!==1 || s.properties?.sheetId!==sheet.getSheetId() ||
        s.properties.title!=='確認' || s.properties.gridProperties.columnCount!==limit ||
@@ -248,6 +248,8 @@ function receiptColumnPorts_(c,base,ss) {
               location:{dimensionRange:{sheetId:sheet.getSheetId(),dimension:'COLUMNS',startIndex:index+1,endIndex:index+2}}}}},
             {updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:0,endRowIndex:m.fields.length,startColumnIndex:index+1,endColumnIndex:index+2},
               rows:column.map(v=>({values:[{userEnteredValue:receiptColumnLiteral_(v)}]})),fields:'userEnteredValue'}});
+          requests.push(...receiptColumnCaseStyleRequests_(sheet.getSheetId(),index+1,index+2),
+            ...receiptColumnGroups_(sheet.getSheetId(),[...fresh,row],false));
           if(row[2]) {
             const original=m.fields.findIndex(f=>f[1]===2);
             requests.push({updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:original,endRowIndex:original+1,startColumnIndex:index+1,endColumnIndex:index+2},
@@ -281,7 +283,7 @@ function receiptColumnEditable_(e,registered=false) {
   const out=new Set([7,8]);
   if(e.schema==='receipt-review-b1' || ['legacy_manual','pdf_accounting'].includes(e.kind)) {
     for(let i=0;i<REVIEW_COLUMN_LAYOUT.max_items;i++)for(let j=0;j<8;j++)out.add(receiptColumnOffset_(i)+j);
-    out.add(96);
+    if(e.kind!=='pdf_accounting')out.add(96);
   }
   if(e.schema===PURPOSE_SCHEMA)for(const key of PURPOSE_KINDS[e.kind][3])out.add(98+PURPOSE_FIELDS.indexOf(key));
   return out;
@@ -309,6 +311,52 @@ function receiptColumnStyleRequests_(sheetId,columns) {
       requests.push({updateDimensionProperties:{range:{sheetId,dimension:'ROWS',startIndex:i,endIndex:i+1},properties:{hiddenByUser:true},fields:'hiddenByUser'}});
   });
   return requests;
+}
+function receiptColumnCaseStyleRequests_(sheetId,start,end) {
+  // Reuse cutover typography/headings/borders, restricted to these case columns.
+  // Never copy another case's validation UUID, link, values or input colours.
+  const result=[];
+  for(const source of receiptColumnStyleRequests_(sheetId,end)) {
+    const request=JSON.parse(JSON.stringify(source));
+    if(request.updateDimensionProperties) {
+      const r=request.updateDimensionProperties.range;
+      if(r.dimension!=='COLUMNS' || r.startIndex!==1)continue;
+      r.startIndex=start;r.endIndex=end;result.push(request);continue;
+    }
+    const value=request.repeatCell || request.updateBorders;if(!value)continue;
+    value.range.startColumnIndex=start;value.range.endColumnIndex=end;
+    if(request.repeatCell) {
+      const f=request.repeatCell;
+      if(f.fields==='userEnteredFormat.backgroundColor')continue;
+      if(f.range.endRowIndex-f.range.startRowIndex>1) {
+        delete f.cell.userEnteredFormat.backgroundColor;
+        f.fields=f.fields.split(',').filter(x=>x!=='userEnteredFormat.backgroundColor').join(',');
+      }
+    }
+    result.push(request);
+  }
+  return result;
+}
+function receiptColumnRepairNativePresentation_(c,ports,entries) {
+  const plan=receiptReviewSharedPlan_(c);if(!plan || !receiptColumnActive_())return;
+  const ss=SpreadsheetApp.openById(c.spreadsheet_id),sheet=ss.getSheetByName('確認');
+  const before=receiptColumnRead_(c,sheet,entries),ids=new Set([...plan.plan.bindings,...(plan.plan.owned_bindings || [])].map(b=>b.metadata.id));
+  const latest=new Map(entries.map(e=>[e.case_id,e])),indices=[];
+  before.forEach((row,index)=>{
+    const e=latest.get(row[0]);
+    if(e?.schema===PURPOSE_SCHEMA && (['medical','intake'].includes(e.kind) || e.kind.startsWith('pdf_')) && ids.has(e.source?.source_id))indices.push(index+1);
+  });
+  if(!indices.length)return;
+  const requests=[];let start=indices[0],end=start+1;
+  for(const index of indices.slice(1)) {
+    if(index===end){end++;continue;}
+    requests.push(...receiptColumnCaseStyleRequests_(sheet.getSheetId(),start,end));start=index;end=index+1;
+  }
+  requests.push(...receiptColumnCaseStyleRequests_(sheet.getSheetId(),start,end),...receiptColumnGroups_(sheet.getSheetId(),before,false));
+  const props=PropertiesService.getScriptProperties();props.setProperty(REVIEW_STOP,'presentation_unconfirmed');
+  receiptReviewSendRequests_(requests,c);
+  if(receiptCanonical_(receiptColumnRead_(c,sheet,entries))!==receiptCanonical_(before))throw Error('review_presentation_readback_unknown');
+  props.deleteProperty(REVIEW_STOP);
 }
 function receiptColumnGroups_(sheetId,rows,create=false) {
   const m=REVIEW_COLUMN_LAYOUT,requests=[];

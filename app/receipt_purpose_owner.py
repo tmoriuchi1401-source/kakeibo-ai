@@ -417,6 +417,7 @@ def stage(runtime, entry):
     from .receipt_review_layout import supported_status
     status=runtime.review.status()
     if not supported_status(status): raise StateError('review_purpose_upgrade_required')
+    if status.get('native_intake_ack')!='entry-digest-v1':raise StateError('review_purpose_upgrade_required')
     bound=runtime.purpose_services._source_bindings(entry)
     if bound is not None and any(status.get(k)!=v for k,v in bound.receiver_binding().items()):
         raise StateError('review_shared_source_receiver_upgrade_required')
@@ -425,8 +426,10 @@ def stage(runtime, entry):
     state['requests'][rid]=request
     runtime.owner.save(state)
     runtime.writer.authority.check();runtime.purpose_services.observe(entry)
-    runtime.review.intake(entry,p.make_row(entry))
-    if runtime.review.lookup_case(entry['case_id'],rid)!=entry: raise StateError('review_purpose_intake_unknown')
+    answer=runtime.review.intake(entry,p.make_row(entry))
+    if (type(answer) is not dict or answer.get('verified') is not True
+            or answer!=dict(case_id=entry['case_id'],request_id=rid,entry_digest=digest(entry),verified=True)):
+        raise StateError('review_purpose_intake_unknown')
     request['state']='draft';runtime.owner.save(state)
     return dict(case_id=entry['case_id'],financial_write_count=0,status='held' if entry['hold_reason'] else 'needs_review')
 
@@ -494,13 +497,15 @@ def register(runtime, rid, state, frozen):
         # nonce for the SAME immutable native snapshot, as ordinary review does.
         from uuid import uuid4
         runtime.purpose_services.observe(entry)
+        if runtime.review.status().get('native_intake_ack')!='entry-digest-v1':raise StateError('review_purpose_upgrade_required')
         replacement=deepcopy(entry);replacement['request_id']=str(uuid4())
         next_rid=replacement['request_id']
         next_request={k:deepcopy(v) for k,v in request.items() if k!='result'}
         next_request.update(state='started',phase='intake',entry_digest=digest(replacement),snapshot_digest=entry['baseline_digest'])
         state['requests'][next_rid]=next_request;runtime.owner.save(state)
-        runtime.review.rearm(rid,finished,replacement)
-        if runtime.review.lookup_case(entry['case_id'],next_rid)!=replacement:
+        answer=runtime.review.rearm(rid,finished,replacement)
+        if (type(answer) is not dict or answer.get('verified') is not True or
+                answer!=dict(case_id=entry['case_id'],request_id=next_rid,previous_request_id=rid,entry_digest=digest(replacement),verified=True)):
             raise StateError('review_purpose_rearm_unknown')
         next_request['state']='draft';runtime.owner.save(state)
     return result

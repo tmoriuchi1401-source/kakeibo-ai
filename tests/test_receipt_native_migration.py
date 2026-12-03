@@ -85,3 +85,44 @@ def test_staging_never_broadens_the_financial_or_migration_boundary(monkeypatch,
     before=deepcopy(runtime.owner.store.value)
     with pytest.raises(StateError):runtime.process_pending()
     assert runtime.owner.store.value==before and port.calls.count('intake')==0
+
+
+def test_verified_intake_ack_does_not_issue_the_redundant_postwrite_lookup_that_failed_live(monkeypatch):
+    runtime,_,_,port,_,_,parent,service,_=rig(monkeypatch)
+    before=deepcopy((parent.value,service.items,service.db.rows))
+    monkeypatch.setattr(port,'lookup_case',lambda *_:pytest.fail('redundant postwrite RPC'))
+    assert runtime.process_pending()==0 and runtime.last_staged_count==2
+    assert all(r['state']=='draft' for r in runtime.owner.read()['requests'].values())
+    assert (parent.value,service.items,service.db.rows)==before
+
+
+def test_existing_pacer_separates_new_cases_after_success_without_replaying_or_hiding_a_changed_input(monkeypatch):
+    from app.receipt_native_migration import stage_bound
+    from app.sheets import SheetsReadPacer
+    runtime,_,_,port,_,_,_,service,bound=rig(monkeypatch);clock=[100.0];sleeps=[]
+    def sleep(delay):sleeps.append(delay);clock[0]+=delay
+    pacer=SheetsReadPacer(clock=lambda:clock[0],sleep=sleep,interval=61)
+    assert stage_bound(runtime,bound,case_pacer=pacer)==2
+    assert sleeps==[61] and port.calls.count('intake')==2
+    assert all(r['state']=='draft' for r in runtime.owner.read()['requests'].values())
+
+
+@pytest.mark.parametrize('fault',['missing','wrong_digest','lost_reply','old_receiver'])
+def test_unverified_or_lost_ack_never_closes_or_replays_started_intake(monkeypatch,fault):
+    runtime,_,_,port,_,_,_,_,_=rig(monkeypatch);original=port.intake
+    def intake(entry,row):
+        reply=original(entry,row)
+        if fault=='missing':return dict(case_id=entry['case_id'])
+        if fault=='wrong_digest':return dict(reply,entry_digest='0'*64)
+        raise TimeoutError('synthetic readback delivery unknown')
+    if fault=='old_receiver':
+        status=port.status;monkeypatch.setattr(port,'status',lambda:{k:v for k,v in status().items() if k!='native_intake_ack'})
+    else:monkeypatch.setattr(port,'intake',intake)
+    before=deepcopy(runtime.owner.store.value)
+    with pytest.raises((StateError,TimeoutError)):runtime.process_pending()
+    after=deepcopy(runtime.owner.store.value)
+    if fault=='old_receiver':assert after==before and port.calls.count('intake')==0
+    else:
+        assert any(r['state']=='started' for r in after['receipt_hosted_v1']['requests'].values())
+        with pytest.raises(StateError,match='unknown_no_retry'):runtime.process_pending()
+        assert runtime.owner.store.value==after and port.calls.count('intake')==1

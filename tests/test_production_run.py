@@ -15,7 +15,12 @@ def runners(calls, fail=None):
     return {name: lambda name=name: run(name) for name in DEPENDENCIES}
 
 
-def test_normal_serial_order_and_safe_count_only_summary():
+def test_normal_serial_order_and_safe_count_only_summary(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    # A real timestamp's microseconds can coincidentally contain the private
+    # amount sentinel (observed in Cloud CI). Keep the leak assertion intact.
+    monkeypatch.setattr('app.production_run.datetime',SimpleNamespace(now=lambda tz:datetime(2026,1,2,tzinfo=tz)))
     calls = []
     result = execute_serial(runners(calls))
     assert calls == list(DEPENDENCIES)

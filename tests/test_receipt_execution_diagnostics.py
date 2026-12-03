@@ -62,3 +62,17 @@ def test_undeclared_phases_and_non_app_paths_are_not_published():
 def test_noisy_child_success_remains_rejected(monkeypatch):
     monkeypatch.setattr(flow.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=0,stdout='PRIVATE\n{"written":0}',stderr=''))
     with pytest.raises(StateError,match='source_result_invalid'):flow.invoke('receipts',apply=True,env={})
+
+
+@pytest.mark.parametrize('status,code',[('RESOURCE_EXHAUSTED',429),('UNAVAILABLE',503),('PERMISSION_DENIED',403)])
+def test_real_script_http_read_rejection_publishes_only_status_without_business_message(status,code):
+    from test_receipt_hosted_connection import script,hosted
+    from app.receipt_execution_diagnostics import remote_sheet_read
+    reply=script([hosted('status')],http_ports=True,read_http_fault=code,read_http_status=status)
+    assert reply['writes']==0 and len(reply['errors'])==1
+    detail=[dict(errorMessage='Error: '+reply['errors'][0])]
+    result=remote_sheet_read(detail)
+    assert result==dict(http=code,status=status)
+    assert safe(dict(sheets_read=result,private='SECRET'))==dict(sheets_read=result)
+    assert remote_sheet_read([dict(errorMessage='review_read_unknown|http=429|status=PATIENT')])=={}
+    assert 'private' not in json.dumps(reply['errors'])

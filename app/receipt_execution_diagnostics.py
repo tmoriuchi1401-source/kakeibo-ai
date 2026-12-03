@@ -46,6 +46,23 @@ def remote_sheet_batch(details):
     return {}
 
 
+def sheet_read(value):
+    if (type(value) is dict and set(value)=={'http','status'} and type(value['http']) is int
+            and (value['http']==0 or 300<=value['http']<=599) and type(value['status']) is str and value['status'] in BATCH_STATUSES):
+        return dict(value)
+    return {}
+
+
+def remote_sheet_read(details):
+    if type(details) is not list:return {}
+    for detail in details:
+        message=detail.get('errorMessage') if type(detail) is dict else None
+        if type(message) is not str:continue
+        match=re.fullmatch(r'(?:Error: )?review_read_unknown\|http=(0|[3-5][0-9]{2})\|status=([A-Z_]+)',message)
+        if match:return sheet_read(dict(http=int(match[1]),status=match[2]))
+    return {}
+
+
 def safe(value):
     if type(value) is not dict:return {}
     out={}
@@ -54,6 +71,8 @@ def safe(value):
     if type(value.get('rpc_error')) is str and value['rpc_error'] in RPC_ERRORS:out['rpc_error']=value['rpc_error']
     batch=sheet_batch(value.get('sheets_batch'))
     if batch:out['sheets_batch']=batch
+    read=sheet_read(value.get('sheets_read'))
+    if read:out['sheets_read']=read
     site=value.get('site','')
     if isinstance(site,str):
         match=re.fullmatch(r'([a-z_]+\.py):([1-9][0-9]{0,4})',site)
@@ -79,6 +98,7 @@ def failure(error, phase=None):
     return safe(dict(phase=phase or _current_phase,exception_class=type(error).__name__ if type(error).__name__ in CLASSES else 'OtherError',
         rpc_error=getattr(error,'receipt_rpc_error',None),
         sheets_batch=getattr(error,'receipt_sheets_batch',None),
+        sheets_read=getattr(error,'receipt_sheets_read',None),
         site=f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else ''))
 
 

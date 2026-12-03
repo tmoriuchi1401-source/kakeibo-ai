@@ -11,10 +11,13 @@ import json,re
 from .drive_run_state import StateError
 from .page_receipt_model import digest
 from .receipt_reimport_production import encoded
+from .receipt_execution_diagnostics import mark
 from . import receipt_shared_sources as s
 
 SCHEMA='receipt-native-source-operation-v1'
 HISTORY='receipt_native_source_installation_history'
+INTAKE_HISTORY='receipt_native_intake_reconciliation_history'
+INTAKE_SCHEMA='receipt-native-intake-reconciliation-v1'
 OBSERVATIONS={'financial_sha256','financial_metadata_sha256','ui_sha256','other_sheets_sha256','originals_sha256','script_peer_sha256'}
 
 
@@ -34,7 +37,12 @@ def configuration(env):
     except (ValueError,TypeError):raise StateError('receipt_native_source_operation_changed') from None
     if type(info) is not dict:return None
     install=info.get('review_source_binding_installation');migrate=info.get('review_shared_source_migration',False)
+    reconciliation=info.get('review_shared_source_intake_reconciliation')
     require(type(migrate) is bool)
+    if reconciliation is not None:
+        require(install is None and not migrate and not any(k in info for k in (
+            'review_manual_posting','review_column_cutover','review_column_restore','review_validation_reconciliation','review_draft_reconciliation')))
+        return dict(mode='reconcile_intake',pointer=pointer(info.get('review_shared_sources')),record=intake_record(reconciliation))
     if install is None:return dict(mode='migrate',pointer=pointer(info.get('review_shared_sources'))) if migrate else None
     require(not migrate and 'review_shared_sources' not in info and not any(k in info for k in (
         'review_column_cutover','review_column_restore','review_manual_posting','review_validation_reconciliation','review_draft_reconciliation')))
@@ -62,6 +70,7 @@ def execution_request(env):
 
 
 def guard_history(root):
+    guard_intake_history(root)
     records=root.get(HISTORY,{})
     require(type(records) is dict)
     for key,record in records.items():
@@ -86,7 +95,8 @@ def guard_history(root):
 
 def preflight(native,config):
     from .receipt_hosted import ReceiptOwner
-    state=ReceiptOwner(native).read();require(state['financial_write_enabled'] is False)
+    if config['mode']=='reconcile_intake':intake_preflight(native,config['record'])
+    else:require(ReceiptOwner(native).read()['financial_write_enabled'] is False)
     if config['mode']=='install':
         record=config['record'];plan=record['plan']
         require(native.transport.binding.file_id==record['native_file_id'] and native.spreadsheet_id!=record['review_spreadsheet_id']
@@ -221,6 +231,10 @@ def run_from_environment(settings,env,*,apply):
         return dict(financial_observation(settings,sheets),ui_sha256=digest(dict(grid=grid,catalog=observer.catalog())),
             other_sheets_sha256=digest([sheet for sheet in book['sheets'] if sheet['properties']['title']!='確認']),
             originals_sha256=digest(originals),script_peer_sha256=status['source_binding_operator']['peer_properties_sha256'])
+    if config['mode']=='reconcile_intake':
+        from .receipt_review_column_cutover import read_grid
+        def verify():return verify_intake_view(observer.catalog(),read_grid(observer),config['record'])
+        return reconcile_intake(native,config['record'],authority=authority,services=services,bound=bound,port=port,observe=observe,verify=verify,apply=apply)
     if config['mode']=='migrate' and apply:
         require(bound.stage_enabled is False)  # Proposed readers carry no staging authority.
         from .receipt_hosted import open_pipeline
@@ -238,7 +252,8 @@ def run_from_environment(settings,env,*,apply):
             return column(0),{key:column(c) for c,key in keys}
         before=observe();labels,old_cases=current_ui();before_value=deepcopy(native.value)
         actual=runtime.purpose_services._get('sources');require(type(actual) is s.SharedSourceBindings and actual.stage_enabled)
-        count=stage_bound(runtime,actual)
+        from .sheets import SheetsReadPacer
+        count=stage_bound(runtime,actual,case_pacer=SheetsReadPacer(interval=61))
         after=observe();new_labels,new_cases=current_ui()
         require({k:v for k,v in after.items() if k!='ui_sha256'}=={k:v for k,v in before.items() if k!='ui_sha256'}
             and labels==new_labels and all(new_cases.get(k)==v for k,v in old_cases.items())
@@ -250,3 +265,106 @@ def run_from_environment(settings,env,*,apply):
             and all(fresh.value['receipt_hosted_v1']['requests'].get(k)==v for k,v in before_value['receipt_hosted_v1']['requests'].items()))
         return dict(found=count,written=0,needs_review=count,review=0)
     return operate(native,config,port,authority,services,bound,observe,apply=apply)
+
+
+def intake_record(record):
+    require(type(record) is dict and set(record)=={'schema','request_id','case_id','before_request_digest','entry_digest','source_plan_digest','failed_run_id','approval_reference'}
+        and record['schema']==INTAKE_SCHEMA and type(record['approval_reference']) is str and 1<=len(record['approval_reference'])<=1000
+        and type(record['failed_run_id']) is str and re.fullmatch('[1-9][0-9]{0,19}',record['failed_run_id']))
+    from .receipt_review_cases import request_id
+    request_id(record['request_id'])
+    require(type(record['case_id']) is str and re.fullmatch('native:[a-f0-9]{40}',record['case_id'])
+        and all(type(record[k]) is str and re.fullmatch('[a-f0-9]{64}',record[k]) for k in ('before_request_digest','entry_digest','source_plan_digest')))
+    return record
+
+
+def guard_intake_history(root):
+    history=root.get(INTAKE_HISTORY,{})
+    require(type(history) is dict)
+    for key,h in history.items():
+        require(type(h) is dict and set(h)=={'phase','record','before_request','before_native_sha256','observations','receiver_readback'}
+            and h['phase']=='complete' and key==digest(intake_record(h['record']))
+            and digest(h['before_request'])==h['record']['before_request_digest']
+            and h['before_request']['state']=='started' and h['before_request']['phase']=='intake'
+            and h['before_request']['schema']=='receipt-native-review-request-v1'
+            and h['before_request']['case_id']==h['record']['case_id'] and h['before_request']['entry_digest']==h['record']['entry_digest']
+            and type(h['before_native_sha256']) is str and re.fullmatch('[a-f0-9]{64}',h['before_native_sha256'])
+            and set(h['observations'])==OBSERVATIONS and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in h['observations'].values())
+            and h['receiver_readback']==dict(verified=True,entry_digest=h['record']['entry_digest'],request_id=h['record']['request_id'],financial_write_count=0))
+
+
+def intake_preflight(native,record):
+    from types import SimpleNamespace
+    from .receipt_hosted import ReceiptOwner
+    from .receipt_purpose_owner import check_request
+    intake_record(record);rid=record['request_id'];root=native.value;state=root['receipt_hosted_v1'];request=state['requests'].get(rid)
+    require(type(request) is dict and request['schema']=='receipt-native-review-request-v1'
+        and request['state']=='started' and request['phase']=='intake' and request['kind']=='intake' and request['case_id']==record['case_id']
+        and request['entry_digest']==record['entry_digest'] and digest(request)==record['before_request_digest']
+        and not state['financial_write_enabled'] and root[s.KEY]['digest']==record['source_plan_digest']
+        and digest(record) not in root.get(INTAKE_HISTORY,{}))
+    check_request(request,rid)
+    # Operator-only evidence check, never an ordinary owner bypass. Reconstruct
+    # the single proposed transition IN MEMORY so all unrelated owner fences
+    # remain enforced before this separately approved reconciliation can run.
+    proposed=deepcopy(root);proposed['receipt_hosted_v1']['requests'][rid]['state']='draft'
+    ReceiptOwner(SimpleNamespace(value=proposed)).read()
+    return deepcopy(request)
+
+
+def verify_intake_view(catalog,grid,record):
+    """Independent Google CellData, fixed metadata ID and every literal input."""
+    from . import receipt_review_layout as layout,receipt_review_purposes as p
+    entries=[json.loads(r[4]) for r in catalog['valueRanges'][0].get('values',[])[1:]]
+    found=[e for e in entries if e['case_id']==record['case_id'] or e['request_id']==record['request_id']]
+    require(len(found)==1);entry=p.check_case(found[0]);require(entry['case_id']==record['case_id'] and entry['request_id']==record['request_id'] and digest(entry)==record['entry_digest'])
+    require(not any(r and r[0]==entry['request_id'] for r in catalog['valueRanges'][1].get('values',[])[1:]))
+    book,chunks=grid;sheet=next(x for x in book['sheets'] if x['properties']['title']=='確認');props=sheet['properties'];g=props['gridProperties']
+    require(g['frozenColumnCount']==1 and g['frozenRowCount']==4)
+    matrix={};tags=[]
+    for chunk in chunks:
+        for data in chunk['sheets'][0].get('data',[]):
+            sr=data.get('startRow',0);sc=data.get('startColumn',0)
+            for i,row in enumerate(data.get('rowData',[])):
+                for j,cell in enumerate(row.get('values',[])):matrix[sr+i,sc+j]=cell
+            for col in data.get('columnMetadata',[]):tags.extend(col.get('developerMetadata',[]))
+    bindings=[d for d in {d['metadataId']:d for d in tags}.values() if d.get('metadataKey')=='receipt_review_case_column_v1' and d.get('metadataValue')==entry['case_id']]
+    require(len(bindings)==1);location=bindings[0]['location'];r=location['dimensionRange'];col=r['startIndex']
+    require(location['locationType']=='COLUMN' and r==dict(sheetId=props['sheetId'],dimension='COLUMNS',startIndex=col,endIndex=col+1) and col>=1)
+    def scalar(value):
+        require(type(value) is dict and (not value or len(value)==1 and next(iter(value)) in {'stringValue','numberValue','boolValue'}))
+        return next(iter(value.values())) if value else ''
+    expected=layout.to_column(p.make_row(entry),entry);effective=[]
+    for i,((label,key),wanted) in enumerate(zip(layout.fields(),expected)):
+        require(scalar(matrix.get((i,0),{}).get('userEnteredValue',{}))==label)
+        cell=matrix.get((i,col),{});raw=cell.get('userEnteredValue',{})
+        value=scalar(cell.get('effectiveValue',raw));effective.append(value)
+        if key not in {4,5,6,'item_count'}:
+            literal=scalar(raw)
+            require(literal==wanted and (type(literal) in {int,float} if type(wanted) in {int,float} else type(literal) is type(wanted)))
+    logical=layout.from_column(effective,entry);wanted=layout.expand(p.make_row(entry),entry)
+    require(all(a==b for i,(a,b) in enumerate(zip(logical,wanted)) if i not in {4,5,6}))
+    register=matrix[layout.manifest()['register_row']-1,col].get('dataValidation',{})
+    require(register.get('condition')==dict(type='BOOLEAN',values=[dict(userEnteredValue='register:'+entry['request_id']),dict(userEnteredValue='ready:'+entry['request_id'])])
+        and register.get('strict') is True)
+    return entry
+
+
+def reconcile_intake(native,record,*,authority,services,bound,port,observe,verify,apply):
+    """Close one proven successful intake; never invoke intake/claim/finish."""
+    before_request=intake_preflight(native,record);before=deepcopy(native.value);raw=native.payload
+    authority.check();entry=verify();require(digest(entry)==record['entry_digest']);services.observe(entry)
+    require(type(bound) is s.SharedSourceBindings and bound._plan()['digest']==record['source_plan_digest'])
+    require(port.lookup_case(record['case_id'],record['request_id'])==entry)
+    evidence=observe();require(set(evidence)==OBSERVATIONS and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in evidence.values()))
+    require(verify()==entry and observe()==evidence and native.transport.read()==raw);authority.check();services.observe(entry)
+    if not apply:return dict(found=1,written=0,needs_review=1,unchanged=0,failure=0)
+    result=deepcopy(before);result.setdefault(INTAKE_HISTORY,{})[digest(record)]=dict(phase='complete',record=deepcopy(record),before_request=before_request,
+        before_native_sha256=sha256(raw).hexdigest(),observations=evidence,
+        receiver_readback=dict(verified=True,entry_digest=record['entry_digest'],request_id=record['request_id'],financial_write_count=0))
+    result['receipt_hosted_v1']['requests'][record['request_id']]['state']='draft'
+    require(len(encoded(result))<=1000000);mark('state_install');native.save(result)
+    require(native.transport.read()==native.payload and verify()==entry and observe()==evidence);authority.check()
+    from .receipt_hosted import ReceiptOwner
+    ReceiptOwner(native).read()
+    return dict(found=1,written=0,needs_review=1,unchanged=0,failure=0)

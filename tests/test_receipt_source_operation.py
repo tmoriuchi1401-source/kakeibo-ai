@@ -96,7 +96,8 @@ def test_existing_operator_actor_attempt_and_scope_boundary_remains_mandatory(fi
 
 
 @pytest.mark.parametrize('apply',[False,True])
-def test_real_parent_receipt_child_and_script_preserve_metadata_only_boundary(monkeypatch,tmp_path,apply):
+@pytest.mark.parametrize('operation',['install','reconcile_intake'])
+def test_real_parent_receipt_child_and_script_preserve_metadata_only_boundary(monkeypatch,tmp_path,apply,operation):
     from unittest.mock import Mock
     from app import production_flow as flow,production_source as source,receipt_hosted as hosted
     from app import receipt_confirmation_production as context,google_clients as clients
@@ -109,7 +110,19 @@ def test_real_parent_receipt_child_and_script_preserve_metadata_only_boundary(mo
     runtime,transport,ai,port,accounting,_,old_parent,service,bound,config,_=rig(monkeypatch)
     manual,*_rest=manual_rig(monkeypatch)
     entry=_rest[6]
-    plan=review_only_plan(runtime,entry)
+    manual_entry=entry;plan=review_only_plan(runtime,manual_entry)
+    if operation=='reconcile_intake':
+        from test_receipt_native_intake_reconciliation import stopped
+        runtime,transport,ai,port,accounting,old_parent,service,bound,record,entry,_=stopped(monkeypatch)
+        plan=review_only_plan(runtime,manual_entry)
+        config=dict(mode='reconcile_intake',record=record,pointer=dict(schema=shared.KEY,native_file_id=bound.native_file_id,digest=bound.expected_digest))
+        from app import receipt_review_column_cutover as column
+        monkeypatch.setattr(column,'read_grid',lambda *_:None)
+        def verify(catalog,grid,current):
+            assert catalog==port.state['cases'] and grid is None and current==record
+            assert port.lookup_case(entry['case_id'],entry['request_id'])==entry
+            return deepcopy(entry)
+        monkeypatch.setattr(op,'verify_intake_view',verify)
     parent=ProductionLedger(MemoryTransport(initial_ledger(old_parent.binding)),old_parent.binding)
     env=dict(runtime.writer.authority.env,GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=plan,review_source_binding_installation=config['record'])),
         RECEIPT_CONFIRMATION_BINDING='synthetic-native-binding',RECEIPT_HOSTED_REVIEW_BINDING='synthetic-owner-binding',
@@ -117,6 +130,8 @@ def test_real_parent_receipt_child_and_script_preserve_metadata_only_boundary(mo
         GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
         MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply' if apply else 'preview')
     env.pop('RECEIPT_PARENT_ATTEMPT',None)
+    if operation=='reconcile_intake':
+        env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(review_only_plan=plan,review_shared_sources=config['pointer'],review_shared_source_intake_reconciliation=record))
     settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',receipt_drive_folder_id=runtime.owner.store.value['manifest']['folder_id'],validate=Mock())
     port.state['config']['folder_id']=settings.receipt_drive_folder_id
     binding=dict(port.status()['binding'])
@@ -151,7 +166,11 @@ def test_real_parent_receipt_child_and_script_preserve_metadata_only_boundary(mo
     assert len(seen)==1 and result['written']==0
     assert parent.transport.read()==before_parent and service.db.rows==before_finance
     assert accounting.calls==ai.analyze_receipt.call_count==0
-    if apply:assert result['source_bindings_installed']==1 and port.calls.count('source_binding_install')==1
+    if operation=='reconcile_intake':
+        if apply:assert runtime.owner.store.value[op.INTAKE_HISTORY][digest(record)]['phase']=='complete'
+        else:assert transport.read()==before_native
+        assert port.calls.count('claim')==0
+    elif apply:assert result['source_bindings_installed']==1 and port.calls.count('source_binding_install')==1
     else:assert transport.read()==before_native and port.calls.count('source_binding_install')==0
 
 

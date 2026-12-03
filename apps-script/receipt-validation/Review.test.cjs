@@ -149,6 +149,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     }
     if(url.startsWith('https://sheets.googleapis.com/v4/spreadsheets/'+config.spreadsheet_id+'?')) {
       restGets++;
+      if(input.read_http_fault)return {getResponseCode:()=>input.read_http_fault,getContentText:()=>JSON.stringify({error:{status:input.read_http_status || 'UNKNOWN',message:'private source and medical values must never escape'}})};
       if(options.method!=='get' || options.followRedirects!==false)throw Error('unsafe read HTTP');
       const query=new URL(url).searchParams,range=query.get('ranges');
       if(columnGrid && range?.startsWith("'確認'!")) {
