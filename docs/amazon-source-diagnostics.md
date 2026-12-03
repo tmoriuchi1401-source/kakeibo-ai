@@ -36,3 +36,34 @@ pending state. An operator may exercise these APIs on memory-only transports and
 run the existing dry runner on a disposable local state copy with GET-only Google
 clients; this is a maintenance Preview, not production recovery or cloud Apply.
 No deployment, release, re-dispatch or schedule activation is authorized by this PR.
+
+## Existing-grant Cloud authentication diagnosis
+
+The December 4 scheduled failure left both parent and native Amazon reservations
+pending before child business writes. Its bounded `clients / OtherError` report
+does not identify the original exception. Independent envelope/revision and
+accounting readback are still required; zero business writes do not authorize a
+release or another Apply.
+
+The existing `amazon-pending-recovery.yml` adds an owner-only
+`auth` mode (`GMAIL_AUTH_READONLY`, no recovery record/capsule). It uses the same
+validated main, first attempt and production concurrency. Only this mutually
+exclusive step receives the existing Gmail grant; recovery steps never receive
+it. The diagnostic uses the existing exact `gmail.readonly` credential parser
+and permits at most one refresh request to the official Google OAuth endpoint.
+It has no mail, Sheets, Drive, durable-state, writer or original access. No
+credential, grant, Secret, file or checkpoint is persisted or replaced.
+
+Output is limited to fixed credential/provider status enums, request/effect
+counts and a digest of the public OAuth client ID. Error descriptions, exception
+text, tokens and HTTP contents are suppressed. An unsuccessful/unknown response
+does not retry. `invalid_grant` alone cannot distinguish expiry, revocation and
+other issuer causes; a successful current check cannot prove the old failure's
+cause. Local and Cloud grants must not be treated as identical without evidence.
+
+The auth mode can run while the existing CORE flag stays ON because it cannot
+enter recovery or a financial path. Previous fixed-run Preview/Release approval,
+capsule, CORE-OFF and evidence checks remain unchanged. This addition grants no
+release authority for the December 4 pending, credential replacement, OAuth
+scope change, financial write or automatic re-dispatch. Production main/SHA
+promotion and the auth-only invocation require their own explicit approval.

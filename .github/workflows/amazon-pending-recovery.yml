@@ -1,12 +1,12 @@
 name: Reconcile fixed Amazon pending state
-run-name: amazon-pending-46166522669-${{ inputs.mode }}-${{ inputs.record_sha256 }}
+run-name: ${{ inputs.mode == 'auth' && format('amazon-auth-readonly-{0}', inputs.expected_sha) || format('amazon-pending-46166522669-{0}-{1}', inputs.mode, inputs.record_sha256) }}
 
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [preview, release]
+        options: [auth, preview, release]
         default: preview
         required: true
       expected_sha:
@@ -16,13 +16,13 @@ on:
       record_sha256:
         description: SHA256 of fresh independently reviewed private evidence
         type: string
-        required: true
+        required: false
       recovery_capsule:
         description: Existing-key encrypted and signed evidence; operation-bound, maximum 900 seconds
         type: string
-        required: true
+        required: false
       confirm:
-        description: RELEASE_AMAZON_PENDING_46166522669 only after separate release approval
+        description: GMAIL_AUTH_READONLY for auth; RELEASE_AMAZON_PENDING_46166522669 only after separate release approval
         type: string
         required: false
 
@@ -47,14 +47,15 @@ jobs:
       github.sha == inputs.expected_sha &&
       github.sha == vars.KAKEIBO_VALIDATED_MAIN_SHA &&
       vars.KAKEIBO_PRODUCTION_ENABLED == 'true' &&
-      vars.KAKEIBO_CORE_SCHEDULE_ENABLED == 'false' &&
+      (inputs.mode == 'auth' || vars.KAKEIBO_CORE_SCHEDULE_ENABLED == 'false') &&
       vars.KAKEIBO_CARD_SCHEDULE_ENABLED == 'true' &&
       vars.KAKEIBO_BANK_SCHEDULE_ENABLED == 'true' &&
       vars.KAKEIBO_SCHEDULE_ENABLED == 'false' &&
       vars.KAKEIBO_LEGACY_DISABLED == 'true' &&
       vars.CATEGORY_BACKFILL_SHEET_RUNNER_ENABLED == 'false' &&
-      ((inputs.mode == 'preview' && inputs.confirm == '') ||
-       (inputs.mode == 'release' && inputs.confirm == 'RELEASE_AMAZON_PENDING_46166522669'))
+      ((inputs.mode == 'auth' && inputs.confirm == 'GMAIL_AUTH_READONLY' && inputs.record_sha256 == '' && inputs.recovery_capsule == '') ||
+       (inputs.mode == 'preview' && inputs.confirm == '' && inputs.record_sha256 != '' && inputs.recovery_capsule != '') ||
+       (inputs.mode == 'release' && inputs.confirm == 'RELEASE_AMAZON_PENDING_46166522669' && inputs.record_sha256 != '' && inputs.recovery_capsule != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -71,6 +72,7 @@ jobs:
       - name: Install existing dependencies
         run: pip install -r requirements.txt
       - name: Preview or release only the two bound Amazon pending markers
+        if: ${{ inputs.mode != 'auth' }}
         env:
           MODE: ${{ inputs.mode }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -96,6 +98,18 @@ jobs:
           KAKEIBO_RUN_LEDGER_FILE_ID: ${{ vars.KAKEIBO_RUN_LEDGER_FILE_ID }}
           KAKEIBO_PROJECTION_FOLDER_ID: ${{ vars.KAKEIBO_PROJECTION_FOLDER_ID }}
         run: python -B -m app.amazon_pending_recovery
+      - name: Diagnose existing Gmail OAuth without mail or state access
+        if: ${{ inputs.mode == 'auth' }}
+        env:
+          MODE: auth
+          CONFIRM: ${{ inputs.confirm }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          KAKEIBO_VALIDATED_MAIN_SHA: ${{ vars.KAKEIBO_VALIDATED_MAIN_SHA }}
+          KAKEIBO_PRODUCTION_ENABLED: ${{ vars.KAKEIBO_PRODUCTION_ENABLED }}
+          KAKEIBO_LEGACY_DISABLED: ${{ vars.KAKEIBO_LEGACY_DISABLED }}
+          GH_TOKEN: ${{ github.token }}
+          GOOGLE_GMAIL_TOKEN_JSON: ${{ secrets.GOOGLE_GMAIL_TOKEN_JSON }}
+        run: python -B -m app.amazon_auth_diagnostic
       - name: Upload safe Preview receipt
         if: ${{ success() && inputs.mode == 'preview' }}
         uses: actions/upload-artifact@v4

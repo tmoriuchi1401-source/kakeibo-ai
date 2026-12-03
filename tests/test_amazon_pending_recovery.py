@@ -416,7 +416,14 @@ def test_workflow_is_manual_main_only_and_has_shared_lock_no_financial_secrets()
     text=(Path(__file__).resolve().parents[1]/recovery.WORKFLOW).read_text()
     assert 'schedule:' not in text and 'workflow_dispatch:' in text and 'default: preview' in text
     assert 'group: kakeibo-production' in text and 'cancel-in-progress: false' in text and 'queue: max' in text
-    assert 'GEMINI_API_KEY' not in text and 'GOOGLE_GMAIL_TOKEN_JSON' not in text
+    assert 'GEMINI_API_KEY' not in text
+    # Gmail auth is isolated to the explicitly selected, state-free diagnostic.
+    import yaml
+    workflow=yaml.safe_load(text)
+    steps=workflow['jobs']['reconcile']['steps']
+    state=next(s for s in steps if s.get('run')=='python -B -m app.amazon_pending_recovery')
+    assert 'GOOGLE_GMAIL_TOKEN_JSON' not in state['env']
+    assert state['if']=="${{ inputs.mode != 'auth' }}"
     assert 'github.run_attempt == 1' in text and "github.ref == 'refs/heads/main'" in text
 
 
