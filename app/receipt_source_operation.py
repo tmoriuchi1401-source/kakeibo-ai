@@ -335,10 +335,23 @@ def verify_intake_view(catalog,grid,record):
         require(type(value) is dict and (not value or len(value)==1 and next(iter(value)) in {'stringValue','numberValue','boolValue'}))
         return next(iter(value.values())) if value else ''
     expected=layout.to_column(p.make_row(entry),entry);effective=[]
+    def effective_value(cell,key):
+        raw=cell.get('userEnteredValue',{})
+        if 'effectiveValue' not in cell and 'formulaValue' in raw and key==5 and entry['kind']=='pdf_accounting' and entry['draft']['amount']=='':
+            keys=[k for _,k in layout.fields()]
+            at=lambda name:'INDEX($'+str(keys.index(name)+1)+':$'+str(keys.index(name)+1)+',1,COLUMN())'
+            # Google omits effectiveValue for this exact generated empty
+            # difference. Do not accept missing numeric results, errors,
+            # arbitrary formulas, or a nonempty paid input as empty strings.
+            formula='=IF('+at('amount')+'="","",'+at('amount')+'-'+at(4)+')'
+            paid=matrix.get((keys.index('amount'),col),{}).get('userEnteredValue',{})
+            require(raw==dict(formulaValue=formula) and scalar(paid)=='')
+            return ''
+        return scalar(cell.get('effectiveValue',raw))
     for i,((label,key),wanted) in enumerate(zip(layout.fields(),expected)):
         require(scalar(matrix.get((i,0),{}).get('userEnteredValue',{}))==label)
         cell=matrix.get((i,col),{});raw=cell.get('userEnteredValue',{})
-        value=scalar(cell.get('effectiveValue',raw));effective.append(value)
+        value=effective_value(cell,key);effective.append(value)
         if key not in {4,5,6,'item_count'}:
             literal=scalar(raw)
             require(literal==wanted and (type(literal) in {int,float} if type(wanted) in {int,float} else type(literal) is type(wanted)))

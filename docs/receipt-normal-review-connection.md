@@ -34,6 +34,19 @@ witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの�
 一般の親子plan、医療/不明のnative質問、境界欠落時のGoogle呼出し前停止を確認する。
 native質問を統合受付へ自動反映する接続は未完成であり、このscan差分だけで旧UIを削除しない。
 
+PDFの商品構造を既存validatorへ渡す際は、`receipt_registered_pdf`が実際のowner RPC、
+同じ固定Script/book/folder binding、Rootの同じ登録requestと凍結snapshot、現在のnative Unit、
+原本metadataを照合する。既存`ConfirmedItems`へ入力検証の証拠を変換し、疑似OIDC、Cloud Runの
+MAC、AI許可、金融grantは生成しない。本人が「原本と全商品を確認」を選び登録した場合だけ、
+既存validatorの限定された商品構造確認を満たす。その他のnative保留条件、数量/追加/除外の
+未対応保留、医療privacyは維持する。検証済みの同じ登録を読取り観測する場合も再claimしない。
+native state/authority/金融writeは0で、記帳接続の完成を意味しない。
+
+PR243の実Google読戻しで確認した、支払額未入力の差額数式のeffectiveValue省略も回帰対象とする。
+同じPDF案件の空の支払入力と、承認済み配置から生成される正確な差額式だけを空文字として読む。
+別の数式、実際の計算エラー、欠落した数値合計・結果、入力0円を空欄として扱わない。
+これは非金融intake照合の読み取り修正であり、UNKNOWN解除や金融再送を許可しない。
+
 未完了：旧planの退役、通常inboxと統合受付の起動接続、native判断/金融適用、通常取引の修正開始導線、
 PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資産削除、iPhone実機、実定期成功。
 登録チェックを入れただけで権限を生成せず、金融write・原本操作・削除は既存承認境界を維持する。

@@ -456,7 +456,12 @@ def register(runtime, rid, state, frozen):
     try:
         if entry['kind']=='legacy_manual' and (runtime.pdf_owner_check is None or runtime.pdf_owner_check(entry['source']) is not True):
             raise StateError('review_purpose_native_unknown_no_retry')
-        validation=runtime.purpose_services.validate(snapshot,entry)
+        from .receipt_hosted_review import OwnerReviewPort
+        if entry['kind']=='pdf_accounting' and type(runtime.review) is OwnerReviewPort:
+            from .receipt_registered_pdf import validate as validate_registered_pdf
+            validation=validate_registered_pdf(runtime,rid,entry,claimed)
+        else:
+            validation=runtime.purpose_services.validate(snapshot,entry)
         runtime.purpose_services.observe(entry)
         result=dict(state=validation['state'],issues=validation['issues'])
     except StateError as error:
