@@ -97,6 +97,7 @@ function manualCancel_(targetId,cancelId,actor) {
     const target=manualRow_(sheet,String(targetId));
     if (!target || JSON.parse(target.values[2]).target) throw new Error('取消対象を確認してください');
     if (target.values[1]==='cancelled') return {id:cancelId,state:'cancelled'};
+    if (!['queued','complete'].includes(String(target.values[1]))) throw new Error('処理結果が不明な受付は照合が必要です');
     const createdAt=new Date().toISOString();
     manualRequireQueue_();
     sheet.appendRow([cancelId,'queued',JSON.stringify({target:targetId,entered_by:actor,

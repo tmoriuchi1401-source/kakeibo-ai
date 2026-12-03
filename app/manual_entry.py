@@ -89,6 +89,8 @@ def execute(db, request_id, *, refresh_projection=lambda: {}, pending_state="dis
             target_num, original = requests[target]
             if "target" in json.loads(original[2]):
                 raise StateError("manual_cancel_chain_invalid")
+            if pending_state == "queued" and original[1] not in {"queued", "complete", "cancelled"}:
+                raise StateError("manual_cancel_reconciliation_required")
             row[1] = "running"
             _update(db, number, row)
             ledger_id = expense_id(target)

@@ -128,6 +128,18 @@ def test_cancel_queued_before_original_never_posts_original():
     assert db.ledger == []
 
 
+@pytest.mark.parametrize('state', ['dispatching','dispatch_failed','running','error'])
+def test_fresh_cancel_cannot_adopt_historical_uncertain_attempt(state):
+    db = FakeDB(); db.add(); db.queue[-1][1] = state
+    before = db.queue[1][:]
+    db.add(CANCEL, {'target': FIRST}); db.queue[-1][1] = 'queued'
+    with pytest.raises(StateError, match='manual_cancel_reconciliation_required'):
+        execute_queue(db, apply=True)
+    assert db.queue[1] == before and db.ledger == []
+    assert db.queue[2][1] == 'error'
+    assert execute_queue(db, apply=True)['manual_cancelled'] == 0
+
+
 def test_queue_changed_snapshot_stops_before_writing():
     db = FakeDB(); db.add(); db.queue[-1][1] = 'queued'
     original = db.get_raw

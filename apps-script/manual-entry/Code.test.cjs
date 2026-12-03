@@ -78,6 +78,12 @@ test('disabled reception rejects new input before append while retaining status'
   h.props.MANUAL_CLOUD_QUEUE_ENABLED='false';assert.equal(h.ctx.manualSubmit(h.input).state,'queued');
   assert.equal(h.ctx.manualStatus(id).state,'queued');assert.equal(h.queue.length,2);
 });
+test('a new cancellation cannot adopt a historical uncertain attempt',()=>{
+  const h=harness(),cancel='12345678-1234-1234-1234-123456789abd';
+  h.ctx.manualSubmit(h.input);h.queue[1][1]='dispatching';
+  assert.throws(()=>h.ctx.manualCancel(id,cancel),/照合/);
+  assert.equal(h.queue.length,2);assert.equal(h.queue[1][1],'dispatching');
+});
 test('unlisted actor cannot enqueue; failure output contains no identity credential',()=>{
   const h=harness({actor:'other@example.test'});
   const result=h.request({action:'submit',input:h.input});assert.equal(result.ok,false);
