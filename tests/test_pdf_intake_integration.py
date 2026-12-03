@@ -80,7 +80,7 @@ def test_changed_source_is_entire_source_gate_not_new_identity():
 def test_no_whole_pdf_fallback_or_schedule_change():
     from pathlib import Path
     scan=Path('app/receipt_confirmation_production.py').read_text('utf8')
-    assert scan.index('if number>1:')<scan.index('owner_route=review.route_owner_intake')
+    assert scan.index('if number>1:')<scan.index('gate=evaluate_receipt_privacy')
     assert "'multipage_sources':multipage_plans" in scan
     wf=Path('.github/workflows/kakeibo-production.yml').read_text('utf8')
     assert "cron: '31 22 * * *'" in wf and 'group: kakeibo-production' in wf

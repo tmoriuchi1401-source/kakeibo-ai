@@ -5,7 +5,11 @@ PR243の固定原本・非金融移行を通常の記帳権限へ拡大しない
 GitHub Cloudの共通lock、native validator/writerを引き継ぐ。
 
 通常接続は金融flagの変更だけでは完成しない。旧2件のreview_only_planが通常inboxを
-歴史folderへ固定しており、通常の確認preflightには旧医療apply・旧UIへのrenderが残る。
+歴史folderへ固定している。本差分では、hosted owner設置済みの通常scanが旧医療apply、
+旧UIの入力読込み・種類回答によるrouting、render、設定更新、旧archiveを呼ばないようにする。
+現在の本番には未反映で、review_only_plan設置中の空scanと旧環境だけの経路は変更しない。
+通常scanは既存bindingと親の一時planを必須とし、欠落・STOP・UNKNOWN・金融ONは停止する。
+新規一般の親子planと、医療/不明の既存native質問を保持し、AI許可や金融権限を発行しない。
 旧plan/UUID/入力/結果を失わず退役させ、実際の親子起動の入口を統合側へ切り替える必要がある。
 旧待機6件とPDFを表示したことは、native判断反映や金融接続の完成を意味しない。
 
@@ -26,6 +30,10 @@ witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの�
 所有権・native current digest・金融実行権限・既存writer intent/readbackの検証を伴う
 接続差分と、実起動構成での検証をまとめてから本番承認を求める。
 
-未完了：旧planの退役、通常inboxの起動接続、native判断/金融適用、通常取引の修正開始導線、
+実行入口を使う合成回帰では、旧医療の確定選択を残したまま金融write/旧画面操作0、
+一般の親子plan、医療/不明のnative質問、境界欠落時のGoogle呼出し前停止を確認する。
+native質問を統合受付へ自動反映する接続は未完成であり、このscan差分だけで旧UIを削除しない。
+
+未完了：旧planの退役、通常inboxと統合受付の起動接続、native判断/金融適用、通常取引の修正開始導線、
 PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資産削除、iPhone実機、実定期成功。
 登録チェックを入れただけで権限を生成せず、金融write・原本操作・削除は既存承認境界を維持する。
