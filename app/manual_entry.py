@@ -1,7 +1,7 @@
 """Post private manual-entry requests through the established ledger writer.
 
-Only a UUID reaches Actions. Inputs stay in the management spreadsheet. The
-workflow shares the production concurrency group with all other ledger jobs.
+Request UUIDs and inputs stay in the management spreadsheet. The existing Cloud
+workflow polls only new queued requests under the shared production lock.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ SHEET = "_手入力受付"
 HEADER = ["request_id", "state", "payload_json", "submitted_at", "expense_id", "message"]
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.I)
 FALLBACK = ("その他", "未分類")
+MAX_QUEUE_BATCH = 10
 
 
 def expense_id(request_id: str) -> str:
@@ -66,14 +67,18 @@ def _payload(raw, categories):
         raise StateError("manual_payload_invalid") from None
 
 
-def execute(db, request_id, *, refresh_projection=lambda: {}):
+def execute(db, request_id, *, refresh_projection=lambda: {}, pending_state="dispatching", expected_row=None):
+    if pending_state not in {"dispatching", "queued"}:
+        raise StateError("manual_pending_state_invalid")
     if not UUID.fullmatch(request_id):
         raise StateError("manual_request_id_invalid")
     requests = _requests(db)
     if request_id not in requests:
         raise StateError("manual_request_missing")
     number, row = requests[request_id]
-    if row[1] != "dispatching":
+    if expected_row is not None and row != expected_row:
+        raise StateError("manual_request_changed")
+    if row[1] != pending_state:
         return {"manual_ignored": 1}
     try:
         payload = json.loads(row[2])
@@ -129,7 +134,7 @@ def execute(db, request_id, *, refresh_projection=lambda: {}):
         return {"manual_posted": 1}
     except Exception:
         # A claimed request may have changed the ledger. Never auto-replay it.
-        if row[1] in {"running", "dispatching"}:
+        if row[1] in {"running", pending_state}:
             row[1], row[5] = "error", "処理状態を確認してください"
             try:
                 _update(db, number, row)
@@ -138,21 +143,70 @@ def execute(db, request_id, *, refresh_projection=lambda: {}):
         raise
 
 
+def execute_queue(db, *, apply=False, refresh_projection=lambda: {}):
+    """Only new queued requests are eligible; historical attempts are never adopted."""
+    requests = _requests(db)
+    selected = sorted(((number, row[:]) for number, row in requests.values() if row[1] == "queued"), key=lambda item: item[0])
+    if any(not UUID.fullmatch(str(row[0])) for _, row in selected):
+        raise StateError("manual_request_id_invalid")
+    if not apply:
+        return {"manual_queued": len(selected), "manual_selected": min(len(selected), MAX_QUEUE_BATCH), "write_requests": 0}
+    counts = {"manual_posted": 0, "manual_cancelled": 0, "manual_ignored": 0}
+    for _, row in selected[:MAX_QUEUE_BATCH]:
+        # A preceding cancellation can legitimately cancel another selected row.
+        # Preserve that result, while rejecting changes to a still queued snapshot.
+        current = _requests(db).get(row[0])
+        if current is None:
+            raise StateError("manual_request_missing")
+        if current[1][1] == "cancelled":
+            if any(current[1][i] != row[i] for i in (0, 2, 3)):
+                raise StateError("manual_request_changed")
+            counts["manual_ignored"] += 1
+            continue
+        result = execute(db, row[0], pending_state="queued", expected_row=row,
+                         refresh_projection=refresh_projection)
+        for key in counts:
+            counts[key] += result.get(key, 0)
+    return counts
+
+
+def queue_boundary(env, head):
+    from .production_flow import verify_execution_boundary
+    verify_execution_boundary(env, head)
+    if (env.get("RUNNER_ENVIRONMENT") != "github-hosted" or env.get("RUNNER_OS") != "Linux"
+            or env.get("GITHUB_RUN_ATTEMPT") != "1"
+            or env.get("GITHUB_WORKFLOW_SHA") != head
+            or env.get("GITHUB_WORKFLOW_REF") != "tmoriuchi1401-source/kakeibo-ai/.github/workflows/manual-entry.yml@refs/heads/main"
+            or env.get("GITHUB_EVENT_NAME") not in {"schedule", "workflow_dispatch"}
+            or env.get("KAKEIBO_MANUAL_QUEUE_MODE") not in {"preview", "apply"}
+            or env.get("KAKEIBO_LEGACY_DISABLED") != "true"
+            or env.get("MANUAL_REQUEST_ID")
+            or env.get("MANUAL_QUEUE_MODE") not in {"preview", "apply"}
+            or (env.get("MANUAL_QUEUE_MODE") == "apply" and env.get("KAKEIBO_MANUAL_QUEUE_MODE") != "apply")
+            or env.get("RUNNER_DEBUG", "0") != "0"
+            or env.get("ACTIONS_STEP_DEBUG") or env.get("ACTIONS_RUNNER_DEBUG")):
+        raise StateError("manual_queue_boundary_required")
+    if env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and (
+            env.get("GITHUB_ACTOR") != "tmoriuchi1401-source"
+            or env.get("GITHUB_TRIGGERING_ACTOR") != "tmoriuchi1401-source"):
+        raise StateError("manual_queue_owner_required")
+
+
 def main():
     import os
     import subprocess
-    from .production_flow import verify_execution_boundary
     from .sheets import SheetsReadPacer
     from .projection_runtime import run_projection
     env = dict(os.environ)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    verify_execution_boundary(env, head)
-    if env.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
-        raise StateError("manual_dispatch_required")
-    pacer = SheetsReadPacer()
-    db = SheetsDB(env["SPREADSHEET_ID"], read_pacer=pacer, read_retry_base=20)
     try:
-        result = execute(db, env.get("MANUAL_REQUEST_ID", ""),
+        queue_boundary(env, head)
+        pacer = SheetsReadPacer()
+        preview = env["MANUAL_QUEUE_MODE"] == "preview"
+        from .google_clients import read_only_sheets_service
+        db = SheetsDB(env["SPREADSHEET_ID"], service=read_only_sheets_service() if preview else None,
+                      read_pacer=pacer, read_retry_base=20)
+        result = execute_queue(db, apply=not preview,
             refresh_projection=lambda: run_projection(env, apply=True, read_pacer=pacer))
         print(json.dumps(result, sort_keys=True))
     except Exception:
