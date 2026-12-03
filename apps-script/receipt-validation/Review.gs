@@ -316,10 +316,10 @@ function receiptReviewRequests_(ports,entries) {
   }
   return rows;
 }
-function receiptReviewSharedPlan_(c) {
+function receiptReviewSharedPlan_(c,override=null) {
   const raw=PropertiesService.getScriptProperties().getProperty('RECEIPT_REVIEW_SHARED_SOURCES_JSON');
-  if(!raw)return null;
-  const config=JSON.parse(raw);
+  if(!raw && !override)return null;
+  const config=override || JSON.parse(raw);
   if(!purposeKeys_(config,['schema','native_file_id','digest']) || config.schema!=='receipt_shared_source_bindings_v1' ||
      !/^[A-Za-z0-9_-]{10,150}$/.test(config.native_file_id || '') || !/^[a-f0-9]{64}$/.test(config.digest || ''))
     throw Error('review_shared_source_binding_changed');
@@ -356,7 +356,13 @@ function receiptReviewSharedPlan_(c) {
       references.add(key);
     });
   });
-  return {root,plan,config};
+  return {root,plan,config,payload_sha256:receiptSheetsHash_(text)};
+}
+function receiptReviewSourceOperatorStatus_() {
+  const props=PropertiesService.getScriptProperties(),raw=props.getProperty('RECEIPT_REVIEW_SHARED_SOURCES_JSON'),peers=props.getProperties();
+  delete peers.RECEIPT_REVIEW_SHARED_SOURCES_JSON;
+  return {schema:'receipt-native-source-operation-v1',pointer:raw?JSON.parse(raw):null,
+    peer_properties_sha256:receiptSheetsHash_(receiptCanonical_(peers))};
 }
 function receiptReviewSharedMetadata_(m) {
   const fail=()=>{throw Error('review_shared_source_binding_changed');};
@@ -551,6 +557,7 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   if(command.action==='status') {
     const shared=receiptReviewSharedPlan_(c);
     return {enabled:c.enabled,ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
+    source_binding_operator:receiptReviewSourceOperatorStatus_(),
     ...(shared?{shared_source_bindings:'native-five-v1',shared_source_binding_digest:shared.plan.digest,shared_source_native_file_id:shared.config.native_file_id}:{}),
     stopped:!!PropertiesService.getScriptProperties().getProperty(REVIEW_STOP),
     case_count:entries.length,request_count:table.length-1,

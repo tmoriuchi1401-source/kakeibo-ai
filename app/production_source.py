@@ -68,8 +68,17 @@ def receipts(settings, *, apply: bool) -> dict:
     db = SheetsDB(settings.spreadsheet_id, service=None if apply and not os.environ.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') else read_only_sheets_service())
     counts = {"found": 0, "written": 0, "needs_review": 0, "unchanged": 0, "failure": 0}
     from .receipt_review_column_cutover import selected_configuration as column_config
+    from .receipt_source_operation import selected_configuration as source_config
+    scan_path=os.environ.get('RECEIPT_SCAN_PLAN')
+    if scan_path and Path(scan_path).exists():
+        marker=json.loads(Path(scan_path).read_bytes()).get('source_operation')
+        if marker is not None:
+            from .receipt_source_operation import SCHEMA as source_schema
+            if marker!=source_schema or source_config(dict(os.environ)) is None:
+                raise ValueError('receipt_review_only_scan_invalid')  # Never fall back to inbox/AI.
     column_preview=not apply and column_config(dict(os.environ)) is not None
-    if apply or column_preview:
+    source_preview=not apply and source_config(dict(os.environ)) is not None
+    if apply or column_preview or source_preview:
         stage = 'receipt_preflight'
         def progress(current, result=None):
             nonlocal stage
@@ -99,7 +108,7 @@ def receipts(settings, *, apply: bool) -> dict:
             if os.environ.get('RECEIPT_CONFIRMATION_BINDING'):
                 if not os.environ.get('RECEIPT_SCAN_PLAN'):raise RuntimeError('receipt_preflight_required')
                 scan_plan=json.loads(Path(os.environ['RECEIPT_SCAN_PLAN']).read_bytes())
-                if column_preview and scan_plan.get('review_only') is not True:
+                if (column_preview or source_preview) and scan_plan.get('review_only') is not True:
                     raise ValueError('receipt_review_only_scan_invalid')
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
                 from .receipt_manual_posting import configuration as manual_posting, run_from_environment as post_manual
@@ -111,6 +120,10 @@ def receipts(settings, *, apply: bool) -> dict:
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')
+                    from .receipt_source_operation import selected_configuration as source_config,run_from_environment as source_operation,SCHEMA as source_schema
+                    if source_config(dict(os.environ)) is not None:
+                        if scan_plan.get('source_operation')!=source_schema:raise ValueError('receipt_review_only_scan_invalid')
+                        return source_operation(settings,dict(os.environ),apply=apply)
                     from .receipt_review_column_cutover import selected_configuration as column_config,run_from_environment as cutover_columns
                     if column_config(dict(os.environ)) is not None:
                         return cutover_columns(settings,dict(os.environ),apply=apply)
@@ -130,7 +143,7 @@ def receipts(settings, *, apply: bool) -> dict:
                         raise ValueError('receipt_review_only_plan_missing')
                     counts.update(review=runtime.process_pending(),needs_review=runtime.last_staged_count)
                     return counts  # No AI client/factory, inbox scan, original action or projection.
-            if column_preview:raise ValueError('receipt_review_only_scan_invalid')
+            if column_preview or source_preview:raise ValueError('receipt_review_only_scan_invalid')
             if os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING') and approved is None:
                 raise ValueError('receipt_preflight_required')
             pipeline = make_receipt_pipeline(settings, db, None)

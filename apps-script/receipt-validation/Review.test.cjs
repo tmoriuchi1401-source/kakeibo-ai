@@ -391,7 +391,8 @@ for(const command of input.commands || []) {
         triggerUid:input.event_trigger || 'synthetic-trigger',
         user:input.editor_missing?undefined:{getEmail:()=>input.editor_override || config.owner_email},
         value:'register:'+command.request_id,oldValue:'ready:'+command.request_id}));
-    } else if(command.action==='start')outputs.push(ctx.receiptReviewStart());
+    } else if(command.action==='source_binding_install')outputs.push(ctx.receiptHostedInstallSourceBindings(command.command));
+    else if(command.action==='start')outputs.push(ctx.receiptReviewStart());
     else if(command.action==='registration_enable')outputs.push(ctx.receiptReviewRegistrationEnable());
     else if(command.action==='registration_disable')outputs.push(ctx.receiptReviewRegistrationDisable());
     else if(command.action==='registration_status')outputs.push(ctx.receiptReviewRegistrationStatus(command.request_id,

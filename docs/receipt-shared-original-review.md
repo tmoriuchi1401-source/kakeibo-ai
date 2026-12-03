@@ -111,3 +111,36 @@ runs can stage the remaining fixed cases without replacing previous drafts.
 No new workflow, tab, store or registration path is added. Installing the fixed
 plan/Script pointer and verifying real Cloud preview are still prerequisites
 under the separate production approval boundary.
+
+## Fixed metadata installation and Cloud preview
+
+The existing manual `drive_receipts` scope selects a temporary fixed installation
+record. It names the existing native store, review book, nine-source plan and
+explicit approval reference. The parent prepares an empty metadata-only scan
+inside the existing common execution lock; only the receipt child retains the
+existing owner token. Ordinary confirmation children receive no owner token,
+and AI, Gmail, banking/card authorities and public summary paths are excluded.
+Preview requires the same parent fingerprint and never begins a financial
+parent ledger entry. Losing the selected config cannot fall back to inbox/AI.
+The receipt-only preview delta is checked by exact reversal to approved main
+PR241; the corresponding bank code-contract addition requires explicit main
+approval without changing banking authority or settings.
+
+Preview resolves every bound native case and round-trips its logical/column
+input, with independent before/after native bytes, accounting values/formulas,
+review grid/catalog, other tabs, original metadata and Script peer properties.
+Installation appends a started evidence record and plan to the existing store,
+then sends exactly one existing-owner Script RPC containing only operation ID,
+native file ID and payload hash. Under ScriptLock the receiver verifies those
+bytes and sets only the source-pointer property. Completion is appended only
+after exact independent readback and unchanged peers. An unknown save/RPC reply
+leaves the started record fenced; there is no retry, rollback or automatic
+pending release. Completed installation history remains valid through normal
+later state changes, while incomplete/malformed records block the receipt owner.
+
+Bounded migration calls existing stage-only intake directly, so an operator run
+does not claim unrelated pending user registrations. Every existing case column
+and request is retained; only newly staged draft requests/columns may be added.
+The temporary migration flag is removed after migration; the fixed read-only
+source pointer is retained. Real installation, deployment and migration remain
+unperformed until their separate production approval.

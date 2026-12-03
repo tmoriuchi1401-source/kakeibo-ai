@@ -19,6 +19,9 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # PR242 Draft: fixed receipt metadata operator preview only. Exact reversal
+    # to approved main241 is checked; no bank/card capability is expanded.
+    '1873ead31e2449e28322bd999b7df4da1379e528718f9fe50cd4ee75709c8d31',
     # Receipt-only column preview; the fixed six-block reversal returns the
     # exact approved main237 flow. No bank/card authority or setting changes.
     'cc7335bd10a2564d43a17bf4fed873d5454f9ab392b0c432e43871e52c29167f',

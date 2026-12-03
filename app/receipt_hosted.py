@@ -31,6 +31,8 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        from .receipt_source_operation import guard_history
+        guard_history(self.store.value)
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
         if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not resolved(self.store.value,k,r) for k,r in cutovers.items()):
