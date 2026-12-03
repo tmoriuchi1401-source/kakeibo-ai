@@ -456,7 +456,7 @@ function receiptHostedPostColumnPDF_(command) {
     if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('pdf_post_native_changed');
     const root=JSON.parse(text),state=root.receipt_hosted_v1,request=state?.requests?.[command.request_id];
     receiptHostedTrace_(action,'read_native_done');
-    if(root.manifest?.owner_email!==c.owner_email || root.manifest?.folder_id!==c.folder_id ||
+    if(root.manifest?.owner_email!==c.owner_email ||
        state?.financial_write_enabled!==false || state.enabled!==true || state.stopped!==false ||
        request?.state!=='complete' || request.phase!=='registration' || request.kind!=='pdf_accounting' ||
        request.result?.state!=='検証済み・未記帳' || request.result.financial_write_count!==0 ||
@@ -491,6 +491,9 @@ function receiptHostedPostColumnPDF_(command) {
     if(intent?.schema!=='receipt-pdf-posting-intent-v1' || intent.native_file_id!==command.file_id ||
        !/^[a-f0-9]{64}$/.test(intent.approval_digest || '') || !same(intent.before_request,base) ||
        plan?.schema!=='receipt-pdf-native-plan-v1' || !same(plan.entry,e) || !same(plan.snapshot,snapshot) ||
+       !plan.review_binding || !same(Object.fromEntries(Object.entries(plan.review_binding).filter(([k])=>k!=='deployment_id')),
+         Object.fromEntries(['script_id','owner_email','spreadsheet_id','folder_id'].map(k=>[k,c[k]]))) ||
+       !/^[A-Za-z0-9_-]{10,150}$/.test(plan.review_binding.deployment_id || '') ||
        plan.source_binding_digest!==shared.plan.digest || plan.unit_id!==e.native_ref.key ||
        plan.confirmation?.actor_id!==receiptSheetsHash_(JSON.stringify(c.owner_email)) ||
        !Array.isArray(before) || before.length!==10 || !same(before.slice(0,7),row.slice(0,7)) ||

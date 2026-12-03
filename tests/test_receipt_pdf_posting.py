@@ -19,9 +19,6 @@ from test_receipt_pdf_review import PDF_RAW
 
 def prepared(monkeypatch,count=38):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
-    from app.receipt_reimport_production import digest as manifest_digest
-    native=runtime.owner.store;root=deepcopy(native.value);root['manifest']['folder_id']=old.state['config']['folder_id']
-    native.expected_digest=manifest_digest(root['manifest']);native.save(root)
     service.read_categories=db.categories
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
     entry=make_pdf_case(service,'pdf_accounting',uid)
@@ -58,6 +55,7 @@ def prepared(monkeypatch,count=38):
     scope=dict(schema=posting.SCHEMA,native_file_id=native.transport.binding.file_id,spreadsheet_id=native.spreadsheet_id,
         entry=entry,request=deepcopy(native.value['receipt_hosted_v1']['requests'][rid]),row=row,effect=posting.effect(bundle['native_plan']),
         registry_binding_digest=digest(service.store.io.config),source_binding_digest=service.shared_sources.expected_digest,
+        review_binding_digest=digest(runtime.review.binding),
         approval_reference='Synthetic one-Unit financial approval',
         not_before=int(time.time())-10,expires_at=int(time.time())+3600)
     return runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope
@@ -119,6 +117,8 @@ def financial_args(monkeypatch,count=38):
 def test_real_column_rpc_native_cas_and_materializer_preserve_zero_result_and_uuid(monkeypatch):
     values,args=financial_args(monkeypatch);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     native=runtime.owner.store;rid=entry['request_id'];before=deepcopy(native.value)
+    assert native.spreadsheet_id!=runtime.review.binding['spreadsheet_id']
+    assert native.value['manifest']['folder_id']!=runtime.review.binding['folder_id']
     assert posting.post(runtime,scope,**args)['written']==1
     request=runtime.owner.read()['requests'][rid];intent=request['posting']
     assert {k:v for k,v in request.items() if k!='posting'}==before['receipt_hosted_v1']['requests'][rid]
@@ -130,6 +130,30 @@ def test_real_column_rpc_native_cas_and_materializer_preserve_zero_result_and_uu
     assert bridge.calls.count('claim')==1
     with pytest.raises(StateError):posting.post(runtime,scope,**args)
     assert len(db.writes)==3
+
+
+def test_healthy_unrelated_ledger_update_does_not_expire_the_fixed_target(monkeypatch):
+    from app.receipt_pipeline import ReceiptPipeline
+    from app.models import ReceiptResult
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    from app.receipt_plan.planning import PlanningDB
+    result=ReceiptResult(date='2025-01-01',merchant='Unrelated routine shop',total=321,payment_method='現金',
+        items=[dict(name='Unrelated routine product',quantity=1,amount=321,major_category='食費',minor_category='食料品')])
+    planning=PlanningDB(db.categories())
+    ReceiptPipeline(planning,None,clock=lambda:'2025-01-01 00:00:00')._materialize_result(result,'synthetic-unrelated-routine-source','',[])
+    for title,row in planning.plan:db.data[title].append(row)
+    before=deepcopy(db.data);db.writes.clear()
+    assert posting.post(runtime,scope,**args)['written']==1
+    for title,rows in before.items():assert db.data[title][:len(rows)]==rows
+    assert len(db.writes)==3
+
+
+def test_receiver_binding_is_part_of_the_fixed_approval_not_only_the_financial_book(monkeypatch):
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    scope['review_binding_digest']='f'*64
+    before=runtime.owner.store.payload
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert runtime.owner.store.payload==before and not db.writes and bridge.calls.count('manual_post')==0
 
 
 @pytest.mark.parametrize('after',[1,2,3])

@@ -46,9 +46,10 @@ def effect(plan):
 def validate_plan(plan):
     from .receipt_purpose_owner import check_request
     require(type(plan) is dict and set(plan)=={'schema','native_file_id','spreadsheet_id','entry','request','row','effect',
-        'registry_binding_digest','source_binding_digest','approval_reference','not_before','expires_at'} and plan['schema']==SCHEMA)
+        'registry_binding_digest','source_binding_digest','review_binding_digest','approval_reference','not_before','expires_at'} and plan['schema']==SCHEMA)
     require(all(type(plan[k]) is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',plan[k]) for k in ('native_file_id','spreadsheet_id'))
-        and _hash(plan['registry_binding_digest']) and _hash(plan['source_binding_digest']) and type(plan['approval_reference']) is str and 1<=len(plan['approval_reference'])<=1000
+        and _hash(plan['registry_binding_digest']) and _hash(plan['source_binding_digest']) and _hash(plan['review_binding_digest'])
+        and type(plan['approval_reference']) is str and 1<=len(plan['approval_reference'])<=1000
         and type(plan['not_before']) is type(plan['expires_at']) is int and 0<plan['not_before']<plan['expires_at']<=plan['not_before']+86400
         and len(encoded(plan))<=180000)
     entry=p.check_case(plan['entry']);request=plan['request'];row=plan['row']
@@ -99,9 +100,13 @@ def check_bundle(plan):
     from .pdf_intake_authority import page_key
     require(type(plan) is dict and set(plan)=={'schema','entry','snapshot','page_key','unit_id','unit_digest','page','native_plan',
         'native_snapshot','confirmation','categories','before_registry_digest','before_ledger_digest','registry_binding_digest','source_binding_digest',
-        'before_financial_digest','before_financial_metadata_digest','digest'}
+        'before_financial_digest','before_financial_metadata_digest','review_binding','digest'}
         and plan['schema']==BUNDLE and plan['digest']==digest({k:v for k,v in plan.items() if k!='digest'}))
     entry=p.check_case(plan['entry']);p.validate_snapshot(plan['snapshot'],entry)
+    receiver=plan['review_binding']
+    require(type(receiver) is dict and set(receiver)=={'script_id','deployment_id','owner_email','spreadsheet_id','folder_id'}
+        and all(type(receiver[k]) is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',receiver[k]) for k in receiver if k!='owner_email')
+        and type(receiver['owner_email']) is str and re.fullmatch(r'[^@\s]+@[^@\s]+',receiver['owner_email']))
     require(entry['kind']=='pdf_accounting' and not entry['hold_reason'] and plan['unit_id']==entry['native_ref']['key']
         and plan['page_key']==page_key(plan['page']) and plan['page']['source']['source_file_id']==entry['source']['source_id']
         and plan['page']['source']['source_content_hash']==entry['source']['sha256']
@@ -208,7 +213,8 @@ def prepare(runtime,entry,*,db,observe_financial):
         native_snapshot=deepcopy(proposal['snapshot']),confirmation=deepcopy(proposal['registration_evidence']['confirmation']),
         categories=deepcopy(categories),before_registry_digest=digest(before),before_ledger_digest=digest(ledger),
         registry_binding_digest=digest(service.store.io.config),source_binding_digest=bound.expected_digest,
-        before_financial_digest=financial['financial_sha256'],before_financial_metadata_digest=financial['financial_metadata_sha256'])
+        before_financial_digest=financial['financial_sha256'],before_financial_metadata_digest=financial['financial_metadata_sha256'],
+        review_binding=deepcopy(runtime.review.binding))
     result['digest']=digest(result);check_bundle(result)
     require(service.store.load()==before and db.categories()==categories and ledger_snapshot(db)==ledger
         and runtime.review.read(rid)==frozen and native.transport.read()==native.payload and observe_financial()==financial)
@@ -246,7 +252,8 @@ def post(runtime,scope,*,db,authority,runner,observe_financial,apply):
     require(port.read(rid)==dict(entry=entry,row=row))
     plan=prepare(runtime,entry,db=db,observe_financial=observe_financial)
     require(effect(plan['native_plan'])==scope['effect'] and plan['registry_binding_digest']==scope['registry_binding_digest']
-        and plan['source_binding_digest']==scope['source_binding_digest'] and runner.store is runtime.purpose_services._get('pdf').store
+        and plan['source_binding_digest']==scope['source_binding_digest'] and digest(plan['review_binding'])==scope['review_binding_digest']
+        and runner.store is runtime.purpose_services._get('pdf').store
         and runner.db is db)
     require(port.post_validated('inspect',rid,scope['native_file_id'],sha256(native.payload).hexdigest())==
         dict(request_id=rid,verified=True,financial_write_count=0))
@@ -356,6 +363,7 @@ class RegisteredPDFExecution:
             and bound.stage_enabled is False and bound.native_file_id==scope['native_file_id']
             and bound.expected_digest==scope['source_binding_digest']==plan['source_binding_digest']
             and scope['registry_binding_digest']==plan['registry_binding_digest'] and scope['entry']==plan['entry']
+            and digest(plan['review_binding'])==scope['review_binding_digest'] and port.binding==plan['review_binding']
             and effect(plan['native_plan'])==scope['effect'] and plan['snapshot']==json.loads(scope['row'][5]))
         self.native,self.scope,self.plan=native,deepcopy(scope),deepcopy(plan)
         self.port,self.bound,self.authority=port,bound,authority
@@ -374,7 +382,7 @@ class RegisteredPDFExecution:
         check_intent(intent,request,self.request_id)
         require(self.plan['confirmation']['actor_id']==digest(self.native.value['manifest']['owner_email']))
         status=self.port.status();binding=getattr(self.port,'binding',None)
-        require(type(binding) is dict and status.get('enabled') is True and status.get('stopped') is False
+        require(type(binding) is dict and binding==self.plan['review_binding'] and status.get('enabled') is True and status.get('stopped') is False
             and status.get('financial_write_count')==0 and supported_status(status)
             and binding['owner_email']==self.native.value['manifest']['owner_email']
             and status.get('binding')=={k:v for k,v in binding.items() if k!='deployment_id'}

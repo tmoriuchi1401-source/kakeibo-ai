@@ -51,7 +51,9 @@ MAC、AI許可、金融grantは生成しない。本人が「原本と全商品�
 旧2案件に対する金融承認をPDFへ流用しない。
 
 固定対象は1案件のcase/source/nativeRef/商品ID/登録UUID/凍結入力/既存の未記帳結果、
-予定明細のdigest・件数・合計、既設9原本planとregistryの接続digest、承認理由と有効期間である。
+予定明細のdigest・件数・合計、既設9原本planとregistry、受信Script/deployment/確認book/folder/ownerの
+接続digest、承認理由と有効期間である。会計bookと確認book、歴史原本folderと現在の受付folderを
+同一と仮定しない。別の既存受信設定へ変わった場合も固定承認対象が変わるため停止する。
 無関係な正常定期処理によるRoot全体や会計全体の更新を承認recordへ固定しない。
 既存の共通Actions lock内で最新の全会計7表・値・数式・表構造とnative registryを読み直し、
 同じ対象と予定内容が一致する場合だけ新しい実行時planに固定する。原本planの再適用はしない。
