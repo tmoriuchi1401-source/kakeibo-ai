@@ -86,3 +86,18 @@ PR243の実Google読戻しで確認した、支払額未入力の差額数式の
 未完了：旧planの退役、通常inboxと統合受付の起動接続、native判断/金融適用、通常取引の修正開始導線、
 PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資産削除、iPhone実機、実定期成功。
 登録チェックを入れただけで権限を生成せず、金融write・原本操作・削除は既存承認境界を維持する。
+
+## COREの実接続確認で検出した診断欠落
+
+main591517aで行った新規の読取り専用CORE previewは、Amazonのclients段階で失敗した。
+会計7表・確認画面・原本参照・親/native状態の独立読戻しは不変で全11親READY、再送0。
+当該Cloudログは`OtherError`/`not_started`で、元の認証・依存例外の種類は未確定である。
+ローカルの旧Gmail認証は`invalid_grant`だが、Cloud Secretとの同一性は未証明であり、
+この結果だけでCloud Secretを置き換えたり、定期設定・scopeを変更したりしない。
+
+既存`SourceDiagnostics`が実際の`GmailPreviewAuthError`を認識せず、既知の安全な
+token状態とprovider error enumも失っていたため、それらだけを既存の子→親診断へ追加した。
+CLIの実client準備から親の失敗集計までを合成回帰で通し、メール・token・provider説明文・
+stderrを公開しないことを確認する。診断はリトライや金融/復旧権限ではない。
+合成CIは実Google認証の有効性を保証しない。本番反映後の新しいGET-only診断と、
+実定期成功の確認は別工程として保持する。旧run・旧金融attemptを再送しない。
