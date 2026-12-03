@@ -121,3 +121,30 @@ def test_independent_google_shapes_preserve_all_inputs_and_reject_cross_case_or_
     if fault is None:assert op.verify_intake_view(catalog,(book,chunks),record)==entry
     else:
         with pytest.raises((StateError,ValueError)):op.verify_intake_view(catalog,(book,chunks),record)
+
+
+def test_existing_registration_maintenance_repairs_only_fixed_native_presentation_and_preserves_all_inputs(monkeypatch):
+    from test_receipt_column_layout import ColumnScriptReview,ordinary
+    from app import receipt_review_cases as general
+    runtime,transport,_,old,_,_,_,_,_=rig(monkeypatch)
+    port=ColumnScriptReview();config=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config.update(old.state['config'])
+    port.state['config']=deepcopy(old.state['config']);port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
+    port.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=old.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']
+    port.bootstrap_transport=transport;port.flags=deepcopy(old.bound_source_flags);runtime.review=port
+    old_case=ordinary(1,source_id='synthetic-retained-general');port.intake(old_case,general.make_row(old_case))
+    assert runtime.process_pending()==0
+    # Reproduce the old renderer's default 100px columns and missing typography.
+    for index in (2,3):port.state['column_column_metadata'][index]['pixelSize']=100
+    for key,cell in port.state['column_cells'].items():
+        if int(key.split(':')[1]) in {3,4}:
+            color=cell.get('userEnteredFormat',{}).get('backgroundColor');cell['userEnteredFormat']={} if color is None else dict(backgroundColor=color)
+    before=deepcopy(port.state);native=transport.read()
+    port.call(dict(action='registration_disable'));port.call(dict(action='registration_enable'))
+    after=port.state
+    assert after['column_grid']==before['column_grid'] and after['cases']==before['cases'] and after['requests']==before['requests']
+    for key,cell in before['column_cells'].items():
+        if key.endswith(':2'):assert after['column_cells'][key]==cell
+        assert {k:v for k,v in after['column_cells'][key].items() if k!='userEnteredFormat'}=={k:v for k,v in cell.items() if k!='userEnteredFormat'}
+    assert all(after['column_column_metadata'][i]['pixelSize']==220 for i in (2,3))
+    assert after['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']=='true' and 'RECEIPT_REVIEW_STOPPED' not in after['properties']
+    assert transport.read()==native
