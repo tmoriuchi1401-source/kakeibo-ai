@@ -79,7 +79,8 @@ def configuration(env):
     value=info.get('review_pdf_posting') if type(info) is dict else None
     if value is None:return None
     require(not any(info.get(k) is not None for k in ('review_manual_posting','review_draft_reconciliation','review_validation_reconciliation',
-        'review_column_cutover','review_shared_source_operation','review_shared_source_intake_reconciliation'))
+        'review_column_cutover','review_column_restore','review_source_binding_installation','review_shared_source_operation',
+        'review_shared_source_intake_reconciliation'))
         and info.get('review_shared_source_migration',False) is False)
     try:
         require(type(value) is dict and set(value)=={'schema','record_b64z','record_digest'} and value['schema']==SCHEMA+'-config'
@@ -113,10 +114,12 @@ def check_bundle(plan):
         and plan['page']['automatic_classification'] not in {'medical','payroll'}
         and plan['page']['human_page_kind'] not in {'medical','payroll'} and plan['page']['clearly_sensitive'] is False
         and (plan['page']['automatic_classification']=='normal' or plan['page']['human_page_kind']=='general_receipt')
+        and not (plan['page']['automatic_classification']=='normal' and plan['page']['human_page_kind']=='unknown')
         and plan['page']['observation_complete'] is True and all(_hash(plan[k]) for k in ('unit_digest','before_registry_digest','before_ledger_digest',
             'registry_binding_digest','source_binding_digest','before_financial_digest','before_financial_metadata_digest')))
     observed=json.loads(entry['native_snapshot_json']);proof=plan['confirmation'];native_snapshot=plan['native_snapshot']
-    require(plan['unit_digest']==observed['unit_digest'] and type(proof) is dict
+    require(plan['page']==observed['page'] and plan['page_key']==observed['page_key']
+        and plan['unit_digest']==observed['unit_digest'] and type(proof) is dict
         and set(proof)=={'request_id','candidate_digest','snapshot_digest','input_digest','identity_digest','actor_id','verified_at','authority_digest'}
         and proof['request_id']==entry['request_id'] and proof['candidate_digest']==observed['items_view']['record_digest']
         and proof['snapshot_digest']==digest(native_snapshot) and all(_hash(proof[k]) for k in ('candidate_digest','snapshot_digest','input_digest','identity_digest','actor_id','authority_digest'))
@@ -180,6 +183,10 @@ def preflight(native,scope):
     require(native.transport.binding.file_id==scope['native_file_id'] and native.spreadsheet_id==scope['spreadsheet_id']
         and state['financial_write_enabled'] is False and state['requests'].get(rid)==scope['request']
         and native.transport.read()==native.payload)
+    source=entry['source'];sid=source['source_id']
+    require(sid not in native.value.get('records',{}) and not any(
+        r.get('source',{}).get('source_id')==sid or r.get('source',{}).get('sha256')==source['sha256']
+        for r in [*state['records'].values(),*native.value.get('confirmation_items',{}).values()]))
     return state
 
 
@@ -191,6 +198,7 @@ def prepare(runtime,entry,*,db,observe_financial):
     from .receipt_plan.planning import check_duplicates
     from .models import ReceiptResult
     from .receipt_hosted import ReceiptOwner
+    from .receipt_hosted_writer import existing_source_owner
     native=runtime.owner.store;ReceiptOwner(native).read();rid=entry['request_id'];frozen=runtime.review.read(rid)
     financial=observe_financial()
     require(financial['financial_sha256']==digest(financial['values']) and financial['financial_metadata_sha256']==digest(financial['metadata']))
@@ -207,6 +215,7 @@ def prepare(runtime,entry,*,db,observe_financial):
     unit=record['units'][observed['unit_id']];proposal=validated['native_proposal'];categories=db.categories();ledger=ledger_snapshot(db)
     require(service.read_categories()==categories and digest(unit)==observed['unit_digest'])
     planned=native_plan(proposal['validation']['parsed'],observed['unit_id'],record['page'],categories,unit['candidate']['prepared_at'])
+    require(not existing_source_owner(db,entry['source']))
     check_duplicates(db,ledger_source_id(observed['unit_id']),ReceiptResult.model_validate(proposal['validation']['parsed']))
     result=dict(schema=BUNDLE,entry=deepcopy(entry),snapshot=json.loads(frozen['row'][5]),page_key=observed['page_key'],
         unit_id=observed['unit_id'],unit_digest=digest(unit),page=deepcopy(record['page']),native_plan=planned,

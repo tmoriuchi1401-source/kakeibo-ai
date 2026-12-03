@@ -156,6 +156,32 @@ def test_receiver_binding_is_part_of_the_fixed_approval_not_only_the_financial_b
     assert runtime.owner.store.payload==before and not db.writes and bridge.calls.count('manual_post')==0
 
 
+@pytest.mark.parametrize('field,value',[('human_page_kind','unknown'),('automatic_reason','Changed evidence')])
+def test_native_page_evidence_cannot_change_under_an_unchanged_unit_or_source(monkeypatch,field,value):
+    from app.pdf_intake_authority import review_identity
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    changed=deepcopy(bundle);changed['page'][field]=value
+    changed['page']['review_identity']=review_identity(changed['page'])
+    changed['digest']=digest({k:v for k,v in changed.items() if k!='digest'})
+    with pytest.raises(StateError):posting.check_bundle(changed)
+    assert not db.writes
+
+
+@pytest.mark.parametrize('key',['review_source_binding_installation','review_column_restore'])
+def test_conflicting_operator_is_not_combined_with_financial_target(monkeypatch,key):
+    *_,scope=prepared(monkeypatch,1)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_pdf_posting=posting.pack_plan(scope),**{key:{'synthetic':'conflict'}})))
+    with pytest.raises(StateError):posting.configuration(env)
+
+
+def test_an_existing_whole_original_receipt_is_not_a_new_native_unit_permission(monkeypatch):
+    values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    db.data['レシート'].append(['R-'+entry['source']['source_id'],'2025-01-01','Previous whole original',100])
+    before=runtime.owner.store.payload
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert runtime.owner.store.payload==before and not db.writes and bridge.calls.count('manual_post')==0
+
+
 @pytest.mark.parametrize('after',[1,2,3])
 def test_lost_append_response_preserves_claim_and_both_fences_without_retry(monkeypatch,after):
     values,args=financial_args(monkeypatch,1);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
