@@ -568,7 +568,8 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   receiptReviewEnabled_(c);
   if(command.action==='intake') {
     const e=receiptReviewCase_(command.entry);let row=command.row;
-    if(e.source && e.schema===PURPOSE_SCHEMA && e.kind.startsWith('pdf_') && receiptReviewSharedPlan_(c))receiptReviewSourceAtRegistration_(e.source,c,e);
+    if(e.source && e.schema===PURPOSE_SCHEMA && (e.kind.startsWith('pdf_') || ['medical','intake'].includes(e.kind)) && receiptReviewSharedPlan_(c))
+      receiptReviewSourceAtRegistration_(e.source,c,e);
     const width=ports.uiWidth?ports.uiWidth():98;
     if(width===112 && e.schema!==PURPOSE_SCHEMA)row=purposeExtendGeneral_(row);
     if(width===REVIEW_COLUMN_LAYOUT.width)row=receiptColumnExpand_(row,e);

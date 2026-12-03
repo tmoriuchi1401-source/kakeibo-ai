@@ -473,6 +473,12 @@ class HostedReceiptPipeline:
         if 'review_only_plan' in state:
             from .receipt_purpose_owner import stage_review_only_plan
             self.last_staged_count = stage_review_only_plan(self)
+        from .receipt_purpose_owner import NativePurposeServices
+        from .receipt_shared_sources import SharedSourceBindings
+        bound=self.purpose_services._get('sources') if type(self.purpose_services) is NativePurposeServices else None
+        if type(bound) is SharedSourceBindings and bound.stage_enabled:
+            from .receipt_native_migration import stage_bound
+            self.last_staged_count+=stage_bound(self,bound)
         if self.review is None:
             if any(r['state'] == 'review' for r in state['records'].values()):
                 raise StateError('receipt_hosted_pat_free_review_connection_required')

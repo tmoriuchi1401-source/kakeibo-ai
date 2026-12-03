@@ -93,3 +93,21 @@ financial or source-action authority. Native PDF Unit posting-proof/writer conne
 installation of the fixed old/current metadata bindings and migration,
 normal routing, device acceptance and legacy retirement remain unfinished.
 The five-source connection is not evidence of those completions.
+
+## Bounded native staging in the existing Cloud receipt path
+
+The separately selected migration flag uses the existing metadata-only receipt
+worker and common lock. It applies only to a new manual receipt Apply attempt;
+it cannot intercept a normal schedule or enable financial Apply. All fixed
+native references and legacy unsent cells are checked before the first write.
+Missing or changed old inputs stop staging rather than being overwritten from
+the saved native snapshot. Medical and intake questions have priority.
+
+Each run stages at most two new native cases via the existing owner/Script
+intake, leaving the new checkboxes untouched. Completed Units are retained in
+their original history. Existing case requests, UUIDs and rearm history are
+reused; an existing started request still blocks reopening the owner. Following
+runs can stage the remaining fixed cases without replacing previous drafts.
+No new workflow, tab, store or registration path is added. Installing the fixed
+plan/Script pointer and verifying real Cloud preview are still prerequisites
+under the separate production approval boundary.

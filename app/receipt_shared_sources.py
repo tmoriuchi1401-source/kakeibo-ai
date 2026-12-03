@@ -78,11 +78,12 @@ def validate_plan(plan,actor_email,service_account_email):
 
 
 class SharedSourceBindings:
-    def __init__(self,*,read_installed,expected_digest,actor_email,service_account_email,read_identities,owner_metadata,sa_metadata,native_file_id=None):
+    def __init__(self,*,read_installed,expected_digest,actor_email,service_account_email,read_identities,owner_metadata,sa_metadata,native_file_id=None,stage_enabled=False):
         self.read_installed=read_installed;self.expected_digest=expected_digest
         self.actor_email,self.service_account_email=actor_email,service_account_email
         self.read_identities,self.owner_metadata,self.sa_metadata=read_identities,owner_metadata,sa_metadata
         self.native_file_id=native_file_id
+        require(type(stage_enabled) is bool);self.stage_enabled=stage_enabled
         self._plan()
 
     def _plan(self):
@@ -140,8 +141,13 @@ def open_existing(env,settings):
     if not raw:return None
     try:
         info=json.loads(raw);require(type(info) is dict)
+        stage_requested=info.get('review_shared_source_migration',False);require(type(stage_requested) is bool)
         config=info.get('review_shared_sources')
-        if config is None:return None
+        if config is None:
+            require(not stage_requested);return None
+        stage_enabled=(stage_requested and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch'
+            and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE')=='apply'
+            and env.get('GITHUB_RUN_ATTEMPT')=='1' and env.get('RUNNER_DEBUG')!='1')
         require(type(config) is dict and set(config)=={'schema','native_file_id','digest'} and config['schema']==KEY
             and type(config['native_file_id']) is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',config['native_file_id'])
             and type(config['digest']) is str and re.fullmatch('[a-f0-9]{64}',config['digest']))
@@ -178,4 +184,4 @@ def open_existing(env,settings):
         require(response.status_code==200);return response.json()
     return SharedSourceBindings(read_installed=installed,expected_digest=config['digest'],actor_email=native.value['manifest']['owner_email'],
         service_account_email=plan['service_account_email'],read_identities=identities,owner_metadata=owner_metadata,
-        sa_metadata=lambda sid:reader.files().get(fileId=sid,fields=FIELDS).execute(num_retries=0),native_file_id=native.transport.binding.file_id)
+        sa_metadata=lambda sid:reader.files().get(fileId=sid,fields=FIELDS).execute(num_retries=0),native_file_id=native.transport.binding.file_id,stage_enabled=stage_enabled)

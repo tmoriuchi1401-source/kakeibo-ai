@@ -57,12 +57,13 @@ def owned_rig(monkeypatch,kind):
     port.state['config']={'owner_email':ACTOR,'folder_id':'different-current-inbox-folder'}
     port.state.setdefault('properties',{})['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=json.dumps(dict(schema=shared.KEY,native_file_id=transport.binding.file_id,digest=plan['digest']))
     port.bootstrap_transport=transport;original_call=port.call
-    flags=dict(drive_metadata_by_id={b['metadata']['id']:b['metadata'] for b in shared.all_bindings(plan)})
+    flags=dict(drive_metadata_by_id={b['metadata']['id']:deepcopy(b['metadata']) for b in shared.all_bindings(plan)})
     def call(command):
         port.state.update(deepcopy(flags))
         try:return original_call(command)
         finally:port.state.update(deepcopy(flags))
     port.call=call
+    port.bound_source_flags=flags
     return runtime,transport,ai,port,accounting,args,parent,service,entry,key,bindings
 
 
@@ -228,3 +229,16 @@ def test_owned_history_binding_never_becomes_general_owner_or_folder_admission(m
     before=deepcopy(runtime.owner.store.value)
     with pytest.raises(StateError):runtime.stage_native(entry)
     assert runtime.owner.store.value==before and port.calls.count('intake')==0
+
+
+def test_script_rechecks_owned_source_before_ui_write_and_unknown_is_never_replayed(monkeypatch):
+    runtime,transport,ai,port,accounting,args,parent,service,entry,key,_=owned_rig(monkeypatch,'medical')
+    before=deepcopy((service.items,service.db.rows,parent.value));status=port.status
+    def drift_after_capability_check():
+        result=status();port.bound_source_flags['drive_metadata_by_id'][entry['source']['source_id']]['version']='999';return result
+    port.status=drift_after_capability_check
+    with pytest.raises(StateError):runtime.stage_native(entry)
+    assert len(port.state['cases'])==1 and port.calls.count('intake')==1  # Header only; no appended case.
+    assert runtime.owner.store.value['receipt_hosted_v1']['requests'][entry['request_id']]['state']=='started'
+    with pytest.raises(StateError,match='unknown_no_retry'):restored(runtime,transport,args)
+    assert (service.items,service.db.rows,parent.value)==before and ai.analyze_receipt.call_count==accounting.calls==0
