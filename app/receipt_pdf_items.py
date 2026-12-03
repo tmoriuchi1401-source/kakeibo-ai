@@ -21,9 +21,11 @@ def project(unit_id,unit):
     if not candidate or not candidate.get('record'):raise ValueError('pdf_native_items_required')
     record=native.validate(candidate['record'])
     if record['legacy']['identity']['receipt_unit_id']!=unit_id:raise StateError('review_purpose_native_snapshot_changed')
-    if (unit.get('status') in TERMINAL or unit.get('intent') is not None or unit.get('readback') is not None
-            or unit.get('posting_authority') is not None or candidate.get('posting') is not None):
+    if unit.get('status') in TERMINAL:raise StateError('review_purpose_native_terminal')
+    if unit.get('intent') is not None or unit.get('readback') is not None:
         raise StateError('review_purpose_native_unknown_no_retry')
+    if unit.get('posting_authority') is not None or candidate.get('posting') is not None:
+        raise StateError('review_purpose_native_existing_confirmation')
     count=len(record['items'])
     if not 1<=count<=MAX_ITEMS:raise ValueError('pdf_native_item_capacity')
     cells=[]

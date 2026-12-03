@@ -123,6 +123,13 @@ Existing sensitive/network-denial, writer/state and subsystem regressions remain
 Implementation and limitations: [Issue #207 implementation record](issue-207-implementation.md).
 Subsequent adapter evidence and activation conditions:
 [PR #208 connection results](receipt-hosted-connection.md).
+Fixed shared/owned historical-source metadata observation and its validation-only
+native adapters are described in [unified legacy-source review](receipt-shared-original-review.md).
+Those fixed references distinguish original ownership from the existing execution
+actor and Sheet editor. They grant no AI, financial, source-action, new-editor or
+ordinary-inbox authority; deployment, installation and migration stay separately
+approved. The mutation owner's started/UNKNOWN fences remain mandatory even
+when a metadata observer reads its own in-flight request.
 Existing cash/category PAT migration and receipt-buyback income reconciliation
 are separate changes. Their known violations do not become approved exceptions.
 Production remains **NO-GO** until the implemented native financial adapter and

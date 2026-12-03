@@ -5,6 +5,13 @@ original metadata and existing user ACL. A separately installed, self-hashed
 plan in the existing private receipt store binds exactly five originals to
 native namespace/key/snapshot/source digests and fixed metadata evidence.
 Only the existing owner configuration and Script property may select that plan.
+The same typed plan can additionally bind exactly four already owned legacy
+originals, limited to existing receipt-confirmation native references. Those
+four must still be owned by the execution actor and already shared with the
+same service account. All six legacy questions were independently found outside
+the Script's current folder; changing a global folder or fixing only the five
+foreign originals would leave the owned questions broken. The optional four
+bindings solve that same historical-reference problem without general admission.
 No source IDs, people, credentials or real inputs are committed here.
 
 The binding preserves source ownership. The original owner, existing execution
@@ -20,6 +27,14 @@ plan readback between observations. A stale version may be explicitly bound to
 an approved current provider version without rewriting its old native source,
 key or history. The bound evidence is not a generic foreign-owner exception.
 Missing configuration leaves ordinary inbox/owner checks unchanged.
+
+The fully manual medical adapter uses the fixed owned medical reference only.
+Both validators independently bind the current provider version to the
+unchanged old native key/source/hash/input snapshot. The real current version
+is never rewritten as the saved version to satisfy an equality check. The
+normal medical verifier is unchanged when no such exact plan is configured.
+Foreign metadata bindings cannot enter this owned-medical path. No medical
+original bytes or AI client are opened by the adapter.
 
 The Script advertises its actual binding digest and native file ID. Backend
 intake checks those before saving a started request. The Script independently
@@ -66,11 +81,15 @@ item aggregation, scalar-total substitute or confirmation-proof minting occurs.
 Quantity changes, item addition/exclusion and allocation changes remain held
 until the existing native validator supports them. Validation-only registration
 does not issue the separately authenticated native posting proof or call Apply.
+An existing three-item Unit has a saved input preparation but no confirmation
+request, posting authority or financial intent. It is held for retained-input
+reconciliation, not labelled UNKNOWN or silently cleared. Completed Units are
+identified from their old native history and cannot be registered again.
 
 Main/validated promotion, existing Script deployment, pointer/plan installation
 and real migration remain separately approved production changes. Neither kind
 nor PDF structure/metadata validation applies native proposals or grants AI,
 financial or source-action authority. Native PDF Unit posting-proof/writer connection,
-legacy medical version reconciliation, remaining owned intake version holds,
+installation of the fixed old/current metadata bindings and migration,
 normal routing, device acceptance and legacy retirement remain unfinished.
 The five-source connection is not evidence of those completions.

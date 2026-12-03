@@ -77,6 +77,14 @@ def test_claimed_unit_stays_fenced_and_hold_does_not_mint_confirmation_proof():
     with pytest.raises(StateError,match='unknown_no_retry'):codec.project(uid,unit)
 
 
+def test_preparation_without_claim_is_not_reported_as_unknown_or_silently_replaced():
+    runner,key,uid,db=rig(item_count=3);unit=runner.store.load()['pages'][key]['units'][uid]
+    unit['candidate']['posting']={'snapshot':{'old':'retained'},'parsed':{},'plan_digest':'a'*64,'unit_binding':{}}
+    before=deepcopy(unit)
+    with pytest.raises(StateError,match='existing_confirmation'):codec.project(uid,unit)
+    assert unit==before and unit['intent'] is None and unit['posting_authority'] is None
+
+
 @pytest.mark.parametrize('count',[1,8,9,38,40,41])
 def test_actual_column_script_registration_uses_complete_native_unit_and_same_result(monkeypatch,count):
     from app.receipt_purpose_owner import make_pdf_case

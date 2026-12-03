@@ -41,6 +41,12 @@ def test_exact_original_native_and_existing_two_readers_return_no_authority_or_s
     assert (plan,source,ref)==before
 
 
+def test_fixed_foreign_source_cannot_enter_the_owned_legacy_medical_path():
+    service,_,source,ref,owner,reader,_=fixture()
+    with pytest.raises(StateError):service.verify_medical(ref,source)
+    assert owner.call_count==reader.call_count==0
+
+
 @pytest.mark.parametrize('change',['file','hash','native_key','snapshot','native_version','uninstalled'])
 def test_unbound_file_or_native_snapshot_is_denied_before_any_provider_metadata_read(change):
     service,plan,source,ref,owner,reader,_=fixture()

@@ -17,6 +17,8 @@ const PURPOSE_KINDS={medical:['医療','ACCOUNTING_POST','receipt_confirmation',
 function purposeHoldLabel_(reason) {
   if(reason==='native_pdf_unit_item_capacity')return 'PDFの商品数が上限'+REVIEW_COLUMN_LAYOUT.max_items+'件を超過。欠落・集約・部分記帳せず保留（登録不可）';
   if(reason==='native_pdf_sensitive_manual_connection_required')return '医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）';
+  if(reason==='native_pdf_native_complete')return '旧履歴では処理完了。再登録せず保持（登録不可）';
+  if(reason==='native_pdf_existing_confirmation_hold')return '保存済み入力・確認準備との照合待ち。旧履歴を保持（登録不可）';
   if(reason.startsWith('LEGACY_UNMAPPED_HOLD'))return 'LEGACY_UNMAPPED_HOLD：原本版・候補の対応確認待ち（登録不可）';
   return {native_pending_unknown_no_retry:'旧処理の結果不明・再送禁止（登録不可）',
     native_source_revision_hold:'原本版が変わったため保留（登録不可）',

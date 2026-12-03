@@ -18,6 +18,54 @@ from test_receipt_purpose_owner import register
 from test_receipt_hosted import restored
 
 
+def owned_rig(monkeypatch,kind):
+    from app.receipt_confirmation import ReceiptConfirmation,review_id
+    from app.receipt_intake_review import IntakeReviews
+    from test_receipt_purpose_owner import rig as native_rig
+    runtime,transport,ai,port,accounting,args,parent,_,medical,_=native_rig(monkeypatch,'medical')
+    value=deepcopy(runtime.owner.store.value);value['manifest']['owner_email']=ACTOR
+    key=next(iter(value['confirmation_items']));item=value['confirmation_items'][key]
+    if kind=='intake':
+        value['confirmation_items'].pop(key);item.update(kind='intake',inputs=['']*7+['一般の買物'],gate={'classification':'unknown'})
+        key=review_id('intake',item['source']);value['confirmation_items'][key]=item
+    runtime.owner.store.expected_digest=manifest_digest(value['manifest']);runtime.owner.store.save(value)
+    transport.binding=SimpleNamespace(file_id='existing-owned-synthetic-native')
+    _,plan,_,_,_,_,_=fixture()
+    owned=[]
+    for i in range(4):
+        source=item['source'] if i==0 else dict(source_id='owned-synthetic-source-'+str(i),sha256=str(i)*64,version='1',mime_type='application/pdf')
+        metadata=dict(id=source['source_id'],sha256Checksum=source['sha256'],mimeType=source['mime_type'],version='17',
+            parents=['historical-owned-original-folder'],trashed=False,size='123',owners=[dict(emailAddress=ACTOR)],
+            permissions=[dict(type='user',emailAddress=ACTOR,role='owner'),dict(type='user',emailAddress=SA,role='writer')])
+        owned.append(dict(metadata=shared.metadata(metadata),evidence_digest='e'*64,native_refs=[dict(namespace='receipt_confirmation',
+            key=key if i==0 else 'existing-owned-key-'+str(i),snapshot_digest=digest(item) if i==0 else str(i)*64,source_digest=digest(source))]))
+    plan['owned_bindings']=owned;plan.pop('digest');plan['digest']=digest(plan)
+    value=deepcopy(runtime.owner.store.value);value[shared.KEY]=plan;runtime.owner.store.save(value)
+    def metadata(sid):return deepcopy(next(b['metadata'] for b in shared.all_bindings(plan) if b['metadata']['id']==sid))
+    bindings=shared.SharedSourceBindings(read_installed=lambda:json.loads(transport.read())[shared.KEY],expected_digest=plan['digest'],
+        actor_email=ACTOR,service_account_email=SA,read_identities=lambda:dict(actor_email=ACTOR,service_account_email=SA),
+        owner_metadata=metadata,sa_metadata=metadata,native_file_id=transport.binding.file_id)
+    def forbidden(*_):pytest.fail('fixed historical source must not fall back to inbox or original-byte reader')
+    service=ReceiptConfirmation(runtime.owner.store,medical.db,forbidden)
+    if kind=='medical':
+        entry=purposes.make_medical_case(service,key,source_binding=bindings)
+        services=NativePurposeServices(medical=service,sources=bindings)
+    else:
+        intake=IntakeReviews(service,shared_sources=bindings);entry=intake.make_case(key)
+        services=NativePurposeServices(intake=intake)
+    runtime.purpose_services=services;args['purpose_services']=services
+    port.state['config']={'owner_email':ACTOR,'folder_id':'different-current-inbox-folder'}
+    port.state.setdefault('properties',{})['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=json.dumps(dict(schema=shared.KEY,native_file_id=transport.binding.file_id,digest=plan['digest']))
+    port.bootstrap_transport=transport;original_call=port.call
+    flags=dict(drive_metadata_by_id={b['metadata']['id']:b['metadata'] for b in shared.all_bindings(plan)})
+    def call(command):
+        port.state.update(deepcopy(flags))
+        try:return original_call(command)
+        finally:port.state.update(deepcopy(flags))
+    port.call=call
+    return runtime,transport,ai,port,accounting,args,parent,service,entry,key,bindings
+
+
 def rig(monkeypatch,kind='pdf_metadata'):
     runtime,transport,ai,port,accounting,args,parent,old,original,db,meta=setup_pdf(monkeypatch,kind)
     metadata=deepcopy(meta);metadata['owners']=[dict(emailAddress=OWNER)]
@@ -150,3 +198,33 @@ def test_real_binding_opener_can_observe_its_inflight_request_without_reopening_
     assert proof['financial_authority'] is proof['ai_authority'] is False
     assert transport.read()==before
     with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(native)
+
+
+@pytest.mark.parametrize('kind',['medical','intake'])
+def test_owned_historical_folder_and_version_are_exactly_bound_without_changing_original_or_native_identity(monkeypatch,kind):
+    runtime,transport,ai,port,accounting,args,parent,service,entry,key,bindings=owned_rig(monkeypatch,kind)
+    before=deepcopy((service.items,service.db.rows,parent.value))
+    assert entry['source']['version']=='17' and service.items[key]['source']['version']=='1'
+    assert entry['native_ref']['key']==key and entry['source']['classification']==('medical' if kind=='medical' else 'unknown')
+    runtime.stage_native(entry)
+    values=(dict(date='2026-01-02',merchant='Synthetic manual clinic',amount=100,category='医療・保険｜病院',payment='現金') if kind=='medical'
+        else dict(action='種類を確認',kind='医療'))
+    rid=register(port,entry,values);result=restored(runtime,transport,args).register(rid)
+    assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0
+    assert port.call(dict(action='registration_status',request_id=rid,verify_source=True))['source_verified']
+    assert (service.items,service.db.rows,parent.value)==before
+    assert ai.analyze_receipt.call_count==accounting.calls==0 and not service.db.writes
+
+
+@pytest.mark.parametrize('change',['owned_count','owner','namespace','duplicate'])
+def test_owned_history_binding_never_becomes_general_owner_or_folder_admission(monkeypatch,change):
+    runtime,_,_,port,_,_,_,_,entry,_,_=owned_rig(monkeypatch,'medical')
+    value=deepcopy(runtime.owner.store.value);plan=value[shared.KEY]
+    if change=='owned_count':plan['owned_bindings'].pop()
+    if change=='owner':plan['owned_bindings'][0]['metadata']['owners']=[dict(emailAddress=OWNER)]
+    if change=='namespace':plan['owned_bindings'][0]['native_refs'][0]['namespace']='pdf_registry'
+    if change=='duplicate':plan['owned_bindings'][1]=deepcopy(plan['owned_bindings'][0])
+    plan.pop('digest');plan['digest']=digest(plan);runtime.owner.store.save(value)
+    before=deepcopy(runtime.owner.store.value)
+    with pytest.raises(StateError):runtime.stage_native(entry)
+    assert runtime.owner.store.value==before and port.calls.count('intake')==0

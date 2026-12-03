@@ -232,6 +232,9 @@ UI adapterは既存のlogical field・validator・writer・purpose・金融境�
 別所有者の既存5原本は、既存owner OAuthとサービスアカウントの独立したmetadata照合と、
 既存private storeの固定参照計画を使用する。原本所有者を操作actorと同一視しない。
 共有済みであることだけでは登録actorや金融権限を増やさず、通常inboxの所有権guardは変更しない。
+旧6件は全件が現在のScript受付folder外であるため、同じ固定参照計画に本人所有4原本を
+限定して対応させる。本人所有条件・既存SA共有を維持し、既存native key/hash/入力/旧版を保持する。
+医療の現版との対応も固定証拠で検証し、版番号の偽装や新しいnative keyへの再発行を行わない。
 実装と読取り検証は本番plan設置・Script配備・旧案件移行の承認を代替しない。
 詳細と未接続部分は[共有原本・旧種類受付の接続](receipt-shared-original-review.md)に保持する。
 

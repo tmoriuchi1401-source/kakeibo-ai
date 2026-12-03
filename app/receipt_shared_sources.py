@@ -23,14 +23,14 @@ def metadata(value):
     try:
         required={'id','mimeType','parents','version','trashed','size','sha256Checksum','owners','permissions'}
         require(type(value) is dict and required<=value.keys() and value['trashed'] is False)
-        require(re.fullmatch('[A-Za-z0-9_-]{10,150}',value['id']) and value['mimeType']=='application/pdf'
+        require(re.fullmatch('[A-Za-z0-9_-]{10,150}',value['id']) and value['mimeType'] in {'application/pdf','image/png','image/jpeg','image/heic','image/heif'}
             and re.fullmatch('[1-9][0-9]*',value['version']) and re.fullmatch('[a-f0-9]{64}',value['sha256Checksum'])
             and re.fullmatch('[1-9][0-9]*',value['size']) and int(value['size'])<=50*1024*1024
             and type(value['parents']) is list and len(value['parents'])==1
             and re.fullmatch('[A-Za-z0-9_-]{10,150}',value['parents'][0])
             and type(value['owners']) is list and len(value['owners'])==1
             and set(value['owners'][0])=={'emailAddress'})
-        permissions=value['permissions'];require(type(permissions) is list and 3<=len(permissions)<=20)
+        permissions=value['permissions'];require(type(permissions) is list and 2<=len(permissions)<=20)
         roles=[]
         for permission in permissions:
             require(type(permission) is dict and permission.get('type')=='user' and permission.get('deleted',False) is False
@@ -43,26 +43,34 @@ def metadata(value):
     except (ValueError,TypeError,KeyError):raise StateError('review_shared_source_binding_changed') from None
 
 
+def all_bindings(plan):
+    return plan['bindings']+plan.get('owned_bindings',[])
+
+
 def validate_plan(plan,actor_email,service_account_email):
     try:
-        require(type(plan) is dict and set(plan)=={'schema','actor_email','service_account_email','bindings','digest'}
+        keys={'schema','actor_email','service_account_email','bindings','digest'}
+        require(type(plan) is dict and set(plan) in (keys,keys|{'owned_bindings'})
             and plan['schema']==KEY and plan['actor_email']==actor_email and plan['service_account_email']==service_account_email
             and actor_email!=service_account_email and all(type(x) is str and re.fullmatch(r'[^@\s]+@[^@\s]+',x)
                 for x in (actor_email,service_account_email))
             and plan['digest']==digest({k:v for k,v in plan.items() if k!='digest'})
             and type(plan['bindings']) is list and len(plan['bindings'])==5)
+        require('owned_bindings' not in plan or type(plan['owned_bindings']) is list and len(plan['owned_bindings'])==4)
         sources=set();refs=set()
-        for binding in plan['bindings']:
+        for number,binding in enumerate(all_bindings(plan)):
             require(type(binding) is dict and set(binding)=={'metadata','native_refs','evidence_digest'})
             observed=metadata(binding['metadata']);require(observed==binding['metadata']
                 and type(binding['evidence_digest']) is str and re.fullmatch('[a-f0-9]{64}',binding['evidence_digest'])
-                and observed['owners'][0]['emailAddress']!=actor_email
-                and all(any(p['emailAddress']==mail and p['role']=='writer' for p in observed['permissions']) for mail in (actor_email,service_account_email)))
+                and (observed['owners'][0]['emailAddress']!=actor_email and observed['mimeType']=='application/pdf' if number<5 else observed['owners'][0]['emailAddress']==actor_email)
+                and all(any(p['emailAddress']==mail and p['role']==role for p in observed['permissions']) for mail,role in
+                    ((actor_email,'writer' if number<5 else 'owner'),(service_account_email,'writer'))))
             sid=observed['id'];require(sid not in sources);sources.add(sid)
             require(type(binding['native_refs']) is list and 1<=len(binding['native_refs'])<=128)
             for ref in binding['native_refs']:
                 require(type(ref) is dict and set(ref)=={'namespace','key','snapshot_digest','source_digest'}
                     and ref['namespace'] in {'receipt_confirmation','pdf_registry'} and type(ref['key']) is str and 1<=len(ref['key'])<=500
+                    and (number<5 or ref['namespace']=='receipt_confirmation')
                     and all(type(ref[k]) is str and re.fullmatch('[a-f0-9]{64}',ref[k]) for k in ('snapshot_digest','source_digest')))
                 identity=(ref['namespace'],ref['key']);require(identity not in refs);refs.add(identity)
     except (ValueError,TypeError,KeyError):raise StateError('review_shared_source_binding_changed') from None
@@ -83,7 +91,7 @@ class SharedSourceBindings:
         return plan
 
     def contains_source(self,source_id):
-        return any(binding['metadata']['id']==source_id for binding in self._plan()['bindings'])
+        return any(binding['metadata']['id']==source_id for binding in all_bindings(self._plan()))
 
     def receiver_binding(self):
         if type(self.native_file_id) is not str or not re.fullmatch('[A-Za-z0-9_-]{10,150}',self.native_file_id):
@@ -91,10 +99,18 @@ class SharedSourceBindings:
         return dict(shared_source_bindings='native-five-v1',shared_source_binding_digest=self.expected_digest,
             shared_source_native_file_id=self.native_file_id)
 
+    def verify_medical(self,native_ref,native_source):
+        # This rollout binds only the existing owner's fixed legacy medical
+        # item. A foreign source's metadata permission cannot enter this path.
+        require(type(native_ref) is dict and native_ref.get('namespace')=='receipt_confirmation'
+            and any(b['metadata']['id']==native_source.get('source_id') for b in self._plan().get('owned_bindings',[])))
+        proof=self.verify(native_ref,native_source);proof['source']['classification']='medical'
+        return proof
+
     def verify(self,native_ref,native_source,*,first_observation=None):
         plan=self._plan()
         require(type(native_ref) is dict and set(native_ref)=={'namespace','key','snapshot_digest'} and type(native_source) is dict)
-        matches=[binding for binding in plan['bindings'] if any(all(ref[k]==native_ref[k] for k in native_ref)
+        matches=[binding for binding in all_bindings(plan) if any(all(ref[k]==native_ref[k] for k in native_ref)
             and ref['source_digest']==digest(native_source) for ref in binding['native_refs'])]
         require(len(matches)==1);binding=matches[0];expected=binding['metadata'];sid=expected['id']
         require((native_source.get('source_id') or native_source.get('source_file_id'))==sid
@@ -110,7 +126,7 @@ class SharedSourceBindings:
             require(metadata(self.owner_metadata(sid))==expected and metadata(self.sa_metadata(sid))==expected)
             require(self._plan()==plan)
         classification='medical' if native_source.get('classification')=='medical' else 'unknown'
-        return dict(source=dict(source_id=sid,version=expected['version'],sha256=expected['sha256Checksum'],mime_type='application/pdf',classification=classification),
+        return dict(source=dict(source_id=sid,version=expected['version'],sha256=expected['sha256Checksum'],mime_type=expected['mimeType'],classification=classification),
             evidence_digest=binding['evidence_digest'],binding_digest=plan['digest'],financial_authority=False,source_action_authority=False,ai_authority=False)
 
 

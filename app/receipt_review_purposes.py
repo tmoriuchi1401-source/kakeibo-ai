@@ -46,6 +46,8 @@ HOLD_LABELS = {
     'native_pdf_unit_item_connection_required':'PDFの商品別入力・既存記帳接続を確認待ち（登録不可）',
     'native_pdf_unit_item_capacity':f'PDFの商品数が上限{MAX_ITEMS}件を超過。欠落・集約・部分記帳せず保留（登録不可）',
     'native_pdf_sensitive_manual_connection_required':'医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）',
+    'native_pdf_native_complete':'旧履歴では処理完了。再登録せず保持（登録不可）',
+    'native_pdf_existing_confirmation_hold':'保存済み入力・確認準備との照合待ち。旧履歴を保持（登録不可）',
 }
 
 
@@ -227,7 +229,7 @@ def validate_snapshot(snapshot, entry):
     return deepcopy(snapshot['inputs'])
 
 
-def validate_medical(snapshot, entry, service):
+def validate_medical(snapshot, entry, service,*,source_binding=None):
     """Read-only reuse of the existing fully manual Medical parser/planner."""
     from .receipt_confirmation import ReceiptConfirmation
     from .receipt_validation import validate_receipt_result
@@ -237,7 +239,12 @@ def validate_medical(snapshot, entry, service):
     old = service.items.get(entry['native_ref']['key'])
     if digest(old) != entry['native_ref']['snapshot_digest'] or old.get('kind') != 'medical' or old.get('status') != 'waiting':
         raise StateError('review_purpose_native_snapshot_changed')
-    if any(old['source'].get(k) != entry['source'][k] for k in ('source_id','version','sha256','mime_type')):
+    expected={k:old['source'][k] for k in ('source_id','version','sha256','mime_type')};expected['classification']='medical'
+    if source_binding is not None:
+        from .receipt_shared_sources import SharedSourceBindings
+        if type(source_binding) is not SharedSourceBindings:raise StateError('review_purpose_native_source_changed')
+        expected=source_binding.verify_medical(entry['native_ref'],old['source'])['source']
+    if expected!=entry['source']:
         raise StateError('review_purpose_native_source_changed')
     service.verify_source(old['source'],old['folder_id'])
     item = deepcopy(old)
@@ -251,7 +258,7 @@ def validate_medical(snapshot, entry, service):
                 parsed=parsed.model_dump(),native_plan=plan,native_inputs=item['inputs'])
 
 
-def make_medical_case(service, key):
+def make_medical_case(service, key,*,source_binding=None):
     from .receipt_confirmation import ReceiptConfirmation, medical_categories
     if type(service) is not ReceiptConfirmation:
         raise StateError('review_purpose_native_validator_required')
@@ -262,6 +269,10 @@ def make_medical_case(service, key):
     source['classification'] = 'medical'  # Existing manual owner, never AI permission.
     values = old['inputs']
     held='' if old['status']=='waiting' else 'native_pending_unknown_no_retry' if old['status']=='pending' else 'native_source_revision_hold'
+    if not held and source_binding is not None:
+        from .receipt_shared_sources import SharedSourceBindings
+        if type(source_binding) is not SharedSourceBindings:raise StateError('review_purpose_native_source_changed')
+        source=source_binding.verify_medical(dict(namespace='receipt_confirmation',key=key,snapshot_digest=digest(old)),old['source'])['source']
     return make_case('medical',key,old,source=None if held else source,hold_reason=held,
         original_url='https://drive.google.com/file/d/'+source['source_id']+'/view',
         draft=dict(zip(('date','merchant','amount','category','payment'),values[:5]),note=values[7]),

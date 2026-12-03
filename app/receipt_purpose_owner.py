@@ -126,10 +126,11 @@ def check_request(value, rid=None):
 
 
 class NativePurposeServices:
-    def __init__(self, *, medical=None, corrections=None, money=None, pdf=None, legacy=None, legacy_reader=None, intake=None, factories=None):
+    def __init__(self, *, medical=None, corrections=None, money=None, pdf=None, legacy=None, legacy_reader=None, intake=None,sources=None, factories=None):
         self.medical,self.corrections,self.money,self.pdf,self.legacy_reader=medical,corrections,money,pdf,legacy_reader
         self.legacy=legacy
         self.intake=intake
+        self.sources=sources
         self._factories,self._loaded=factories or {},set()
 
     def _get(self,name):
@@ -138,7 +139,7 @@ class NativePurposeServices:
             if name in self._factories:setattr(self,name,self._factories[name]())
         return getattr(self,name)
 
-    def _medical_current(self):
+    def _medical_current(self,entry=None):
         from .receipt_confirmation import ReceiptConfirmation
         from .receipt_reimport_production import ReimportStore
         service=self._get('medical')
@@ -149,6 +150,11 @@ class NativePurposeServices:
         def denied(*_,**__):raise StateError('review_purpose_native_write_forbidden')
         fresh.save=denied
         def verify_exact(source,folder):
+            bound=self._source_bindings(entry) if entry is not None else None
+            if bound is not None:
+                observed=bound.verify_medical(entry['native_ref'],source)['source']
+                if observed!=entry['source']:raise StateError('review_purpose_native_source_changed')
+                return dict(version=observed['version'])
             metadata=service.verify_source(source,folder)
             if type(metadata) is not dict or type(metadata.get('version')) is not str:
                 raise StateError('review_purpose_native_connection_unavailable')
@@ -157,13 +163,18 @@ class NativePurposeServices:
             return metadata
         return ReceiptConfirmation(fresh,service.db,verify_exact)
 
-    def requires_shared_source_receiver(self,entry):
-        if not (entry['kind'].startswith('pdf_') or entry['kind']=='intake') or not entry['source']:return False
+    def _source_bindings(self,entry):
+        if not (entry['kind'].startswith('pdf_') or entry['kind'] in {'intake','medical'}) or not entry['source']:return None
         from .receipt_pdf_review import PDFReviews
         from .receipt_intake_review import IntakeReviews
-        service=self._get('intake' if entry['kind']=='intake' else 'pdf')
-        return (type(service) in {PDFReviews,IntakeReviews} and service.shared_sources is not None
-            and service.shared_sources.contains_source(entry['source']['source_id']))
+        from .receipt_shared_sources import SharedSourceBindings
+        if entry['kind']=='medical':bound=self._get('sources')
+        else:
+            service=self._get('intake' if entry['kind']=='intake' else 'pdf')
+            bound=service.shared_sources if type(service) in {PDFReviews,IntakeReviews} else None
+        return bound if type(bound) is SharedSourceBindings and bound.contains_source(entry['source']['source_id']) else None
+
+    def requires_shared_source_receiver(self,entry):return self._source_bindings(entry) is not None
 
     def observe(self, entry):
         p.check_case(entry)
@@ -193,7 +204,7 @@ class NativePurposeServices:
             if digest(old)!=entry['native_ref']['snapshot_digest']:raise StateError('review_purpose_native_snapshot_changed')
             if not entry['hold_reason'] and service.source(key,old)!=entry['source']:raise StateError('review_purpose_native_source_changed')
         elif kind=='medical':
-            service=self._medical_current()
+            service=self._medical_current(entry)
             old=service.items.get(key)
             if old and old.get('status')=='pending' and not entry['hold_reason']:
                 raise StateError('review_purpose_native_unknown_no_retry')
@@ -225,7 +236,7 @@ class NativePurposeServices:
             inputs=p.validate_snapshot(snapshot,entry);service=self._get('legacy')
             return manual_plan(entry,inputs,service['db'],service['readers'])
         if entry['kind']=='intake':return self._get('intake').validate(snapshot,entry)
-        if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current())
+        if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current(entry),source_binding=self._source_bindings(entry))
         if entry['kind']=='correction': return p.validate_correction(snapshot,entry,self._get('corrections'))
         if entry['kind']=='money': return p.validate_money(snapshot,entry,self._get('money'))
         if entry['kind'].startswith('pdf_'):
@@ -263,8 +274,11 @@ def observe_pdf(store, kind, key):
             if str(error) not in {'pdf_native_items_required','pdf_native_item_capacity'}:raise
             held='native_pdf_unit_item_capacity' if str(error)=='pdf_native_item_capacity' else 'native_pdf_unit_item_connection_required'
         except StateError as error:
-            if str(error)!='review_purpose_native_unknown_no_retry':raise
-            held='native_pending_unknown_no_retry'
+            reasons={'review_purpose_native_unknown_no_retry':'native_pending_unknown_no_retry',
+                'review_purpose_native_terminal':'native_pdf_native_complete',
+                'review_purpose_native_existing_confirmation':'native_pdf_existing_confirmation_hold'}
+            if str(error) not in reasons:raise
+            held=reasons[str(error)]
         if (record['page']['automatic_classification'] in {'medical','payroll'}
                 or record['page']['human_page_kind'] in {'medical','payroll'} or record['page']['clearly_sensitive']):
             held='native_pdf_sensitive_manual_connection_required'
@@ -358,11 +372,15 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
                 r.get('source',r).get('source_id')==sid or r.get('source',r).get('sha256')==source['sha256'] for r in others)
         return dict(db=db(),readers=LedgerReader(db()),owner_check=owner_check,
             verify=lambda source:verify(source,review_source_folder(settings,store,env,source)))
-    factories={'medical':lambda:ReceiptConfirmation(store,db(),verify),'legacy':legacy}
+    def sources():
+        if 'sources' not in cached:
+            from .receipt_shared_sources import open_existing
+            cached['sources']=open_existing(env,settings)
+        return cached['sources']
+    factories={'medical':lambda:ReceiptConfirmation(store,db(),verify),'legacy':legacy,'sources':sources}
     def intake():
         from .receipt_intake_review import IntakeReviews
-        from .receipt_shared_sources import open_existing
-        return IntakeReviews(ReceiptConfirmation(store,db(),verify),shared_sources=open_existing(env,settings))
+        return IntakeReviews(ReceiptConfirmation(store,db(),verify),shared_sources=sources())
     factories['intake']=intake
     if money_enabled(env):factories['money']=lambda:MoneyReviews(money_writer(db(),env,preview_only=True))
     mode=env.get('KAKEIBO_DAILY_CORRECTIONS_MODE','')
@@ -399,8 +417,8 @@ def stage(runtime, entry):
     from .receipt_review_layout import supported_status
     status=runtime.review.status()
     if not supported_status(status): raise StateError('review_purpose_upgrade_required')
-    if (type(runtime.purpose_services) is NativePurposeServices and runtime.purpose_services.requires_shared_source_receiver(entry)
-            and any(status.get(k)!=v for k,v in runtime.purpose_services._get('intake' if entry['kind']=='intake' else 'pdf').shared_sources.receiver_binding().items())):
+    bound=runtime.purpose_services._source_bindings(entry)
+    if bound is not None and any(status.get(k)!=v for k,v in bound.receiver_binding().items()):
         raise StateError('review_shared_source_receiver_upgrade_required')
     request=dict(schema=SCHEMA,state='started',phase='intake',kind=entry['kind'],purpose=entry['purpose'],
         case_id=entry['case_id'],native_ref=deepcopy(entry['native_ref']),entry_digest=digest(entry),snapshot_digest=entry['baseline_digest'])
