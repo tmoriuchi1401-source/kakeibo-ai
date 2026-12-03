@@ -167,6 +167,13 @@ fallback to an older receiver or automatic read/write retry. Read rejections
 report only an allowlisted HTTP/status pair; Google messages and cell values
 are excluded.
 
+The fixed migration also reuses `SheetsReadPacer` to leave a 61-second gap
+between one completed case's verification and the next new intake. It neither
+retries the previous command nor suspends periodic settings; the next case's
+fresh guards run after the gap. This bounds the migration's read burst against
+the [published per-user Sheets limits](https://developers.google.com/workspace/sheets/api/limits)
+without claiming that the unrecorded original error was a quota rejection.
+
 The same manual `drive_receipts` metadata operator can separately select a
 fixed `receipt-native-intake-reconciliation-v1` record. It names one failed
 intake request, case, entry/request digests, source-plan digest, failed run and

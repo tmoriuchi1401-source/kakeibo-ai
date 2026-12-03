@@ -72,7 +72,7 @@ def make_entry(services,bound,row):
     return entry
 
 
-def stage_bound(runtime,bound):
+def stage_bound(runtime,bound,*,case_pacer=None):
     from .receipt_purpose_owner import stage
     state=runtime.owner.read()
     if (not bound.stage_enabled or runtime.legacy_migration is not True or runtime.native_apply
@@ -85,5 +85,11 @@ def stage_bound(runtime,bound):
                 raise StateError('review_purpose_native_snapshot_changed')
             continue  # Reuse all old UUIDs, including validation rearm history.
         pending.append(row)
-    for row in pending[:STAGE_LIMIT]:stage(runtime,make_entry(runtime.purpose_services,bound,row))
+    for index,row in enumerate(pending[:STAGE_LIMIT]):
+        if index and case_pacer is not None:case_pacer()
+        stage(runtime,make_entry(runtime.purpose_services,bound,row))
+        # Start the existing read-spacing window AFTER the first case's last
+        # verification, so a second new case cannot share that burst. Never
+        # retry the first command; all second-case guards run after the wait.
+        if index==0 and case_pacer is not None:case_pacer()
     return min(len(pending),STAGE_LIMIT)

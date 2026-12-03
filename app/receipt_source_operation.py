@@ -252,7 +252,8 @@ def run_from_environment(settings,env,*,apply):
             return column(0),{key:column(c) for c,key in keys}
         before=observe();labels,old_cases=current_ui();before_value=deepcopy(native.value)
         actual=runtime.purpose_services._get('sources');require(type(actual) is s.SharedSourceBindings and actual.stage_enabled)
-        count=stage_bound(runtime,actual)
+        from .sheets import SheetsReadPacer
+        count=stage_bound(runtime,actual,case_pacer=SheetsReadPacer(interval=61))
         after=observe();new_labels,new_cases=current_ui()
         require({k:v for k,v in after.items() if k!='ui_sha256'}=={k:v for k,v in before.items() if k!='ui_sha256'}
             and labels==new_labels and all(new_cases.get(k)==v for k,v in old_cases.items())

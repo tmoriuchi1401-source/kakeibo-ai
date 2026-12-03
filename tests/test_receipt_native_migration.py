@@ -96,6 +96,17 @@ def test_verified_intake_ack_does_not_issue_the_redundant_postwrite_lookup_that_
     assert (parent.value,service.items,service.db.rows)==before
 
 
+def test_existing_pacer_separates_new_cases_after_success_without_replaying_or_hiding_a_changed_input(monkeypatch):
+    from app.receipt_native_migration import stage_bound
+    from app.sheets import SheetsReadPacer
+    runtime,_,_,port,_,_,_,service,bound=rig(monkeypatch);clock=[100.0];sleeps=[]
+    def sleep(delay):sleeps.append(delay);clock[0]+=delay
+    pacer=SheetsReadPacer(clock=lambda:clock[0],sleep=sleep,interval=61)
+    assert stage_bound(runtime,bound,case_pacer=pacer)==2
+    assert sleeps==[61] and port.calls.count('intake')==2
+    assert all(r['state']=='draft' for r in runtime.owner.read()['requests'].values())
+
+
 @pytest.mark.parametrize('fault',['missing','wrong_digest','lost_reply','old_receiver'])
 def test_unverified_or_lost_ack_never_closes_or_replays_started_intake(monkeypatch,fault):
     runtime,_,_,port,_,_,_,_,_=rig(monkeypatch);original=port.intake
