@@ -1,9 +1,15 @@
 name: Reconcile fixed Amazon pending state
-run-name: ${{ inputs.mode == 'auth' && format('amazon-auth-readonly-{0}', inputs.expected_sha) || format('amazon-pending-46166522669-{0}-{1}', inputs.mode, inputs.record_sha256) }}
+run-name: ${{ inputs.mode == 'auth' && format('amazon-auth-readonly-{0}', inputs.expected_sha) || format('amazon-pending-{0}-{1}-{2}', inputs.case_run || '46166522669', inputs.mode, inputs.record_sha256) }}
 
 on:
   workflow_dispatch:
     inputs:
+      case_run:
+        description: Closed audited failure; auth mode does not release either case
+        type: choice
+        options: ['46166522669', '47197420784']
+        default: '46166522669'
+        required: true
       mode:
         type: choice
         options: [auth, preview, release]
@@ -22,7 +28,7 @@ on:
         type: string
         required: false
       confirm:
-        description: GMAIL_AUTH_READONLY for auth; RELEASE_AMAZON_PENDING_46166522669 only after separate release approval
+        description: GMAIL_AUTH_READONLY for auth; RELEASE_AMAZON_PENDING_<case_run> only after separate release approval
         type: string
         required: false
 
@@ -47,7 +53,9 @@ jobs:
       github.sha == inputs.expected_sha &&
       github.sha == vars.KAKEIBO_VALIDATED_MAIN_SHA &&
       vars.KAKEIBO_PRODUCTION_ENABLED == 'true' &&
-      (inputs.mode == 'auth' || vars.KAKEIBO_CORE_SCHEDULE_ENABLED == 'false') &&
+      (inputs.mode == 'auth' ||
+       ((inputs.case_run == '' || inputs.case_run == '46166522669') && vars.KAKEIBO_CORE_SCHEDULE_ENABLED == 'false') ||
+       (inputs.case_run == '47197420784' && vars.KAKEIBO_CORE_SCHEDULE_ENABLED == 'true')) &&
       vars.KAKEIBO_CARD_SCHEDULE_ENABLED == 'true' &&
       vars.KAKEIBO_BANK_SCHEDULE_ENABLED == 'true' &&
       vars.KAKEIBO_SCHEDULE_ENABLED == 'false' &&
@@ -55,7 +63,7 @@ jobs:
       vars.CATEGORY_BACKFILL_SHEET_RUNNER_ENABLED == 'false' &&
       ((inputs.mode == 'auth' && inputs.confirm == 'GMAIL_AUTH_READONLY' && inputs.record_sha256 == '' && inputs.recovery_capsule == '') ||
        (inputs.mode == 'preview' && inputs.confirm == '' && inputs.record_sha256 != '' && inputs.recovery_capsule != '') ||
-       (inputs.mode == 'release' && inputs.confirm == 'RELEASE_AMAZON_PENDING_46166522669' && inputs.record_sha256 != '' && inputs.recovery_capsule != ''))
+       (inputs.mode == 'release' && inputs.confirm == format('RELEASE_AMAZON_PENDING_{0}', inputs.case_run || '46166522669') && inputs.record_sha256 != '' && inputs.recovery_capsule != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -75,6 +83,7 @@ jobs:
         if: ${{ inputs.mode != 'auth' }}
         env:
           MODE: ${{ inputs.mode }}
+          CASE_RUN: ${{ inputs.case_run || '46166522669' }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           RECORD_SHA256: ${{ inputs.record_sha256 }}
           RECOVERY_CAPSULE: ${{ inputs.recovery_capsule }}

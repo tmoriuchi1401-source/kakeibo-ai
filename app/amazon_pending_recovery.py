@@ -1,4 +1,4 @@
-"""Bound state-only recovery for one Amazon failure. No ingestion/financial writer."""
+"""State-only recovery for two pinned Amazon failures. No financial writer."""
 from copy import deepcopy
 from datetime import datetime, timezone
 import base64
@@ -44,6 +44,37 @@ NORMAL = {'aupay_card':('au_pay_card_gmail','.github/workflows/aupay-card-increm
           'bank':('bank_pdf_drive','.github/workflows/kakeibo-production.yml','production',
                   'Execute sources and dependent accounting serially')}
 
+# A second, independently audited case; these are not caller-supplied pins.
+CURRENT_FAILED_RUN = 47197420784
+CURRENT_FAILED_HEAD = '591517a1b98c4562a73ff6dfe6b6d9f9ee064380'
+CURRENT_CHECKPOINT = '2026-12-03T01:14:36+09:00'
+CURRENT_ANCHOR_SHA256 = '5784bb4bbb599858b4b9471b56f87e4f9709820fbb8b0cd6078a979b1b10043d'
+CURRENT_NATIVE_SHA256 = '5266449c5b29a8da5d42c6a4f8c6742aed048fb2196cf452ed5ab717168055eb'
+CURRENT_PARENT_SHA256 = 'e4a0cd276e5b65a0bf97388c4d3883eb9809d459ada9be1b6ca20384b14a473b'
+AUTH_RUN = 47325721091
+AUTH_JOB = 145016282448
+AUTH_HEAD = '33460ac76830c1fde3279e592c05e62e5dc4a3fc'
+AUTH_SOURCE_BLOB = '77185e6c63a959ba234072e38fb37158caf6b08f'
+
+
+def case_pins(failed_run=None):
+    """Closed cases only. Default preserves the original operator contract."""
+    failed_run = FAILED_RUN if failed_run is None else failed_run
+    require(type(failed_run) is int and failed_run in {FAILED_RUN,CURRENT_FAILED_RUN}, code='AR_CASE_001')
+    if failed_run == CURRENT_FAILED_RUN:
+        return dict(run=failed_run,head=CURRENT_FAILED_HEAD,event='schedule',checkpoint=CURRENT_CHECKPOINT,
+            anchor=CURRENT_ANCHOR_SHA256,native=CURRENT_NATIVE_SHA256,parent=CURRENT_PARENT_SHA256,
+            generation=175,parent_min=1504,core_flag='true',confirm=f'RELEASE_AMAZON_PENDING_{failed_run}')
+    return dict(run=FAILED_RUN,head=FAILED_HEAD,event='workflow_dispatch',checkpoint=CHECKPOINT,
+        anchor=AUDITED_RECORD_SHA256,native=AMAZON_NATIVE_SHA256,parent=AMAZON_PARENT_SHA256,
+        generation=159,parent_min=1447,core_flag='false',confirm=CONFIRM)
+
+
+def selected_case(env):
+    value=env.get('CASE_RUN',str(FAILED_RUN))
+    require(value in {str(FAILED_RUN),str(CURRENT_FAILED_RUN)}, code='AR_CASE_002')
+    return case_pins(int(value))
+
 
 def sha(raw): return hashlib.sha256(raw).hexdigest()
 def digest(value): return sha(encode(value))
@@ -66,16 +97,16 @@ def validate_snapshot(record):
 def validate_record(record):
     require(type(record) is dict and set(record) == {'schema', 'failed_run', 'checkpoint', 'bindings',
             'projection_folder_id', 'before', 'proofs', 'protection', 'anchor', 'audits', 'scheduled_observations'}, code='AR_VALIDATE_RECORD_001')
+    pins=case_pins(record['failed_run'])
     require(type(record['schema']) is int and record['schema'] == 2
-            and type(record['failed_run']) is int and record['failed_run'] == FAILED_RUN
-            and record['checkpoint'] == CHECKPOINT, code='AR_VALIDATE_RECORD_002')
+            and record['checkpoint'] == pins['checkpoint'], code='AR_VALIDATE_RECORD_002')
     anchor = record['anchor']
     require(type(anchor) is dict and set(anchor) == {'schema', 'failed_run', 'checkpoint', 'bindings',
             'projection_folder_id', 'before', 'proofs', 'protection'}, code='AR_VALIDATE_RECORD_003')
-    require(digest(anchor) == AUDITED_RECORD_SHA256 and anchor['schema'] == 1
+    require(digest(anchor) == pins['anchor'] and anchor['schema'] == 1
             and record['bindings'] == anchor['bindings'] and record['projection_folder_id'] == anchor['projection_folder_id']
-            and anchor['failed_run'] == FAILED_RUN and anchor['checkpoint'] == CHECKPOINT
-            and record['before']['amazon_gmail'] == anchor['before']['amazon_gmail'] == AMAZON_NATIVE_SHA256
+            and anchor['failed_run'] == pins['run'] and anchor['checkpoint'] == pins['checkpoint']
+            and record['before']['amazon_gmail'] == anchor['before']['amazon_gmail'] == pins['native']
             and set(record['bindings']) == set(SOURCES), code='AR_VALIDATE_RECORD_004')
     validate_snapshot(record); validate_snapshot(anchor)
     bindings = record['bindings']
@@ -92,6 +123,7 @@ def validate_record(record):
 
 def validate_audits(record,anchor):
     """Existing bounded normal-run audit checks, shared with the fixed parent case."""
+    pins=case_pins(record.get('failed_run',FAILED_RUN))
     require(type(record['audits']) is list and type(record['scheduled_observations']) is list, code='AR_VALIDATE_AUDITS_001')
     used = set(); changed_sources = set()
     for audit in record['audits']:
@@ -119,7 +151,7 @@ def validate_audits(record,anchor):
         validate_ledger(encode(pb),binding);validate_ledger(encode(pa),binding)
         require(digest(pb) == anchor['before']['production_run']
             and digest(pa) == record['before']['production_run']
-            and digest(pb['sources']['amazon']) == digest(pa['sources']['amazon']) == AMAZON_PARENT_SHA256
+            and digest(pb['sources']['amazon']) == digest(pa['sources']['amazon']) == pins['parent']
             and pa['generation'] == pb['generation']+2*len(record['audits'])
             and all(pa[k] == pb[k] for k in ('schema','binding'))
             and all(pa['sources'][s] == pb['sources'][s] for s in pb['sources'] if s not in changed_sources), code='AR_VALIDATE_AUDITS_008')
@@ -137,7 +169,7 @@ def validate_audits(record,anchor):
         used.add(audit['run_id'])
 
 
-def title(mode, record_hash): return f'amazon-pending-{FAILED_RUN}-{mode}-{record_hash}'
+def title(mode, record_hash, failed_run=None): return f"amazon-pending-{case_pins(failed_run)['run']}-{mode}-{record_hash}"
 
 
 def history(github,workflow='amazon-pending-recovery.yml'):
@@ -213,7 +245,7 @@ def preview_evidence(att,record,env,github):
     require(previous['status']=='completed' and previous['conclusion']=='success' and previous['run_attempt']==1
         and previous['event']=='workflow_dispatch' and previous['head_sha']==env['GITHUB_SHA']
         and previous['head_branch']=='main' and previous['path']==WORKFLOW
-        and previous['display_title']==title('preview',digest(record))
+        and previous['display_title']==title('preview',digest(record),record['failed_run'])
         and previous['actor']['login']==previous['triggering_actor']['login']==REPO.split('/')[0]
         and int(previous['id'])!=int(env['GITHUB_RUN_ID']), code='AR_PREVIEW_EVIDENCE_001')
     successful_job(github,rid,int(att['preview_job_id']),'reconcile',[PROCESS_STEP,RECEIPT_STEP])
@@ -227,7 +259,7 @@ def preview_evidence(att,record,env,github):
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         require(archive.namelist()==['preview-receipt.json'] and archive.infolist()[0].file_size<=16384, code='AR_PREVIEW_EVIDENCE_006')
         payload=archive.read('preview-receipt.json');receipt=json.loads(payload);require(payload==encode(receipt), code='AR_PREVIEW_EVIDENCE_007')
-    expected=dict(schema=1,case_run_id=FAILED_RUN,run_id=rid,head_sha=env['GITHUB_SHA'],record_sha256=digest(record),
+    expected=dict(schema=1,case_run_id=record['failed_run'],run_id=rid,head_sha=env['GITHUB_SHA'],record_sha256=digest(record),
         success=True,stage='complete',mode='preview',state_write_requests=0,financial_write_calls=0,
         independent_readback=True,before_snapshot_sha256=digest(fingerprint(record)),
         after_snapshot_sha256=digest(fingerprint(record)),amazon_gmail='not_attempted',production_run='not_attempted')
@@ -236,7 +268,24 @@ def preview_evidence(att,record,env,github):
         and att['preview_independent_snapshot_sha256']==digest(fingerprint(record)), code='AR_PREVIEW_EVIDENCE_008')
 
 
+def current_auth_evidence(github,head):
+    """Pinned auth-only success is evidence, never permission to release state."""
+    auth=github.get(f'actions/runs/{AUTH_RUN}')
+    require(auth['id']==AUTH_RUN and auth['head_sha']==AUTH_HEAD and auth['head_branch']=='main'
+        and auth['event']=='workflow_dispatch' and auth['path']==WORKFLOW and auth['run_attempt']==1
+        and auth['status']=='completed' and auth['conclusion']=='success'
+        and auth['display_title']=='amazon-auth-readonly-'+AUTH_HEAD
+        and auth['actor']['login']==auth['triggering_actor']['login']==REPO.split('/')[0], code='AR_AUTH_001')
+    ancestry=github.get(f'compare/{AUTH_HEAD}...{head}')
+    require(ancestry['status'] in {'ahead','identical'} and ancestry['merge_base_commit']['sha']==AUTH_HEAD, code='AR_AUTH_002')
+    require(github.get('contents/app/amazon_auth_diagnostic.py?ref='+head)['sha']==AUTH_SOURCE_BLOB, code='AR_AUTH_003')
+    job=successful_job(github,AUTH_RUN,AUTH_JOB,'reconcile',['Diagnose existing Gmail OAuth without mail or state access'])
+    skipped=[s for s in job['steps'] if s['name']==PROCESS_STEP]
+    require(len(skipped)==1 and skipped[0]['conclusion']=='skipped', code='AR_AUTH_004')
+
+
 def boundary(env, head, github, mode, record_hash):
+    pins=selected_case(env)
     require(mode in {'preview', 'release'} and re.fullmatch('[0-9a-f]{40}', head)
         and re.fullmatch('[0-9a-f]{64}', record_hash)
         and env.get('GITHUB_ACTIONS') == 'true' and env.get('RUNNER_ENVIRONMENT') == 'github-hosted'
@@ -249,18 +298,19 @@ def boundary(env, head, github, mode, record_hash):
         and env.get('RUNNER_DEBUG', '0') != '1' and not env.get('ACTIONS_STEP_DEBUG') and not env.get('ACTIONS_RUNNER_DEBUG')
         and not env.get('GEMINI_API_KEY') and not env.get('GOOGLE_GMAIL_TOKEN_JSON')
         and all(env.get(k) == v for k, v in FLAGS.items())
-        and env.get('KAKEIBO_CORE_SCHEDULE_ENABLED') == 'false' and env.get('KAKEIBO_CARD_SCHEDULE_ENABLED') == 'true'
-        and env.get('CONFIRM', '') == (CONFIRM if mode == 'release' else ''), code='AR_BOUNDARY_001')
+        and env.get('KAKEIBO_CORE_SCHEDULE_ENABLED') == pins['core_flag'] and env.get('KAKEIBO_CARD_SCHEDULE_ENABLED') == 'true'
+        and env.get('CONFIRM', '') == (pins['confirm'] if mode == 'release' else ''), code='AR_BOUNDARY_001')
     require(github.get('git/ref/heads/main')['object']['sha'] == head, code='AR_BOUNDARY_002')
     rid = int(env['GITHUB_RUN_ID']); run = github.get(f'actions/runs/{rid}')
     require(run['id'] == rid and run['head_sha'] == head and run['head_branch'] == 'main' and run['run_attempt'] == 1
         and run['event'] == 'workflow_dispatch' and run['status'] == 'in_progress'
-        and run['path'] == WORKFLOW and run['display_title'] == title(mode, record_hash)
+        and run['path'] == WORKFLOW and run['display_title'] == title(mode, record_hash,pins['run'])
         and run['actor']['login'] == run['triggering_actor']['login'] == REPO.split('/')[0], code='AR_BOUNDARY_003')
-    old = github.get(f'actions/runs/{FAILED_RUN}')
-    require(old['id'] == FAILED_RUN and old['conclusion'] == 'failure' and old['status'] == 'completed' and old['run_attempt'] == 1
-            and old['head_sha'] == FAILED_HEAD and old['head_branch'] == 'main' and old['event'] == 'workflow_dispatch'
+    old = github.get(f"actions/runs/{pins['run']}")
+    require(old['id'] == pins['run'] and old['conclusion'] == 'failure' and old['status'] == 'completed' and old['run_attempt'] == 1
+            and old['head_sha'] == pins['head'] and old['head_branch'] == 'main' and old['event'] == pins['event']
             and old['path'] == '.github/workflows/kakeibo-production.yml', code='AR_BOUNDARY_004')
+    if pins['run']==CURRENT_FAILED_RUN:current_auth_evidence(github,head)
     for status in ('in_progress', 'queued', 'waiting', 'pending', 'requested'):
         runs = github.get(f'actions/runs?status={status}&per_page=100')
         require(runs['total_count'] == len(runs['workflow_runs']) <= 100
@@ -269,7 +319,11 @@ def boundary(env, head, github, mode, record_hash):
         runs = history(github)
         require(any(r['id'] == rid for r in runs), code='AR_BOUNDARY_006')
         # Any previous release/unknown dispatch consumes this fixed case, even if it crashed before writing.
-        require(all(r['id'] == rid or r['display_title'].startswith(f'amazon-pending-{FAILED_RUN}-preview-') for r in runs), code='AR_BOUNDARY_007')
+        if pins['run']==CURRENT_FAILED_RUN:
+            # Other fixed cases/auth-only diagnostics have disjoint pinned
+            # target hashes. They cannot consume or authorize this new case.
+            runs=[r for r in runs if r['id']==rid or r['display_title'].startswith(f"amazon-pending-{pins['run']}-")]
+        require(all(r['id'] == rid or r['display_title'].startswith(f"amazon-pending-{pins['run']}-preview-") for r in runs), code='AR_BOUNDARY_007')
 
 
 def approval(att, record, env, mode, now, github):
@@ -300,11 +354,12 @@ def authorization_guard(live_check, approval_check, report):
 
 def proposed(record, raws, bindings):
     validate_record(record)
+    pins=case_pins(record['failed_run'])
     native = validate(raws['amazon_gmail'], bindings['amazon_gmail'])
     parent = validate_ledger(raws['production_run'], bindings['production_run'])
-    require(sha(raws['amazon_gmail']) == AMAZON_NATIVE_SHA256
-        and native['generation'] == 159 and native['phase'] == 'pending' and bool(native['attempt'])
-        and parent['generation'] >= 1447 and digest(parent['sources']['amazon']) == AMAZON_PARENT_SHA256
+    require(sha(raws['amazon_gmail']) == pins['native']
+        and native['generation'] == pins['generation'] and native['phase'] == 'pending' and bool(native['attempt'])
+        and parent['generation'] >= pins['parent_min'] and digest(parent['sources']['amazon']) == pins['parent']
         and parent['sources']['amazon']['phase'] == 'pending'
         and bool(parent['sources']['amazon']['attempt']) and parent['sources']['amazon']['error'] == 'source_execution_failed'
         and all(v['phase'] == 'ready' and not v['attempt'] and not v['error'] for k,v in parent['sources'].items() if k != 'amazon'), code='AR_PROPOSED_001')
@@ -313,9 +368,9 @@ def proposed(record, raws, bindings):
         db.execute('PRAGMA trusted_schema=OFF'); db.execute('PRAGMA query_only=ON')
         require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)], code='AR_PROPOSED_002')
         cp = db.execute('SELECT successful_window_end,run_id FROM recurring_checkpoint').fetchall()
-        require(len(cp) == 1 and cp[0][0] == CHECKPOINT, code='AR_PROPOSED_003')
+        require(len(cp) == 1 and cp[0][0] == pins['checkpoint'], code='AR_PROPOSED_003')
         last = db.execute('SELECT status,window_end FROM recurring_runs WHERE run_id=?', (cp[0][1],)).fetchone()
-        require(last is not None and last[0] in {'complete','noop'} and last[1] == CHECKPOINT, code='AR_PROPOSED_004')
+        require(last is not None and last[0] in {'complete','noop'} and last[1] == pins['checkpoint'], code='AR_PROPOSED_004')
     result = {}
     for source in TARGETS:
         require(sha(raws[source]) == record['before'][source], code='AR_PROPOSED_005')
@@ -323,7 +378,7 @@ def proposed(record, raws, bindings):
         if source == 'amazon_gmail': DurableState(memory, bindings[source]).release_after_reconciliation(**arguments)
         else: ProductionLedger(memory, bindings[source]).release_after_reconciliation('amazon', **arguments)
         result[source] = memory.raw
-    expected_native = deepcopy(native); expected_native.update(generation=160, phase='ready', attempt='')
+    expected_native = deepcopy(native); expected_native.update(generation=pins['generation']+1, phase='ready', attempt='')
     expected_parent = deepcopy(parent); expected_parent['generation'] += 1
     expected_parent['sources']['amazon'].update(phase='ready', attempt='', error='')
     require(json.loads(result['amazon_gmail']) == expected_native and json.loads(result['production_run']) == expected_parent, code='AR_PROPOSED_006')
@@ -423,6 +478,7 @@ def run(env, report):
     now = datetime.now(timezone.utc); report['stage'] = 'signed_evidence'
     record, att = decode_capsule(env['RECOVERY_CAPSULE'], key, tree, now, label=LABEL,
         scope='amazon_pending_state_'+mode, max_ttl=900, record_validator=validate_record)
+    require(record['failed_run']==selected_case(env)['run'], code='AR_CASE_003')
     approval(att, record, env, mode, now, github)
     scheduled_evidence(record,github,head)
     signed_guard = authorization_guard(guard,
@@ -444,7 +500,7 @@ def run(env, report):
         return DriveStateTransport(service,bindings[source])
     recover(record,bindings,readonly,observe,signed_guard,mode=mode,writer_factory=writer,report=report)
     if mode == 'preview':
-        receipt=dict(schema=1,case_run_id=FAILED_RUN,run_id=int(env['GITHUB_RUN_ID']),head_sha=head,
+        receipt=dict(schema=1,case_run_id=record['failed_run'],run_id=int(env['GITHUB_RUN_ID']),head_sha=head,
             record_sha256=digest(record),**{k:report[k] for k in ('success','stage','mode','state_write_requests',
             'financial_write_calls','independent_readback','before_snapshot_sha256','after_snapshot_sha256','amazon_gmail','production_run')})
         require(receipt['before_snapshot_sha256']==receipt['after_snapshot_sha256'], code='AR_RUN_002')
