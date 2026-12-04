@@ -3,6 +3,13 @@ from .drive_run_state import StateError
 from .aupay_card_reconciliation_diagnostics import exception_summary
 
 GUARD_CODES = frozenset({
+    'AR_CASE_001',
+    'AR_CASE_002',
+    'AR_CASE_003',
+    'AR_AUTH_001',
+    'AR_AUTH_002',
+    'AR_AUTH_003',
+    'AR_AUTH_004',
     'AP_APPROVAL_001',
     'AP_APPROVAL_002',
     'AP_BOUNDARY_001',
