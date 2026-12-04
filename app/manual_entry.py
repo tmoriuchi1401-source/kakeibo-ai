@@ -148,6 +148,15 @@ def execute(db, request_id, *, refresh_projection=lambda: {}, pending_state="dis
 def execute_queue(db, *, apply=False, refresh_projection=lambda: {}):
     """Only new queued requests are eligible; historical attempts are never adopted."""
     requests = _requests(db)
+    for _, row in requests.values():
+        if row[1] not in {"dispatching", "dispatch_failed", "running", "error", "unknown"}:
+            continue
+        try: payload = json.loads(row[2])
+        except (ValueError, TypeError): continue
+        target = payload.get("target") if isinstance(payload, dict) else None
+        if isinstance(target, str) and target in requests and requests[target][1][1] == "queued":
+            # Never turn an uncertain cancellation into a new expense next run.
+            raise StateError("manual_cancel_reconciliation_required")
     def order(item):
         # A cancellation accepted during the six-hour wait must reach the
         # existing cancel validator before its still-unposted original.

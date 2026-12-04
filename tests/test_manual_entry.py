@@ -207,6 +207,28 @@ def test_cancel_after_the_old_first_batch_boundary_is_checked_before_its_origina
     assert len(db.ledger) == 9 and len(db.expense_index()) == 9
 
 
+@pytest.mark.parametrize('delivered', [False, True])
+def test_unknown_cancel_response_never_posts_the_original_in_the_next_run(delivered):
+    db = FakeDB(); db.add(); db.add(CANCEL, {'target': FIRST})
+    for row in db.queue[1:]: row[1] = 'queued'
+    original_update = db.set_raw_range
+    def unknown(range_, rows):
+        if range_ == "'_手入力受付'!A2":
+            if delivered: original_update(range_, rows)
+            raise RuntimeError('synthetic cancellation response lost')
+        original_update(range_, rows)
+    db.set_raw_range = unknown
+    with pytest.raises(RuntimeError): execute_queue(db, apply=True)
+    assert db.queue[2][1] == 'error' and db.ledger == []
+    before = [row[:] for row in db.queue]
+    if delivered:
+        assert execute_queue(db, apply=True)['manual_posted'] == 0
+    else:
+        with pytest.raises(StateError, match='manual_cancel_reconciliation_required'):
+            execute_queue(db, apply=True)
+    assert db.queue == before and db.ledger == []
+
+
 def test_manual_schedule_utc_maps_to_the_four_approved_jst_times():
     from datetime import datetime, timedelta, timezone
     from pathlib import Path
