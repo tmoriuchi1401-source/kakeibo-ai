@@ -49,6 +49,10 @@ CURRENT_FAILED_RUN = 47197420784
 CURRENT_FAILED_HEAD = '591517a1b98c4562a73ff6dfe6b6d9f9ee064380'
 CURRENT_CHECKPOINT = '2026-12-03T01:14:36+09:00'
 CURRENT_ANCHOR_SHA256 = '5784bb4bbb599858b4b9471b56f87e4f9709820fbb8b0cd6078a979b1b10043d'
+# The same pending bytes after the separately approved two keepForever updates.
+# Independent proof: only native355->356 / parent2891->2892 metadata versions.
+# This additional full-snapshot pin is not a generic metadata-drift exception.
+CURRENT_RETAINED_ANCHOR_SHA256 = 'eecc6c86d6dab7e698cf533325170c1bcf80ab7804242b68225e7d71e9e066b0'
 CURRENT_NATIVE_SHA256 = '5266449c5b29a8da5d42c6a4f8c6742aed048fb2196cf452ed5ab717168055eb'
 CURRENT_PARENT_SHA256 = 'e4a0cd276e5b65a0bf97388c4d3883eb9809d459ada9be1b6ca20384b14a473b'
 AUTH_RUN = 47325721091
@@ -103,7 +107,9 @@ def validate_record(record):
     anchor = record['anchor']
     require(type(anchor) is dict and set(anchor) == {'schema', 'failed_run', 'checkpoint', 'bindings',
             'projection_folder_id', 'before', 'proofs', 'protection'}, code='AR_VALIDATE_RECORD_003')
-    require(digest(anchor) == pins['anchor'] and anchor['schema'] == 1
+    approved_anchor = digest(anchor) == pins['anchor'] or (
+        pins['run'] == CURRENT_FAILED_RUN and digest(anchor) == CURRENT_RETAINED_ANCHOR_SHA256)
+    require(approved_anchor and anchor['schema'] == 1
             and record['bindings'] == anchor['bindings'] and record['projection_folder_id'] == anchor['projection_folder_id']
             and anchor['failed_run'] == pins['run'] and anchor['checkpoint'] == pins['checkpoint']
             and record['before']['amazon_gmail'] == anchor['before']['amazon_gmail'] == pins['native']

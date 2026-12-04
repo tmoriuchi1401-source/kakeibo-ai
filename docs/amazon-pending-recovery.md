@@ -200,3 +200,29 @@ alone is not a permanent operating fix. Publishing status, grant-duration policy
 and any further credential exchange remain separate approvals, with the existing
 account/client/scope retained. No publishing-setting change is included in this PR.
 See [Google refresh-token expiration](https://developers.google.com/identity/protocols/oauth2).
+
+## Retaining the approved evidence changes Drive versions
+
+The owner authorized permanent retention of the two existing pending revisions
+before release. Both keepForever updates and independent old-byte readbacks
+succeeded. Drive advanced native metadata355→356 and parent2891→2892 while all
+four state payloads, checkpoint, accounting values/formulas, documents, ACLs,
+inputs and histories stayed byte-identical. The old record correctly stopped
+before release; no release dispatch or financial write occurred.
+
+The original anchor/record and successful Preview47336617299 remain unchanged.
+One additional, closed full-snapshot anchor is proposed:
+`eecc6c86d6dab7e698cf533325170c1bcf80ab7804242b68225e7d71e9e066b0`.
+Its derived record is
+`03fb07e974a17c6def7999a2b6dd7cdef4334efa430dba99aa1aaa4506761276`.
+Independent reconstruction of each previous metadata object by subtracting
+exactly one version reproduced the original pinned metadata hash; every other
+field and protected-content hash matched. This is evidence for these two
+completed operations, not a generic permission to disregard future versions.
+
+Validation still requires the complete reviewed anchor and every fresh metadata
+proof. Arbitrary retention snapshots, other metadata changes, new payloads or
+another case fail closed. Current pending/native/source hashes and all old-case
+and release-history fences stay pinned. A separately approved main promotion
+and a new successful Cloud Preview at that main/record are required before the
+previously approved single release. The old keepForever requests are not resent.
