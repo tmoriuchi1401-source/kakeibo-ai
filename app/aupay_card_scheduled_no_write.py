@@ -33,6 +33,45 @@ GUARD_NATIVE='f4f4d9f76ff3cbe0ec50167a4c68ed5d1aad58de7945f4f0f66c5811b5054379'
 GUARD_PARENT_CARD='6f2c52e4ba730ea946e5d1b89bb521e669d113fba063ca6bfd983f097890388a'
 GUARD_ANCHOR='b96aefbc3c88c79966ddfc9c46fd2ec011309a089e4a579e20a32943b81e0bda'
 
+# One independently inspected failure before ANY Google credential injection.
+# The immutable workflow blob, exact job and skipped business steps prove its
+# lack of a Google write capability; a failure conclusion alone never does.
+PRE_CREDENTIAL_RUN=47241529833
+PRE_CREDENTIAL_JOB=144733743122
+PRE_CREDENTIAL_EXECUTION=dict(id=PRE_CREDENTIAL_RUN,head_sha='591517a1b98c4562a73ff6dfe6b6d9f9ee064380',head_branch='main',run_attempt=1,
+    status='completed',conclusion='failure',event='schedule',path='.github/workflows/aupay-card-incremental-apply.yml',created_at='2026-12-04T01:14:15Z')
+PRE_CREDENTIAL_WORKFLOW_BLOB='c72e0553e8d226330230c05c7661f1cdfa630095'
+
+
+def verify_precredential_run(github):
+    actual=github.get(f'actions/runs/{PRE_CREDENTIAL_RUN}')
+    require(all(actual.get(k)==v for k,v in PRE_CREDENTIAL_EXECUTION.items()),'no_write_run_unproven')
+    require(actual['actor']['login']==actual['triggering_actor']['login']=='tmoriuchi1401-source','no_write_run_unproven')
+    workflow=github.get('contents/'+PRE_CREDENTIAL_EXECUTION['path']+'?ref='+PRE_CREDENTIAL_EXECUTION['head_sha'])
+    require(workflow['sha']==PRE_CREDENTIAL_WORKFLOW_BLOB,'no_write_run_unproven')
+    jobs=github.get(f'actions/runs/{PRE_CREDENTIAL_RUN}/jobs?per_page=100')
+    require(jobs['total_count']==len(jobs['jobs'])==1,'no_write_jobs_unproven');job=jobs['jobs'][0]
+    require(job['id']==PRE_CREDENTIAL_JOB and job['run_id']==PRE_CREDENTIAL_RUN and job['name']=='apply'
+        and job['status']=='completed' and job['conclusion']=='failure' and job['runner_group_name']=='GitHub Actions'
+        and job['labels']==['ubuntu-24.04'],'no_write_job_unproven')
+    for number,name,conclusion in (
+        (2,'Reject debug logging before credential injection','skipped'),
+        (3,'Run actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683','success'),
+        (4,'Run actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065','success'),
+        (5,'Live main and run guard with job-start validated and flags','failure'),
+        (6,'Install reviewed hash-pinned wheels before Google credentials','skipped'),
+        (7,'One checkpoint Apply with protected reviews and exact readback','skipped')):
+        steps=[s for s in job['steps'] if s['number']==number]
+        require(len(steps)==1 and steps[0]['name']==name and steps[0]['status']=='completed'
+            and steps[0]['conclusion']==conclusion,'no_write_step_unproven')
+
+
+def verify_precredential_state(native,parent,checkpoint_value):
+    from .aupay_card_window_preview import checkpoint
+    require(checkpoint_value is not None,'no_write_state_required')
+    checkpoint(native,checkpoint_value)  # Includes leases, capabilities and UNKNOWN journals.
+    require(all(v['phase']=='ready' and not v['attempt'] and not v['error'] for v in parent['sources'].values()),'parent_pending')
+
 
 def verify_guard_run(github):
     actual=github.get(f'actions/runs/{GUARD_RUN}')

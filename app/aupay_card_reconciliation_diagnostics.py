@@ -31,6 +31,9 @@ EFFECT_STATES = {
 }
 # Exact literals only. A syntactically safe-looking external message is NOT a code.
 ERROR_CODES = frozenset({
+    'commit_mismatch','main_changed','workflow_mismatch','production_flags_mismatch',
+    'run_identity_mismatch','run_inventory_incomplete','checkpoint_changed',
+    'no_write_run_unproven','no_write_jobs_unproven','no_write_job_unproven','no_write_step_unproven','no_write_state_required',
     'competing_run','pending_state_changed','apply_timeout','money_book_changed_before_write',
     'parent_pending','previous_dispatch_no_retry',
     'review_book_changed','review_projection_changed','saved_review_changed','review_insert_invalid',

@@ -18,6 +18,7 @@ from .aupay_card_incremental_recovery import (
     CATCHUP_NO_WRITE_RUN, CATCHUP_NO_WRITE_CHECKPOINT, CATCHUP_NO_WRITE_EXECUTION, verify_catchup_no_write_state,
 )
 from . import aupay_card_scheduled_no_write as scheduled_no_write
+from .aupay_card_reconciliation_diagnostics import exception_summary
 
 WORKFLOW = "aupay-card-incremental-apply.yml"
 CONFIRM = "APPLY_CHECKPOINT_FRESH_PLAN_ONCE"
@@ -87,7 +88,7 @@ def controls(env, head, github, *, expected_checkpoint=None, reconciliation_stat
     require(all(env.get(k) == v for k, v in FLAGS.items()), "production_flags_mismatch")
     require(github.get("git/ref/heads/main")["object"]["sha"] == head, "main_changed")
     current = int(env["GITHUB_RUN_ID"])
-    require(current not in {CATCHUP_NO_WRITE_RUN, scheduled_no_write.RUN,scheduled_no_write.GUARD_RUN}, "previous_dispatch_no_retry")
+    require(current not in {CATCHUP_NO_WRITE_RUN, scheduled_no_write.RUN,scheduled_no_write.GUARD_RUN,scheduled_no_write.PRE_CREDENTIAL_RUN}, "previous_dispatch_no_retry")
     run = github.get(f"actions/runs/{current}")
     require(run["id"] == current and run["head_sha"] == head and run["run_attempt"] == 1
             and run["event"] == env["GITHUB_EVENT_NAME"]
@@ -169,6 +170,13 @@ def history_controls(github, head, *, checkpoint_value, current=None,
             seen.add(prior["id"])
             if prior["id"] == current:
                 require(prior["head_sha"] == head and prior["run_attempt"] == 1, "run_identity_mismatch")
+                continue
+            if prior['id']==scheduled_no_write.PRE_CREDENTIAL_RUN:
+                require(all(prior.get(k)==v for k,v in scheduled_no_write.PRE_CREDENTIAL_EXECUTION.items()),'no_write_run_unproven')
+                scheduled_no_write.verify_precredential_run(github)
+                require(defer_reconciliation or reconciliation_state is not None,'no_write_state_required')
+                if reconciliation_state is not None:
+                    scheduled_no_write.verify_precredential_state(*reconciliation_state,checkpoint_value)
                 continue
             if prior['id']==scheduled_no_write.GUARD_RUN:
                 require(all(prior.get(k)==v for k,v in scheduled_no_write.GUARD_EXECUTION.items()),'no_write_run_unproven')
@@ -269,8 +277,8 @@ def main():
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
             controls(env, head, GitHub(env), defer_reconciliation=True)
         result = dict(success=True, guard=True)
-    except BaseException:
-        result = dict(success=False, error="incremental_guard_stopped_no_retry")
+    except BaseException as error:
+        result = dict(success=False, error="incremental_guard_stopped_no_retry",diagnostic=exception_summary(error))
     print(json.dumps(result, sort_keys=True))
     return 0 if result["success"] else 1
 
