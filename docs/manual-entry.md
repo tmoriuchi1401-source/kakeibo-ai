@@ -1,18 +1,54 @@
-# 現金支出の手入力（初期版）
+# 現金支出の手入力と家族認証の維持
 
 スマホで金額を入力し、必要なら内容・日付・カテゴリ・メモを変更する。支払方法は現金、カテゴリ未選択なら「その他 / 未分類」。大カテゴリを選ぶと、小カテゴリはその配下だけをリスト表示する。受付後に GitHub Actions が正式な「支出明細」に追記して日常表示を更新する。受付から反映までは待ち時間がある。
 
 同じ受付 ID は二度書き込まない。取消は別の受付として実行し、記帳後なら計上状態を `void` にして集計から除外する。原本行は削除しない。元の受付が先に処理されていなければ取消して書き込みを防ぐ。
 
-## 導入
+## 維持要件と現在の変更範囲
+
+2026-12-04の本人指示により、本人と妻の手入力、取消、既存writer、UUID、
+受付・記帳・取消履歴を維持する。現行の家族用本人確認Scriptとowner backend、
+既存デプロイ・リンク・設定・`_手入力受付`・このworkflowは資産削除から除外する。
+露出トークンの失効は機能廃止ではない。
+
+PATをGoogleに置く方式は設計契約A13に反するため再発行しない。既存の2つのScriptと
+Google本人認証、既存サービスアカウント、`manual-entry.yml`、共通実行lockを使い、
+起動部分だけをCloudの受付取得へ置き換える。新規Script・シート・サーバー・OAuth
+client・scope・共有権限を追加しない。ここにある実装は、本番反映・配備・起動設定・
+金融処理の承認を代替しない。既定では起動しない。
+
+`apps-script/manual-entry`は既存backend、`apps-script/manual-identity`は既存の家族用
+本人確認Scriptに対応する。後者のファイルを追加しても、新しいGoogle資産を作らない。
+従来のGoogle本人認証・許可された家族2名・audienceと有効期限の検証を維持する。
+個人メールを公開コードに埋めず、既存の固定ownerを`MANUAL_OWNER_EMAIL`へ移す。
+owner変更や家族許可範囲の変更を認める設定ではない。
+
+## 別途承認後の既存環境の切替
 
 1. この変更を main に反映し、CI が成功した SHA を既存の `KAKEIBO_VALIDATED_MAIN_SHA` に設定する。既存の production 設定、Sheets / Drive のサービスアカウント権限を確認する。
-2. 自分専用の standalone Apps Script プロジェクトを作り、`apps-script/manual-entry/Code.gs`、`Index.html`、`appsscript.json` を配置する。`Code.gs` にある `doGet` などの関数を、既存のカテゴリ操作スクリプトと同じファイルに貼り合わせない。
-3. スクリプトプロパティ `MANUAL_SPREADSHEET_ID` に Actions の `SPREADSHEET_ID` と同じ台帳の ID を設定する。`MANUAL_GITHUB_TOKEN` にこのリポジトリ限定の fine-grained PAT（Actions: read/write、Metadata: read）を設定する。トークンはシート・Git・チャット・URLに書かない。Apps Script プロジェクトは共有しない。
-4. 所有者で `installManualEntry` を一度実行し、Google の Sheets と外部通信の権限を承認する。台帳の「カテゴリ」と「支出明細」を確認し、非表示の `_手入力受付` を作る。このシートを削除・編集しない。
-5. ウェブアプリとして新規デプロイし、**実行ユーザー: 自分 / アクセス: 自分のみ**を指定する。URLをiPhoneのホーム画面に追加する。アクセスを「全員」や「Googleアカウントを持つ全員」にしない。
-6. まずテストの現金支出を1件登録し、受付、Actions 完了、支出明細への1行追記、日常表示、画面からの取消と `void` を確認する。本番の既存支出と同じ内容を試し入力しない。
+2. 既存2プロジェクトのコード・manifest・デプロイ・設定・受付・会計・復元手段を固定する。Gitの旧owner専用UIより、現行の家族認証を優先する。既存カテゴリScript等と貼り合わせない。
+3. 両Scriptの`MANUAL_OWNER_EMAIL`に旧コードで固定されていた同じownerを設定し、既存2名の許可設定と照合する。backendの`MANUAL_SPREADSHEET_ID`、両者の家族設定、既存audience、本人確認Scriptのbackend URLは保持する。秘密値を出力しない。
+4. backendの`MANUAL_CLOUD_QUEUE_ENABLED`をfalseのまま必要な差分のみ配置し、既存デプロイの版を更新する。backendのowner実行、家族用Scriptのアクセス者実行と既存アクセス範囲を維持する。URL・project・scope・共有・既存監査設定を変えない。認証処理の失敗は固定エラーへ置き換え、秘密値やGoogle例外本文を出さない。受付シートは作り直さない。manifestが既存配備と一致する場合は再配備しない。
+5. `KAKEIBO_MANUAL_QUEUE_MODE=preview`で受付件数・旧状態の除外・起動境界を読み取り専用で検証する。これは本番の新規記帳検証ではない。`apply`入力を送っても、この設定では書込み前に拒否する。会計・受付・原本・他の永続状態が不変であることを独立確認する。旧トークンは失効を確認し、Googleの旧propertyも値を再掲せず除去する。
+6. 起動・金融処理の承認後にだけCloud設定を`apply`、backendの受付をtrueへ切り替える。新規受付から記帳・取消・同じ画面の結果まで、本人と妻それぞれの認証を確認する。新たな実記帳試験は別途金融承認に従い、合成テストを実機完了と扱わない。
 
 Apps Script のコードを更新した場合はウェブアプリのデプロイ版も更新する。新しい main が検証 SHA と異なる間はワーカーのジョブが起動しない。既存の台帳処理と同じ production concurrency group を共有するため、受付はすぐでも反映には時間がかかることがある。
 
-受付シートで `dispatch_failed` は GitHub 接続エラー、`error` は処理中断を示す。`dispatching` が長く続く場合は、対応する UUID の Actions run と validated SHA を確認する。通信結果が不明な受付や一部反映済みのエラーは、同じ支出を再入力せずに台帳の ID `MAN-...` と受付行を照合する。UUID だけを Actions に渡し、入力内容はスプレッドシート内に保持する。
+新規受付は同じ6列の台帳へ`queued`で保存する。旧`dispatching`、`dispatch_failed`、
+`running`、`error`、結果不明の受付はCloud巡回で採用しない。旧UUIDを新規UUIDへ
+付け替えず、履歴を上書きしない。新しい受付だけを既存writerへ渡し、claim以後の
+応答不明は次回巡回で再送しない。取消も従来の固定IDと`void`を維持する。
+旧結果不明の受付を、新しい取消UUIDから採用して処理することも禁止し、先に照合する。
+
+Cloudは5分間隔の起動予定で、共有lockやGitHub側の遅延があれば待つ。最長5分の保証ではない。
+一度に10件までとし、残りの未claim受付は次回へ残す。未知・不一致を集約や部分成功で隠さない。
+公開repoの標準runnerを利用する前提で、追加のサーバーを作らない。
+[GitHubの標準runnerの利用条件](https://docs.github.com/en/actions/concepts/billing-and-usage)も確認する。
+
+Cloud設定が未設定/offならjobは起動せず、previewではreadonlyクライアントしか使わない。
+入力・UUIDは公開workflow引数やrun名へ渡さず、台帳内に保持する。表示・ログは件数と
+固定のエラーだけとし、Googleの例外本文・ID token・credential・入力内容を出さない。
+
+切替の退避には旧PAT値を含めず、失効済みという事実と指紋だけを残す。問題発生時は
+新規受付とCloud applyを停止して入力・旧attempt・新queued履歴を保持する。
+旧PAT方式への復帰、処理中UUIDの再送、別UUIDでの再入力をrollbackとしない。
