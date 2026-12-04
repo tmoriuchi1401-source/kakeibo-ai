@@ -2,7 +2,8 @@ name: Manual expense entry
 run-name: Manual queue ${{ inputs.mode || vars.KAKEIBO_MANUAL_QUEUE_MODE }}
 on:
   schedule:
-    - cron: '2-59/5 * * * *'
+    # 00:12, 06:12, 12:12, 18:12 JST; intake still saves immediately.
+    - cron: '12 3,9,15,21 * * *'
   workflow_dispatch:
     inputs:
       mode:
