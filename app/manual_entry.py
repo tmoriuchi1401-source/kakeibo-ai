@@ -148,7 +148,13 @@ def execute(db, request_id, *, refresh_projection=lambda: {}, pending_state="dis
 def execute_queue(db, *, apply=False, refresh_projection=lambda: {}):
     """Only new queued requests are eligible; historical attempts are never adopted."""
     requests = _requests(db)
-    selected = sorted(((number, row[:]) for number, row in requests.values() if row[1] == "queued"), key=lambda item: item[0])
+    def order(item):
+        # A cancellation accepted during the six-hour wait must reach the
+        # existing cancel validator before its still-unposted original.
+        try: payload = json.loads(item[1][2])
+        except (ValueError, TypeError): payload = None
+        return (not (isinstance(payload, dict) and "target" in payload), item[0])
+    selected = sorted(((number, row[:]) for number, row in requests.values() if row[1] == "queued"), key=order)
     if any(not UUID.fullmatch(str(row[0])) for _, row in selected):
         raise StateError("manual_request_id_invalid")
     if not apply:

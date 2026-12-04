@@ -168,6 +168,61 @@ def test_unknown_append_is_not_retried_by_the_next_queue_run():
     assert len(calls) == len(db.ledger) == 1
 
 
+def test_six_hour_or_longer_wait_does_not_expire_or_repost_an_accepted_request():
+    db = FakeDB(); db.add(); db.queue[1][1] = 'queued'
+    db.queue[1][3] = '2026-11-01T15:12:00Z'  # Older than a six-hour/month boundary.
+    saved = db.queue[1][:]
+    assert execute_queue(db, apply=True)['manual_posted'] == 1
+    assert db.queue[1][0] == saved[0] and db.queue[1][2:4] == saved[2:4]
+    assert db.ledger[0][0] == expense_id(FIRST)
+    assert execute_queue(db, apply=True)['manual_posted'] == 0
+    assert len(db.ledger) == 1
+
+
+def test_cancel_accepted_during_wait_prevents_even_a_temporary_expense():
+    db = FakeDB(); db.add(); db.add(CANCEL, {'target': FIRST})
+    for row in db.queue[1:]:
+        row[1] = 'queued'; row[3] = '2026-11-30T15:13:00Z'
+    refreshes = []
+    assert execute_queue(db, apply=True, refresh_projection=lambda: refreshes.append(True)) == {
+        'manual_posted': 0, 'manual_cancelled': 1, 'manual_ignored': 1}
+    assert db.ledger == refreshes == []
+    assert db.queue[1][1] == 'cancelled' and db.queue[2][1] == 'complete'
+    before = [row[:] for row in db.queue]
+    assert execute_queue(db, apply=True)['manual_posted'] == 0
+    assert db.queue == before
+
+
+def test_cancel_after_the_old_first_batch_boundary_is_checked_before_its_original():
+    db = FakeDB()
+    ids = [str(UUID(int=i+1)) for i in range(10)]
+    for request_id in ids:
+        db.add(request_id); db.queue[-1][1] = 'queued'
+    db.add(CANCEL, {'target': ids[0]}); db.queue[-1][1] = 'queued'
+    first = execute_queue(db, apply=True)
+    assert first == {'manual_posted': 8, 'manual_cancelled': 1, 'manual_ignored': 1}
+    assert expense_id(ids[0]) not in db.expense_index()
+    assert db.queue[10][1] == 'queued'  # Unclaimed remainder persists for the next run.
+    assert execute_queue(db, apply=True)['manual_posted'] == 1
+    assert len(db.ledger) == 9 and len(db.expense_index()) == 9
+
+
+def test_manual_schedule_utc_maps_to_the_four_approved_jst_times():
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+    import yaml
+    workflow = yaml.safe_load((Path(__file__).parents[1]/'.github/workflows/manual-entry.yml').read_text())
+    trigger = workflow.get('on', workflow.get(True))
+    cron = trigger['schedule'][0]['cron']
+    assert cron == '12 3,9,15,21 * * *'
+    minute, hours, *_ = cron.split()
+    times = sorted(datetime(2026, 12, 31, int(hour), int(minute), tzinfo=timezone.utc)
+                   .astimezone(timezone(timedelta(hours=9))).strftime('%H:%M') for hour in hours.split(','))
+    assert times == ['00:12', '06:12', '12:12', '18:12']
+    assert trigger['workflow_dispatch']['inputs']['mode']['options'] == ['preview', 'apply']
+    assert workflow['concurrency']['group'] == 'kakeibo-production'
+
+
 def queue_env():
     return {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted', 'RUNNER_OS': 'Linux',
         'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_WORKFLOW_SHA': 'a'*40,
