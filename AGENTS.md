@@ -7,6 +7,16 @@ or changing execution paths. A01–A15 apply globally and take precedence over
 historical subsystem plans. Preserve STOP/UNKNOWN/permanent fences. The fixed
 card repair approval does not activate receipt connection or any schedule.
 
+## Manual entry preservation (2026-12-04 owner requirement)
+
+Keep the existing manual-entry system, including the wife's authenticated use,
+entry, cancellation, stable UUIDs, ledger writer and history. Its current family
+identity/backend Scripts, deployments, required settings, workflow and intake
+sheet are protected from asset cleanup. Revoking an exposed credential does not
+authorize retiring the feature. See `docs/manual-entry.md` for the PAT-free
+replacement and separate production/activation approval. Do not resend historical
+dispatching, failed, running or unknown requests during a transport migration.
+
 ## Receipt/PDF review and iPhone UI work
 
 Before planning or changing the receipt-review, medical manual-entry, PDF page/grouping, unified review, authentication/confirmation UI, or related Cloud deployment path:

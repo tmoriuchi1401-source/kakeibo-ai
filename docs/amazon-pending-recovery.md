@@ -1,6 +1,9 @@
 # Fixed Amazon pending recovery design — not activated
 
-The entry prepares one state-only reconciliation of failed run `46166522669`.
+The entry contains two closed, independently pinned cases. The default historical
+case `46166522669` retains its original contract. The proposed current case
+`47197420784` uses the same observer, capsule and two-marker engine; it does not
+add another workflow, authentication basis or financial path.
 It reuses `DurableState.release_after_reconciliation`,
 `ProductionLedger.release_after_reconciliation`, the existing exact-payload
 `ReleaseOnlyTransport`, RSA/AES/PSS capsule decoder, GET-only observers and the
@@ -11,9 +14,11 @@ new service, database, credential, Secret, Variable or local resident process.
 
 PR223 deployment was separately authorized. This new workflow/code is a proposal;
 its merge, production Preview dispatch and state release require subsequent owner
-decisions. Amazon native159 and the original Amazon parent source remain pending;
-the parent generation and other sources may advance through normal scheduled runs.
-CORE=false, card/bank schedules=true. No release capsule is issued by this PR.
+decisions. For the historical case, native159 and its original source subtree
+were pinned and CORE=false was required. For the current case, native175 and its
+different source subtree are pinned and CORE/card/bank=true are retained under the
+same common lock. The state-release capability is never inferred from schedule
+settings. No release capsule is issued by this change.
 
 The workflow is manual only, defaults to `preview`, and requires the owner as both
 actor and triggering actor, attempt1, GitHub-hosted Linux, main/ref/workflow/event
@@ -75,7 +80,7 @@ main SHA, operation, observed time and expiry (maximum900 seconds), owner approv
 `financial_write_authority=false`, and `state_release_authorized` equal to whether
 the operation is release. Preview approval can never authorize release.
 
-Release additionally requires explicit `RELEASE_AMAZON_PENDING_46166522669`, and a
+Release additionally requires explicit `RELEASE_AMAZON_PENDING_<case_run>`, and a
 signed successful Preview run ID. That run must be owner-dispatched, attempt1,
 same main SHA/workflow and same record hash in its workflow-derived run title.
 The selected `reconcile` job and named processing AND receipt-upload steps must
@@ -98,7 +103,7 @@ incomplete or excessively large inventory fails closed; it is not silently ignor
 | Mode/target | External change |
 |---|---|
 | Preview | 0 writes; both APIs run only on memory transports |
-| Release: Amazon native | 159→160, pending→ready, attempt cleared; all files/checkpoint/history exact |
+| Release: Amazon native | 159→160 for the historical case; 175→176 for the current case; only pending/attempt cleared, all files/checkpoint/history exact |
 | Release: parent | execution-start generation G→G+1; only Amazon pending/attempt/error cleared; all other fields exact |
 | Financial, protected docs/rules, card, bank, originals, configuration | 0 writes |
 
@@ -147,3 +152,77 @@ the same latest signed record in cloud Preview, independently confirm write0, th
 state-release approval. Preserve a separate decision for catch-up Apply and CORE.
 Original failure HTTP status remains historically unavailable; none is inferred
 from a successful current Preview or this proposal.
+
+## Current failure and Gmail restoration (2026-12-04)
+
+The fixed current failure is scheduled run `47197420784`, head
+`591517a1b98c4562a73ff6dfe6b6d9f9ee064380`, checkpoint
+`2026-12-03T01:14:36+09:00`. Independent Drive revision evidence proved that its
+native files/checkpoint were unchanged and only the pending envelope advanced.
+The anchor also retains the legitimate bank run `47319489254` and parent1504.
+Only that native payload and Amazon parent-source subtree are eligible; the
+historical case cannot claim this request, and swapping the two bindings stops
+before either writer is allocated. All earlier attempts/evidence remain intact.
+
+The owner separately authorized renewal of the existing Gmail-only grant.
+Auth-only run `47325721091` passed with the same client and scope and one official
+refresh; mail/state/financial calls were zero. The current recovery checks this
+fixed owner/main/attempt1 job, its successful auth step and skipped state step,
+main ancestry, and the unchanged auth-module blob. This is connection evidence,
+not a state-release or financial approval. The state step receives no Gmail or
+AI credential and cannot acquire a Sheets writer.
+
+`case_run` is a closed workflow choice. Its ID, private anchor, native generation,
+checkpoint and target hashes are pinned in code. The selected entry must match
+the signed record before opening Google clients. Auth-only runs and the old
+case have disjoint target hashes and do not consume this case; every prior
+release/unknown dispatch bearing the current case identity still consumes it.
+Old-case history/flags and all signed Preview/TTL/content/readback guards remain.
+
+Operator evidence is finalized and checked inside `kakeibo-production`, then the
+native/parent writes and independent reads finish under that same lock. Normal
+bank/card activity before lock acquisition is accepted only through the existing
+bounded, independently verified audits and a fresh record/Preview. Unknown drift
+stops before writes. A normal schedule is not paused merely to keep an old record
+current, and the GET/write/GET store is not described as distributed CAS.
+
+Existing iPhone review inputs, original references, catalog/history and the 30
+manual-entry rows are independently compared by the operator before and after;
+the release engine has no capability to mutate those assets. No UI migration,
+new posting, catch-up, original action or deletion is included. CORE/card actual
+scheduled success remains a separate completion condition. The first child
+`clients / OtherError` remains historically unresolved; later `invalid_grant`
+and a successful new grant do not rewrite that old exception.
+
+The existing Gmail project was also observed in OAuth Testing status. Gmail
+refresh grants in external Testing normally expire after seven days; renewal
+alone is not a permanent operating fix. Publishing status, grant-duration policy
+and any further credential exchange remain separate approvals, with the existing
+account/client/scope retained. No publishing-setting change is included in this PR.
+See [Google refresh-token expiration](https://developers.google.com/identity/protocols/oauth2).
+
+## Retaining the approved evidence changes Drive versions
+
+The owner authorized permanent retention of the two existing pending revisions
+before release. Both keepForever updates and independent old-byte readbacks
+succeeded. Drive advanced native metadata355→356 and parent2891→2892 while all
+four state payloads, checkpoint, accounting values/formulas, documents, ACLs,
+inputs and histories stayed byte-identical. The old record correctly stopped
+before release; no release dispatch or financial write occurred.
+
+The original anchor/record and successful Preview47336617299 remain unchanged.
+One additional, closed full-snapshot anchor is proposed:
+`eecc6c86d6dab7e698cf533325170c1bcf80ab7804242b68225e7d71e9e066b0`.
+Its derived record is
+`03fb07e974a17c6def7999a2b6dd7cdef4334efa430dba99aa1aaa4506761276`.
+Independent reconstruction of each previous metadata object by subtracting
+exactly one version reproduced the original pinned metadata hash; every other
+field and protected-content hash matched. This is evidence for these two
+completed operations, not a generic permission to disregard future versions.
+
+Validation still requires the complete reviewed anchor and every fresh metadata
+proof. Arbitrary retention snapshots, other metadata changes, new payloads or
+another case fail closed. Current pending/native/source hashes and all old-case
+and release-history fences stay pinned. A separately approved main promotion
+and a new successful Cloud Preview at that main/record are required before the
+previously approved single release. The old keepForever requests are not resent.

@@ -394,7 +394,8 @@ def catchup_preview(env, github, head, private, card, parent, amazon, db, money_
         # an Apply run or use precredential deferral as a completed preflight.
         native=validate(card.read(),card.binding)
         ledger=validate_ledger(parent.read(),parent.binding)
-        history_controls(github,head,checkpoint_value=cp,reconciliation_state=(native,ledger),receipt_env=env)
+        history_controls(github,head,checkpoint_value=cp,reconciliation_state=(native,ledger),receipt_env=env,
+            core_expense_db=LiteralRows(db),rule_enabled=env.get('CATEGORY_RULE_AUTO_APPLY_ENABLED')=='true')
         if datetime.fromisoformat(cp)>=datetime.fromisoformat(NO_WRITE_CHECKPOINT):
             verify_no_write_state(native,ledger,cp,
                 financial=lambda:financial_data(db.svc,db.sid,
