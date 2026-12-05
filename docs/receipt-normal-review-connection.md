@@ -179,6 +179,8 @@ PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資
 別の対応へ暗黙に切り替えず停止する。通知と失敗要求から支出作成を許さず、失敗の確認は再実行にしない。
 旧queued/pending・結果不明を採用せず、応答消失は既存startedフェンスを保持する。
 入力・UUID保持は既存修正と同じowner/catalog照合を共用する。native intent保存・適用・会計更新は0。
+本番用factoryも既存のread-only projection store/会計DBで構築する。未更新projectionは保留し、
+表示のためにrefreshや保存を行わない。既存IDを追加の短い上限で切り捨てず、native制約を維持する。
 このbackendに既存の候補/対象選択を渡す本番入口と旧フォームの受付廃止は未接続であり、
 日常画面を先行変更しない。新しいUI項目・タブ・Script・認証・writerは追加しない。本番未配備。
 

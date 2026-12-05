@@ -138,3 +138,69 @@ def test_changed_link_after_reservation_keeps_started_fence_without_old_ui_or_re
     assert request['state']=='started' and 'intake' not in port.calls
     with pytest.raises(StateError,match='unknown_no_retry'):runtime.start_money(target)
     assert transport.read()==saved and 'intake' not in port.calls
+
+
+def test_real_production_native_factory_keeps_money_store_and_ledger_read_only(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import re
+    from app import google_clients,sheets,projection_store
+    from app.projection_store import ReadOnlyProjectionStore
+    from app.receipt_hosted_writer import ReadOnlyFinancialDB
+    from app.receipt_purpose_owner import open_services
+    from app.monthly_projection import ProjectionError
+    runtime,_,ai,port,accounting,_,_,original,_=rig(monkeypatch,'money')
+    from app.projection_refresh import ProjectionRefresh
+    from test_projection_refresh import Reader
+    store=original.store;native_ledger=original.writer.ledger
+    ProjectionRefresh(store,Reader(list(native_ledger.rows['支出明細'].values()))).bootstrap([('その他','未分類')])
+    original_state=before(original)
+    class DB:
+        sid='synthetic-sheet'
+        def get_raw(self,region):
+            match=re.fullmatch(r"'([^']+)'!A([0-9]+):([A-Z]+)([0-9]+)",region);assert match
+            rows=list(native_ledger.rows[match[1]].values());first,last=int(match[2]),int(match[4])
+            width=1 if match[3]=='A' else 13 if match[3]=='M' else 12
+            return deepcopy([row[:width] for row in rows[max(0,first-2):last-1]])
+        def _execute_sheet_read(self,request):return request().execute()
+    db=DB();db.svc=SimpleNamespace(spreadsheets=lambda:SimpleNamespace(get=lambda **kw:SimpleNamespace(execute=lambda:dict(
+        sheets=[dict(properties=dict(title=title,gridProperties=dict(rowCount=len(rows)+1))) for title,rows in native_ledger.rows.items()]))))
+    connect=Mock(return_value=db.svc);monkeypatch.setattr(google_clients,'read_only_sheets_service',connect)
+    monkeypatch.setattr(sheets,'SheetsDB',lambda *a,**kw:db)
+    def projection(*a,**kw):
+        assert kw==dict(read_only=True);return ReadOnlyProjectionStore(store)
+    monkeypatch.setattr(projection_store,'store_from_environment',projection)
+    runtime.purpose_services=open_services(SimpleNamespace(spreadsheet_id=db.sid),runtime.owner.store,Mock(),
+        dict(KAKEIBO_AMAZON_MONEY_MODE='confirmed-v1',CATEGORY_RULE_AUTO_APPLY_ENABLED='true'))
+    connect.assert_not_called();key=next(iter(original.writer._book()['records']))
+    target=runtime.money_target(key);connect.assert_called_once()
+    service=runtime.purpose_services._get('money')
+    assert type(service.store) is ReadOnlyProjectionStore and type(service.writer.ledger.db) is ReadOnlyFinancialDB
+    with pytest.raises(ProjectionError,match='write_forbidden'):service.store.write('money',{})
+    with pytest.raises(StateError,match='financial_write_forbidden'):service.writer.ledger.db.append_raw('支出明細',[])
+    runtime.start_money(target);entry=json.loads(port.state['cases'][1][4])
+    port.register_case(entry,dict(action='別の確定取引として計上'));result=runtime.register(entry['request_id'])
+    assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0
+    assert before(original)==original_state and accounting.calls==ai.analyze_receipt.call_count==0
+    store.data['journal']['append']=True;dirty_state=before(original)
+    with pytest.raises(MoneyError,match='money_projection_refresh_required'):runtime.money_target(key)
+    assert before(original)==dirty_state and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('kind',['expense','refund_origin'])
+def test_existing_long_identifiers_are_preserved_without_an_extra_admission_limit(monkeypatch,kind):
+    runtime,_,_,port,_,_,_,service,_=rig(monkeypatch,'money');identifier='synthetic-'+('x'*300)
+    if kind=='expense':
+        key=next(iter(service.writer._book()['records']));row=legacy_row();row[0]=identifier
+        service.writer.ledger.rows['支出明細'][identifier]=row;args=dict(expense_ids=[identifier])
+    else:
+        from test_amazon_money import setup,record
+        _,ledger,writer=setup({identifier:dict(state='settled',amount=1000,expense_ids=['legacy'])})
+        ledger.rows['支出明細']['legacy']=legacy_row()
+        value=record(kind='refund',amount=-300,source_id='synthetic-long-refund',reference='transaction:long-refund')
+        writer.apply([value],limit=1);service=MoneyReviews(writer);runtime.purpose_services.money=service
+        key=value.money_id;args=dict(related_id='legacy:'+identifier)
+    original=before(service);target=runtime.money_target(key,**args);runtime.start_money(target)
+    entry=json.loads(port.state['cases'][1][4]);native=json.loads(entry['native_snapshot_json'])
+    assert any(identifier in option['expense_ids'] or identifier in option['related_id'] for option in native['choice_map'].values())
+    assert before(service)==original

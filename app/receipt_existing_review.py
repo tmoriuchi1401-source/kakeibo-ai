@@ -34,7 +34,7 @@ def context(runtime,name='corrections'):
 
 def correction_target(runtime,expense_id):
     """Read-only selection evidence from the existing fixed-ID/category reader."""
-    require(type(expense_id) is str and 1<=len(expense_id)<=200)
+    require(type(expense_id) is str and 1<=len(expense_id)<=500)
     _,service=context(runtime)
     observed=p.observe_correction(service,expense_id)
     runtime.writer.authority.check()
@@ -82,9 +82,9 @@ def money_target(runtime,key,*,related_id='',expense_ids=()):
     """Existing native previews define choices; candidate IDs grant no write."""
     from .amazon_money_review import ACTIONS,ERRORS
     from .amazon_money import MoneyError
-    require(type(key) is str and 1<=len(key)<=500 and type(related_id) is str and len(related_id)<=200
+    require(type(key) is str and 1<=len(key)<=500 and type(related_id) is str
         and type(expense_ids) in {list,tuple} and len(expense_ids)<=100
-        and all(type(x) is str and 1<=len(x)<=200 for x in expense_ids) and len(set(expense_ids))==len(expense_ids))
+        and all(type(x) is str and x for x in expense_ids) and len(set(expense_ids))==len(expense_ids))
     _,service=context(runtime,'money');ids=sorted(expense_ids)
     option=lambda action:dict(action=action,related_id=related_id if action=='refund_link' else '',expense_ids=ids if action=='link' else [])
     seed={'保留':option('hold')};before=p.observe_money(service,key,seed)
