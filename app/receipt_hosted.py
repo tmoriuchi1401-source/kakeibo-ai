@@ -518,7 +518,7 @@ class HostedReceiptPipeline:
             except Exception:
                 counts['needs_review'] += len(safe)
                 return counts
-            native = process(context, settings, safe, apply=True, financial_write=False)
+            native = process(context, settings, safe, apply=True, financial_write=False,unified_runtime=self)
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
         return counts
 

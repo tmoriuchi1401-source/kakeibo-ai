@@ -42,6 +42,18 @@ witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの�
 旧plan退役、実起動の受入れ、native判断の適用、全用途の入口接続は別に残る。
 この差分だけで旧UIを削除しない。
 
+通常PDFの子処理は既存のpage/Unit engineを保ち、表示対象だけを
+`UnifiedPDFProjection`へ渡す。旧PDF SheetのProjection・snapshot・確認リンクを呼ばず、
+native処理後に現在のregistryから同じ構造/種類/Unitのcaseを作る。親planの原本
+ID/hash/version、現在のinbox/owner、native registry/全page、Rootと会計の所有権、
+金融OFFを検証し、既存intake/validator/結果数式を再利用する。
+金融OFFで待つだけの正常Unitは人の確認案件にしない。旧UIへ投影済み、または
+旧確認済みで統合側に対応がないUnitは自動採用せず保持する。応答不明のintentは停止する。
+既存UUID/入力/結果を保ち、新規表示は既存の2案件上限と読取り間隔を使う。
+完了済み列や旧画面をここで消さず、画面整理は記帳処理と分離した別工程に残す。
+この接続は未配備。新案件の警告例外mask、旧plan退役、native判断の適用、全用途の
+入口切替とGoogle実受入れが揃うまでは、通常運用復旧や旧資産の削除完了とは扱わない。
+
 PDFの商品構造を既存validatorへ渡す際は、`receipt_registered_pdf`が実際のowner RPC、
 同じ固定Script/book/folder binding、Rootの同じ登録requestと凍結snapshot、現在のnative Unit、
 原本metadataを照合する。既存`ConfirmedItems`へ入力検証の証拠を変換し、疑似OIDC、Cloud Runの
@@ -50,7 +62,7 @@ MAC、AI許可、金融grantは生成しない。本人が「原本と全商品�
 未対応保留、医療privacyは維持する。検証済みの同じ登録を読取り観測する場合も再claimしない。
 この登録validatorだけではnative state/authority/金融writeは0で、記帳接続の完成を意味しない。
 
-## PDF Unitの限定記帳接続（Draft、未配備・未有効化）
+## PDF Unitの限定記帳接続（固定金融設定未導入・未有効化）
 
 `receipt_pdf_posting`は、別途明示承認された1つのPDF Unitを既存の金融親attempt、
 既存owner RPCとScriptLock、native RegistryStoreのCAS、PageIntakeとmaterializerへ接続する。
@@ -84,7 +96,8 @@ Root intent、全registry、既存の会計prefixを再確認する。native int
 
 合成検証は実際の親の一時scan生成・子引数/設定の受渡しと認証情報除外、owner HTTP codec、
 実Script、native CAS、既存materializer、7表読戻し、結果表示を通す。実Google記帳の証拠とは扱わない。
-本番main/Script反映、固定設定導入、金融writeは既存の別承認境界を維持する。
+PR244の固定headは別承認でmain反映・既存Hosted配備v15・独立読戻しまで完了した。
+固定金融設定の導入と金融writeはその承認に含めず、未有効化のままとする。
 
 PR243の実Google読戻しで確認した、支払額未入力の差額数式のeffectiveValue省略も回帰対象とする。
 同じPDF案件の空の支払入力と、承認済み配置から生成される正確な差額式だけを空文字として読む。

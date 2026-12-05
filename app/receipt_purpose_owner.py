@@ -408,12 +408,14 @@ def stage(runtime, entry, *, ordinary_question=False):
     if ordinary_question:
         from .receipt_hosted_writer import ProductionReceiptAuthority
         if (runtime.legacy_migration is not False or 'review_only_plan' in state
-                or entry['kind'] not in {'medical','intake'} or entry['hold_reason']
+                or entry['kind'] not in {'medical','intake','pdf_structure','pdf_metadata','pdf_accounting'}
+                or (entry['hold_reason'] and not entry['kind'].startswith('pdf_'))
                 or type(runtime.writer.authority) is not ProductionReceiptAuthority
                 or runtime.purpose_services._source_bindings(entry) is not None):
             raise StateError('review_purpose_migration_disabled')
         native=json.loads(entry['native_snapshot_json'])
-        if native.get('status')!='waiting' or native.get('inputs')!=['']*8:
+        if (entry['kind'] in {'medical','intake'}
+                and (native.get('status')!='waiting' or native.get('inputs')!=['']*8)):
             raise StateError('review_purpose_migration_disabled')
         runtime._fresh(entry['source'])
     elif runtime.legacy_migration is not True:
