@@ -65,6 +65,15 @@ def receipts(settings, *, apply: bool) -> dict:
     from .receipt_execution_diagnostics import mark,failure as receipt_failure
     mark('context')
     settings.validate(need_drive=True, need_sheet=True)
+    from .receipt_pdf_posting import configuration as pdf_configuration
+    pdf_scope=pdf_configuration(dict(os.environ))
+    scan_file=os.environ.get('RECEIPT_SCAN_PLAN');selected_scan=json.loads(Path(scan_file).read_bytes()) if scan_file and Path(scan_file).exists() else {}
+    if pdf_scope is not None or 'pdf_posting' in selected_scan:
+        if (not apply or not os.environ.get('RECEIPT_CONFIRMATION_BINDING') or not os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING')
+                or pdf_scope is None or set(selected_scan)!={'sources','multipage_sources','hosted_receipts','pdf_posting'}
+                or selected_scan['pdf_posting'] is not True or selected_scan['hosted_receipts'] is not True
+                or selected_scan['sources']!=[] or selected_scan['multipage_sources']!=[]):
+            raise ValueError('receipt_pdf_posting_scan_invalid') # Never fall through to inbox/AI.
     db = SheetsDB(settings.spreadsheet_id, service=None if apply and not os.environ.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') else read_only_sheets_service())
     counts = {"found": 0, "written": 0, "needs_review": 0, "unchanged": 0, "failure": 0}
     from .receipt_review_column_cutover import selected_configuration as column_config
@@ -111,6 +120,13 @@ def receipts(settings, *, apply: bool) -> dict:
                 if (column_preview or source_preview) and scan_plan.get('review_only') is not True:
                     raise ValueError('receipt_review_only_scan_invalid')
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
+                from .receipt_pdf_posting import configuration as pdf_posting,run_from_environment as post_pdf
+                if pdf_posting(dict(os.environ)) is not None or scan_plan.get('pdf_posting'):
+                    if (pdf_posting(dict(os.environ)) is None or scan_plan.get('pdf_posting') is not True or not apply
+                            or approved or multipage or scan_plan.get('hosted_receipts') is not True or scan_plan.get('review_only')
+                            or scan_plan.get('manual_posting')):
+                        raise ValueError('receipt_pdf_posting_scan_invalid')
+                    return post_pdf(settings,dict(os.environ),apply=True)
                 from .receipt_manual_posting import configuration as manual_posting, run_from_environment as post_manual
                 if manual_posting(dict(os.environ)) is not None or scan_plan.get('manual_posting'):
                     if (manual_posting(dict(os.environ)) is None or scan_plan.get('manual_posting') is not True

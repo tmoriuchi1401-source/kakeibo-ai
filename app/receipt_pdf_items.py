@@ -42,7 +42,7 @@ def project(unit_id,unit):
     return result
 
 
-def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories):
+def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories,*,confirmation=None):
     """Translate every slot, then call the native snapshot/evaluator unchanged.
 
     Unsupported edits are held, never omitted or silently adopted. Quantity,
@@ -74,7 +74,13 @@ def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories):
         item=current['items'][i];item.update(name=actual[0],amount=actual[2],category='｜'.join(actual[3:5]) if any(actual[3:5]) else '')
     card=native.card(record,categories=categories);snapshot=native.snapshot(card,current)
     observed=native.check_snapshot(snapshot,card)
-    validation=native.evaluate(record,observed,categories)
+    if confirmation is not None:
+        from .receipt_item_confirmation import ConfirmedItems
+        if (type(confirmation) is not ConfirmedItems or confirmation.candidate_digest!=record['digest']
+                or confirmation.snapshot_digest!=digest(snapshot) or confirmation.input_digest!=digest(observed)
+                or confirmation.identity_digest!=digest(record['legacy']['identity'])):
+            raise StateError('pdf_native_registered_confirmation_changed')
+    validation=native.evaluate(record,observed,categories,confirmation=confirmation)
     return dict(snapshot=snapshot,validation=validation,
         unit_binding=dict(receipt_unit_id=unit_id,segmentation_digest=unit['candidate']['manifest']['segmentation_digest'],
             item_identities=list(view['item_ids'])),posting_authority=False,ai_authority=False,

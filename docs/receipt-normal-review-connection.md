@@ -1,0 +1,105 @@
+# 通常接続・旧経路の廃止（開発中、未配備）
+
+PR243の固定原本・非金融移行を通常の記帳権限へ拡大しない。移行完了の実証と、
+通常接続の開発・本番承認を分ける。既存の確認タブ、40商品、登録1回、OAuth、
+GitHub Cloudの共通lock、native validator/writerを引き継ぐ。
+
+通常接続は金融flagの変更だけでは完成しない。旧2件のreview_only_planが通常inboxを
+歴史folderへ固定している。本差分では、hosted owner設置済みの通常scanが旧医療apply、
+旧UIの入力読込み・種類回答によるrouting、render、設定更新、旧archiveを呼ばないようにする。
+現在の本番には未反映で、review_only_plan設置中の空scanと旧環境だけの経路は変更しない。
+通常scanは既存bindingと親の一時planを必須とし、欠落・STOP・UNKNOWN・金融ONは停止する。
+新規一般の親子planと、医療/不明の既存native質問を保持し、AI許可や金融権限を発行しない。
+旧plan/UUID/入力/結果を失わず退役させ、実際の親子起動の入口を統合側へ切り替える必要がある。
+旧待機6件とPDFを表示したことは、native判断反映や金融接続の完成を意味しない。
+
+固定原本planのnative snapshotは移行許可の証拠として不変に保持する。一方、正当な
+native判断・記帳の後には事業状態のsnapshotが変わる。正常な変化のたびに原本planや
+OAuthを変更したり、旧snapshotを再適用したりしない。原本metadataの観測と、操作対象の
+native freshness/金融権限を分離し、両方を独立検証する。
+
+`receipt_native_source_observer.py`はそのための未接続の読み取り部品である。受信JSONを
+witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの実readerから
+固定native keyと現在のsnapshotを読み直す。SourceID/hash/versionを含むsource digestは
+既設planと完全一致するものだけを受け付け、owner OAuth/SA両方のmetadataと権限を照合する。
+医療は本人所有の既設bindingだけとし、結果は常にAI・金融・原本操作の権限なしとする。
+新たな認証・永続store・writer・一般共有ファイルの受付は提供しない。
+
+移行用の既存`SharedSourceBindings.verify`とそのsnapshot制限は変更しない。
+この部品だけを本番のfactoryへ接続しない。既存の登録snapshot/UUID・Root requestの
+所有権・native current digest・金融実行権限・既存writer intent/readbackの検証を伴う
+接続差分と、実起動構成での検証をまとめてから本番承認を求める。
+
+実行入口を使う合成回帰では、旧医療の確定選択を残したまま金融write/旧画面操作0、
+一般の親子plan、医療/不明のnative質問、境界欠落時のGoogle呼出し前停止を確認する。
+native質問を統合受付へ自動反映する接続は未完成であり、このscan差分だけで旧UIを削除しない。
+
+PDFの商品構造を既存validatorへ渡す際は、`receipt_registered_pdf`が実際のowner RPC、
+同じ固定Script/book/folder binding、Rootの同じ登録requestと凍結snapshot、現在のnative Unit、
+原本metadataを照合する。既存`ConfirmedItems`へ入力検証の証拠を変換し、疑似OIDC、Cloud Runの
+MAC、AI許可、金融grantは生成しない。本人が「原本と全商品を確認」を選び登録した場合だけ、
+既存validatorの限定された商品構造確認を満たす。その他のnative保留条件、数量/追加/除外の
+未対応保留、医療privacyは維持する。検証済みの同じ登録を読取り観測する場合も再claimしない。
+この登録validatorだけではnative state/authority/金融writeは0で、記帳接続の完成を意味しない。
+
+## PDF Unitの限定記帳接続（Draft、未配備・未有効化）
+
+`receipt_pdf_posting`は、別途明示承認された1つのPDF Unitを既存の金融親attempt、
+既存owner RPCとScriptLock、native RegistryStoreのCAS、PageIntakeとmaterializerへ接続する。
+新しいwriter、認証、Sheet、Cloud基盤、OIDC/MAC発行器は追加しない。既存owner Secretに
+固定した`review_pdf_posting`がない通常・定期実行はこの経路へ入らない。この設定は未導入である。
+旧2案件に対する金融承認をPDFへ流用しない。
+
+固定対象は1案件のcase/source/nativeRef/商品ID/登録UUID/凍結入力/既存の未記帳結果、
+予定明細のdigest・件数・合計、既設9原本planとregistry、受信Script/deployment/確認book/folder/ownerの
+接続digest、承認理由と有効期間である。会計bookと確認book、歴史原本folderと現在の受付folderを
+同一と仮定しない。別の既存受信設定へ変わった場合も固定承認対象が変わるため停止する。
+無関係な正常定期処理によるRoot全体や会計全体の更新を承認recordへ固定しない。
+既存の共通Actions lock内で最新の全会計7表・値・数式・表構造とnative registryを読み直し、
+同じ対象と予定内容が一致する場合だけ新しい実行時planに固定する。原本planの再適用はしない。
+
+Google上の実支払額入力、商品合計、差額0と正確な生成式をowner RPCでも照合する。
+空欄の支払額、privacy未確定、医療・給与、native保留、既存claim、既存確認、入力不一致、
+上限超過は記帳へ進めない。全商品は既存native codec/validatorの制約内で処理し、
+未対応の数量・追加・除外は保留する。Rootの通常金融flagはOFFのままとする。
+
+Rootの旧登録request/resultを保持したまま、同じUUIDに限定金融intentを追加する。
+その保存・独立読戻し後にだけ同じowner RPCで「記帳照合中」へ遷移し、再claim/rearmしない。
+各append前にprivate金融親、期限、原本metadata・既存共有権限、同じ凍結入力、
+Root intent、全registry、既存の会計prefixを再確認する。native intentも同じUUIDを用いる。
+金融7表の読戻しで予定明細以外の差分がない場合だけnative完了・同じ確認タブへの結果表示を行う。
+旧未記帳の検証結果は上書きせず、記帳intent内に結果を追記する。
+
+応答不明、部分反映、CAS不一致、予期しない会計差分はRoot/native/金融親の停止を保持する。
+既存の通常・旧手動PDF recoverからこの未完了intentを自動完了させない。再送・穴埋め禁止。
+結果表示の応答不明でも旧登録UUIDを再送しない。原本bytes取得・AI・原本操作は0である。
+
+合成検証は実際の親の一時scan生成・子引数/設定の受渡しと認証情報除外、owner HTTP codec、
+実Script、native CAS、既存materializer、7表読戻し、結果表示を通す。実Google記帳の証拠とは扱わない。
+本番main/Script反映、固定設定導入、金融writeは既存の別承認境界を維持する。
+
+PR243の実Google読戻しで確認した、支払額未入力の差額数式のeffectiveValue省略も回帰対象とする。
+同じPDF案件の空の支払入力と、承認済み配置から生成される正確な差額式だけを空文字として読む。
+別の数式、実際の計算エラー、欠落した数値合計・結果、入力0円を空欄として扱わない。
+これは非金融intake照合の読み取り修正であり、UNKNOWN解除や金融再送を許可しない。
+
+未完了：旧planの退役、通常inboxと統合受付の起動接続、native判断/金融適用、通常取引の修正開始導線、
+PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資産削除、iPhone実機、実定期成功。
+登録チェックを入れただけで権限を生成せず、金融write・原本操作・削除は既存承認境界を維持する。
+
+## COREの実接続確認で検出した診断欠落
+
+main591517aで行った新規の読取り専用CORE previewは、Amazonのclients段階で失敗した。
+会計7表・確認画面・原本参照・親/native状態の独立読戻しは不変で全11親READY、再送0。
+当該Cloudログは`OtherError`/`not_started`で、元の認証・依存例外の種類は未確定である。
+ローカルの旧Gmail認証は`invalid_grant`だが、Cloud Secretとの同一性は未証明であり、
+この結果だけでCloud Secretを置き換えたり、定期設定・scopeを変更したりしない。
+
+既存`SourceDiagnostics`が実際の`GmailPreviewAuthError`を認識せず、既知の安全な
+token状態とprovider error enumも失っていたため、それらだけを既存の子→親診断へ追加した。
+既存OAuth clientの公開IDだけのSHA256も保持し、Cloudと手元の認証が同じprojectかを
+特定できるようにした。token/client secret/メールアカウントのdigestを出力するものではない。
+CLIの実client準備から親の失敗集計までを合成回帰で通し、メール・token・provider説明文・
+stderrを公開しないことを確認する。診断はリトライや金融/復旧権限ではない。
+合成CIは実Google認証の有効性を保証しない。本番反映後の新しいGET-only診断と、
+実定期成功の確認は別工程として保持する。旧run・旧金融attemptを再送しない。

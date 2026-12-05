@@ -74,10 +74,12 @@ class PDFReviews:
             raise StateError('review_purpose_native_source_changed')
         return observed
 
-    def validate(self, snapshot, entry):
+    def validate(self, snapshot, entry, *, confirmation=None):
         from .receipt_review_purposes import validate_snapshot
         observed = self.observe(entry)
         inputs = validate_snapshot(snapshot, entry)
+        if confirmation is not None and entry['kind']!='pdf_accounting':
+            raise StateError('pdf_native_registered_confirmation_wrong_purpose')
         if entry['kind'] == 'pdf_structure':
             pages = observed['pages']
             count = observed['source']['page_count']
@@ -103,7 +105,7 @@ class PDFReviews:
                 raise StateError('review_purpose_native_connection_unavailable')
             before=self.store.load();unit=before['pages'][observed['page_key']]['units'][observed['unit_id']]
             categories=self.read_categories()
-            proposal=to_native_snapshot(observed['unit_id'],unit,observed['items_view']['digest'],inputs,categories)
+            proposal=to_native_snapshot(observed['unit_id'],unit,observed['items_view']['digest'],inputs,categories,confirmation=confirmation)
             if self.store.load()!=before or self.read_categories()!=categories:
                 raise StateError('review_purpose_native_snapshot_changed')
             self.observe(entry)

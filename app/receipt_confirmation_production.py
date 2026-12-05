@@ -128,6 +128,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
+    hosted_mode='receipt_hosted_v1' in store.value
     if apply and env.get('RECEIPT_HOSTED_REVIEW_BINDING') and 'receipt_hosted_v1' not in store.value:
         # The actual state installation is performed by the existing hosted
         # receipt child, under its private durable parent attempt. This scan
@@ -140,6 +141,10 @@ def execute(env,apply,diagnostic=lambda _:None):
     if apply and 'receipt_hosted_v1' in store.value:
         from .receipt_hosted import ReceiptOwner
         owner=ReceiptOwner(store).read()  # STOP/UNKNOWN before any legacy/UI/PDF mutation.
+        if not env.get('RECEIPT_HOSTED_REVIEW_BINDING'):
+            raise StateError('receipt_review_binding_required')
+        if not env.get('RECEIPT_SCAN_PLAN'):
+            raise StateError('receipt_hosted_review_scan_plan_required')
         if 'review_only_plan' in owner:
             # Reuse the parent's existing receipt preflight/temp plan. Do not
             # scan originals, run legacy medical writers or archive anything.
@@ -179,10 +184,15 @@ def execute(env,apply,diagnostic=lambda _:None):
             if store.transport.read()!=store.payload or ledger.transport.read()!=ledger.payload:
                 raise StateError('receipt_audit_state_changed')
         return report
-    review.capture_inputs()
-    review.prepare_general()
-    review.resolve_general_without_writes()
+    if not hosted_mode:
+        review.capture_inputs()
+        review.prepare_general()
+        review.resolve_general_without_writes()
     def archive():
+        # Hosted completion/source ownership is resolved by its own existing
+        # all-member completion path. Old UI choices must not activate either
+        # its medical writer or an independent legacy source action.
+        if hosted_mode:return 0
         from .receipt_confirmation_archive import archive_confirmations
         from .google_clients import drive_service
         destination=getattr(settings,'processed_drive_folder_id','')
@@ -196,7 +206,6 @@ def execute(env,apply,diagnostic=lambda _:None):
     if result.get('nextPageToken'):raise StateError('receipt_inbox_collection_incomplete')
     plans=[];multipage_plans=[];pdf_context=None;blocked_sources=set();counts={'found':0,'medical_detected':0,'blocked':0,'written':0,'medical_local_written':0,'failure':0,'archived':resumed_archives}
     previous_medical={x['source']['source_id'] for x in review.items.values() if x['kind']=='medical'}
-    hosted_mode='receipt_hosted_v1' in store.value
     files=result.get('files',[])
     # Existing unchanged holds already have a durable review row. Do not let
     # them monopolize the bounded scan; owner answers are still processed.
@@ -259,18 +268,18 @@ def execute(env,apply,diagnostic=lambda _:None):
                 counts['multipage_sources']=counts.get('multipage_sources',0)+1
                 reader=read_only_drive_service()
                 continue
-        owner_route=review.route_owner_intake(source,folder)
+        owner_route='' if hosted_mode else review.route_owner_intake(source,folder)
         if owner_route and owner_route!='医療':
             continue
         gate=evaluate_receipt_privacy(payload,f['mimeType'],**({'known_source_classification':'medical'} if f['id'] in previous_medical or owner_route=='医療' else {}))
         if gate.classification=='medical':
             review.observe_medical(source,folder);counts['medical_detected']+=1
-            review.resolve_intake_kind(source,folder,gate)
+            if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
         elif gate.classification=='normal' and gate.gemini_allowed:
             if hosted_mode and any(x['source'].get('source_id')==source['source_id']
                     or x['source'].get('sha256')==source['sha256'] for x in review.items.values()):
                 counts['blocked']+=1;blocked_sources.add(f['id']);continue
-            review.resolve_intake_kind(source,folder,gate)
+            if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
             if env.get('RECEIPT_SCAN_PLAN'):
                 directory=Path(env['RECEIPT_SCAN_PLAN']).parent
                 original=directory/(sha256(f['id'].encode()).hexdigest()+'.bin')
@@ -278,12 +287,12 @@ def execute(env,apply,diagnostic=lambda _:None):
                 plans.append(dict(source,path=str(original)))
         elif gate.classification=='payroll':
             # A confident non-receipt is outside accounting and external AI.
-            review.resolve_intake_kind(source,folder,gate)
+            if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
         else:
             counts['blocked']+=1;blocked_sources.add(f['id'])
             review.observe_intake_hold(source,folder,gate)
     diagnostic('confirmation_apply')
-    review.finish_intake_scan(blocked_sources)
+    if not hosted_mode:review.finish_intake_scan(blocked_sources)
     # Optional new owner uses the SAME Actions receipt scope. Never let the
     # legacy confirmation writer and the new owner both post these originals.
     hosted = 'receipt_hosted_v1' in store.value
@@ -292,27 +301,25 @@ def execute(env,apply,diagnostic=lambda _:None):
         ReceiptOwner(store)  # Corrupt/OFF/UNKNOWN new state cannot fall back to legacy posting.
     if not hosted:
         counts['written']+=review.apply_confirmations()
-    else:
-        # Medical remains on its existing complete-manual native contract;
-        # the new normal owner cannot ingest/AI/post medical originals.
-        counts['written']+=review.apply_confirmations(kinds={'medical'})
     counts['archived']+=archive()
     counts['medical_pending']=sum(x['kind']=='medical' and x['status']=='waiting' for x in review.items.values())
     diagnostic('confirmation_ui')
-    create_ui=TITLE not in db.sheet_titles()
-    counts['review_rows']=review.render()
-    if create_ui or not store.value.get('confirmation_ui_configured'):
-        configure_ui(db)
-        from copy import deepcopy
-        value=deepcopy(store.value);value['confirmation_ui_configured']=True;store.save(value)
-    sync_review_visibility(review)
+    counts['review_rows']=0
+    if not hosted:
+        create_ui=TITLE not in db.sheet_titles()
+        counts['review_rows']=review.render()
+        if create_ui or not store.value.get('confirmation_ui_configured'):
+            configure_ui(db)
+            from copy import deepcopy
+            value=deepcopy(store.value);value['confirmation_ui_configured']=True;store.save(value)
+        sync_review_visibility(review)
     counts.update(review.review_counts())
     if env.get('RECEIPT_SCAN_PLAN'):
         plan={'sources':plans,'multipage_sources':multipage_plans}
         if hosted:
             plan['hosted_receipts']=True
         path=Path(env['RECEIPT_SCAN_PLAN']);path.write_text(json.dumps(plan),encoding='utf-8');path.chmod(0o600)
-    if review.refresh_needed():
+    if not hosted and review.refresh_needed():
         # Existing display writer, only after actual accounting changes.
         from .expense_view import ExpenseViewPipeline
         ExpenseViewPipeline(db).refresh()

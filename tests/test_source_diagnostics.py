@@ -124,3 +124,60 @@ def test_parent_timeout_is_unknown_and_does_not_retry(monkeypatch):
     with pytest.raises(SourceFailure) as caught: flow.invoke('amazon', apply=True, env={})
     assert len(calls) == 1 and str(caught.value) == 'source_command_timed_out'
     assert caught.value.amazon_diagnostics['external_writes'] == 'unknown'
+
+
+def test_actual_cli_gmail_wrapper_preserves_bounded_auth_cause_through_parent(monkeypatch,tmp_path,capsys):
+    from app import cli
+    from app.amazon_gmail_preview import GmailPreviewAuthError
+    from google.auth.exceptions import RefreshError
+    monkeypatch.setattr('sys.argv',['cli','amazon-gmail-recurring','--dry-run','--state-dir',str(tmp_path/'state'),
+        '--authority-file',str(tmp_path/'authority.json')])
+    monkeypatch.setenv('KAKEIBO_AMAZON_MONEY_MODE','confirmed-v1')
+    settings=SimpleNamespace(spreadsheet_id='synthetic-book',gmail_token_json='SECRET synthetic token',validate=lambda **_:None)
+    monkeypatch.setattr(cli,'Settings',lambda:settings)
+    monkeypatch.setattr(cli,'SqliteRecurringRunState',lambda *_a,**_kw:object())
+    monkeypatch.setattr(cli,'ProtectedAmazonAuthorityProvider',lambda *_a,**_kw:object())
+    monkeypatch.setattr(cli,'read_only_sheets_service',lambda:object())
+    monkeypatch.setattr(cli,'SheetsDB',lambda *_a,**_kw:object())
+    def rejected(_):
+        try:raise RefreshError('SECRET provider text',dict(error='invalid_grant',error_description='SECRET account and token'))
+        except RefreshError as error:raise GmailPreviewAuthError('gmail_token_status: refresh_failed') from error
+    monkeypatch.setattr(cli,'gmail_readonly_service',rejected)
+    with pytest.raises(SystemExit):cli.main()
+    output=capsys.readouterr().out;proof=json.loads(output)['diagnostic']
+    assert proof['stage']=='clients' and proof['exception_class']=='GmailPreviewAuthError'
+    assert proof['gmail_credential_status']=='refresh_failed' and proof['oauth_error']=='invalid_grant'
+    assert proof['external_writes']=='not_started' and proof['retry_hint']=='not_classified' and 'SECRET' not in output
+    calls=[]
+    def child(*_a,**_kw):calls.append(1);return SimpleNamespace(returncode=1,stdout=output,stderr='SECRET stderr')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    report=execute_serial({'amazon':lambda:flow.invoke('amazon',apply=False,env={})},selected_sources=frozenset({'amazon'}))
+    assert report['sources']['amazon']['diagnostic']==proof and calls==[1] and 'SECRET' not in json.dumps(report)
+
+
+@pytest.mark.parametrize('change',[dict(gmail_credential_status='SECRET'),dict(oauth_error='SECRET'),dict(exception_class='RuntimeError')])
+def test_untrusted_credential_diagnostics_cannot_echo_or_classify_private_text(change):
+    base=dict(stage='clients',exception_class='GmailPreviewAuthError',http_status=None,external_writes='not_started',
+        retry_hint='not_classified',gmail_credential_status='refresh_failed',oauth_error='invalid_grant')
+    assert safe_diagnostic(dict(base,**change))=={}
+
+
+def test_real_gmail_client_boundary_binds_public_client_only_without_token_fingerprint(monkeypatch):
+    from app import amazon_gmail_preview as gmail
+    from hashlib import sha256
+    client='1234567890-abcdefghijklmnopqrst.apps.googleusercontent.com'
+    secret=json.dumps(dict(client_id=client,refresh_token='SECRET token',client_secret='SECRET credential'))
+    def rejected(_):raise gmail.GmailPreviewAuthError('gmail_token_status: invalid_or_revoked')
+    monkeypatch.setattr(gmail,'credentials_from_token',rejected)
+    monkeypatch.setattr(gmail,'build',lambda *_a,**_kw:pytest.fail('auth failure must not open Gmail'))
+    with pytest.raises(gmail.GmailPreviewAuthError) as caught:gmail.gmail_readonly_service(secret)
+    diagnostic=SourceDiagnostics();diagnostic.mark('clients');proof=diagnostic.report(caught.value)
+    assert proof['oauth_client_id_digest']==sha256(client.encode()).hexdigest()
+    assert sha256(secret.encode()).hexdigest() not in json.dumps(proof) and 'SECRET' not in json.dumps(proof)
+    assert proof['gmail_credential_status']=='invalid_or_revoked' and safe_diagnostic(proof)==proof
+
+
+def test_private_or_malformed_client_fingerprint_is_rejected():
+    base=dict(stage='clients',exception_class='GmailPreviewAuthError',http_status=None,external_writes='not_started',
+        retry_hint='not_classified',oauth_client_id_digest='SECRET provider response')
+    assert safe_diagnostic(base)=={}

@@ -90,7 +90,16 @@ class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
         from .production_ledger import validate_ledger
         from .receipt_purpose_owner import review_only_configuration
         self._execution_boundary()
-        if review_only_configuration(self.env) is None or self.env.get('RECEIPT_PARENT_ATTEMPT'):
+        metadata=review_only_configuration(self.env)
+        if metadata is None:
+            # A typed financial target may be observed without resurrecting
+            # the retired legacy plan. This remains PREVIEW/GET only; the
+            # native writer still rejects this exact read-only authority.
+            from .receipt_pdf_posting import configuration,execution_request
+            preview=configuration(self.env)
+            if preview is None:raise StateError('receipt_review_metadata_authority_required')
+            execution_request(self.env,preview,apply=False)
+        if self.env.get('RECEIPT_PARENT_ATTEMPT'):
             raise StateError('receipt_review_metadata_authority_required')
         expected=self.env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256','')
         if expected!=sha256(self.ledger.payload).hexdigest():

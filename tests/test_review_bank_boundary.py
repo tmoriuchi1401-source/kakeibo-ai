@@ -46,6 +46,13 @@ def without_incident_receipt_delta(path,source):
     Unknown changes, including inside a declared block, fail this comparison.
     """
     if path=='app/production_flow.py':
+        pdf=json.loads((ROOT/'tests/fixtures/receipt_registered_pdf_shared_delta.json').read_text(encoding='utf-8'))
+        assert pdf['base_git_sha']=='591517a1b98c4562a73ff6dfe6b6d9f9ee064380'
+        assert pdf['base_sha256']=='b30b5fc08c59bd9f442232c3af60ff73fdeb3cce73fda8a8a77f0a1be8599ad3'
+        for block in pdf['blocks']:
+            assert source.count(block['after'])==1,'fixed registered PDF delta changed'
+            source=source.replace(block['after'],block['before'],1)
+        assert sha(source)==pdf['base_sha256'],'unreviewed main243 execution change'
         native=json.loads((ROOT/'tests/fixtures/receipt_native_source_shared_delta.json').read_text())
         assert native['base_git_sha']=='1fba7e0639cdbde600acc5959dbeb2e411d8592e'
         assert native['base_sha256']=='9f968d163772069a6e5ecfa48cb56f9e12d12769aa9626eabfb94d8ce72a26d1'

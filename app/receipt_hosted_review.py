@@ -168,4 +168,7 @@ def open_review(env, manifest, spreadsheet_id, folder_id):
             or status.get('binding') != {k:v for k,v in config.items() if k != 'deployment_id'}
             or status.get('financial_write_count') != 0):
         raise StateError('receipt_review_receiver_not_ready')
+    # Non-secret binding already independently checked against the receiver.
+    # Preserve it for native registration evidence; it is not a new grant.
+    port.binding=dict(config)
     return port

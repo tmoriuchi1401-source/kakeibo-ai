@@ -4,6 +4,8 @@ from collections import Counter
 import base64
 import json
 import os
+import re
+from hashlib import sha256
 from typing import Callable
 
 from google.auth.exceptions import RefreshError
@@ -84,7 +86,17 @@ def credentials_from_token(
 
 
 def gmail_readonly_service(token_json: str):
-    credentials = credentials_from_token(token_json)
+    try:credentials = credentials_from_token(token_json)
+    except GmailPreviewAuthError as error:
+        # Client IDs are public configuration, not tokens. A digest lets the
+        # operator identify the existing project without disclosing a token,
+        # provider description, account identity or arbitrary exception text.
+        try:
+            info=json.loads(token_json);client=info.get('client_id') if type(info) is dict else None
+            if type(client) is str and re.fullmatch(r'[0-9]{5,30}-[a-z0-9]{10,100}\.apps\.googleusercontent\.com',client):
+                error.oauth_client_id_digest=sha256(client.encode('ascii')).hexdigest()
+        except (TypeError,ValueError):pass
+        raise
     return build("gmail", "v1", credentials=credentials, cache_discovery=False)
 
 
