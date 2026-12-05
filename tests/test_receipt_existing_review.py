@@ -11,8 +11,8 @@ from test_receipt_column_layout import ColumnScriptReview
 from app import receipt_review_layout as layout
 
 
-def rig(monkeypatch):
-    runtime,transport,ai,_,accounting,args,parent,_,service,before=native_rig(monkeypatch,'correction')
+def rig(monkeypatch,kind='correction'):
+    runtime,transport,ai,_,accounting,args,parent,_,service,before=native_rig(monkeypatch,kind)
     port=ColumnScriptReview();runtime.review=port;runtime.legacy_migration=False
     args.update(review=port,legacy_migration=False)
     return runtime,transport,ai,port,accounting,args,parent,service,before

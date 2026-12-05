@@ -158,6 +158,14 @@ class HostedReceiptPipeline:
         from .receipt_existing_review import start_correction
         return start_correction(self,selected)
 
+    def money_target(self, key, *, related_id='', expense_ids=()):
+        from .receipt_existing_review import money_target
+        return money_target(self,key,related_id=related_id,expense_ids=expense_ids)
+
+    def start_money(self, selected):
+        from .receipt_existing_review import start_money
+        return start_money(self,selected)
+
     def stage_legacy(self, case):
         """Install one verified draft through the existing durable owner/lock.
 

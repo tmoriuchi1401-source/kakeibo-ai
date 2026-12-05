@@ -173,6 +173,15 @@ PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資
 画面を先行変更しない。native修正適用、同じ支出を再び修正する際の新しいnative revisionとの
 受付履歴接続、実Google/iPhone受入れも残る。現段階を全用途接続の完了としない。
 
+金銭照合のbackendは`money_target/start_money`から、既存MoneyReviewsのpreview validatorで
+実際に適格な選択肢だけを作り、同じ案件列・登録・既存validatorへ接続する。取引IDとnative文書、
+紐付け先の全支出ID/現在行、返金元、既存要求を前後照合する。紐付け/返金元の候補が無効なら
+別の対応へ暗黙に切り替えず停止する。通知と失敗要求から支出作成を許さず、失敗の確認は再実行にしない。
+旧queued/pending・結果不明を採用せず、応答消失は既存startedフェンスを保持する。
+入力・UUID保持は既存修正と同じowner/catalog照合を共用する。native intent保存・適用・会計更新は0。
+このbackendに既存の候補/対象選択を渡す本番入口と旧フォームの受付廃止は未接続であり、
+日常画面を先行変更しない。新しいUI項目・タブ・Script・認証・writerは追加しない。本番未配備。
+
 ## COREの実接続確認で検出した診断欠落
 
 main591517aで行った新規の読取り専用CORE previewは、Amazonのclients段階で失敗した。
