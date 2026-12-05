@@ -74,7 +74,7 @@ Cloudの通常inbox Secretと候補IDが一致することをpreviewで確認し
 一時review_normal_cutoverだけを除く。OAuth/client/scope/共有権限を変更しない。
 これらGitHub設定の更新は本コードから自動送信しない。設定が残る間は通常scanを安全に停止し、
 切替を自動再実行しない。この残設定の削除も固定手順として同じ本番承認案に含める。
-全用途の実入口、native判断適用、警告maskと
+全用途の実入口、native判断適用と
 実Google登録/結果表示・実定期・iPhone受入れは別に残る。旧シートの削除許可にはならない。
 旧原本2案件は既存のposting completeと現在会計の全12工程を固定ID・値・数式で
 独立読戻しし、記帳済みであることを再確認した。この2案件を再記帳せず、追加の
@@ -96,8 +96,19 @@ ID/hash/version、現在のinbox/owner、native registry/全page、Rootと会計
 旧確認済みで統合側に対応がないUnitは自動採用せず保持する。応答不明のintentは停止する。
 既存UUID/入力/結果を保ち、新規表示は既存の2案件上限と読取り間隔を使う。
 完了済み列や旧画面をここで消さず、画面整理は記帳処理と分離した別工程に残す。
-この接続は未配備。新案件の警告例外mask、旧plan退役、native判断の適用、全用途の
+この接続は未配備。旧plan退役、native判断の適用、全用途の
 入口切替とGoogle実受入れが揃うまでは、通常運用復旧や旧資産の削除完了とは扱わない。
+
+新案件・登録後の警告例外は既存`receiptColumnEditable_`から生成し、同じ管理descriptionの
+warningOnlyルール1件がある場合だけ`unprotectedRanges`を更新する。新しいルール・権限を
+作らず、他ルール、warningOnly、ID、説明、editorを保持する。新案件追加の既存装飾後と、
+登録要求の永続保存・独立読戻し後にだけ実行し、全入力と固定案件対応、要求、ルールを再読戻しする。
+登録済み・保留・容量超過には編集例外を付けない。Googleの空配列省略も同じ空maskとして扱う。
+これは承認済み警告の維持であり、新規UI項目・配置・登録方法を追加しない。
+警告は人の列移動の排他や金融権限ではなく、GridRange競合による警告位置の不一致も検出対象とする。
+警告更新の失敗・応答消失は値を含まない診断だけを残し、受付の再送、記帳やCOREの停止、
+STOP解除を行わない。同じ実行中の警告再送も行わない。将来の実案件の警告操作性とiPhone受入れは
+未完了であり、この合成検証を案件列自動削除の安全性の証明に使わない。本番には未配備。
 
 PDFの商品構造を既存validatorへ渡す際は、`receipt_registered_pdf`が実際のowner RPC、
 同じ固定Script/book/folder binding、Rootの同じ登録requestと凍結snapshot、現在のnative Unit、

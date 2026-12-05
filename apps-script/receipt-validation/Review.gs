@@ -642,6 +642,7 @@ function receiptReviewRegister_(rid,ports) {
     const actual=receiptReviewRequests_(ports,entries);
     receiptReviewReadback_(actual,[...table,row],'review_readback_unknown',RECEIPT_SHEETS_TAB);
   });
+  if(ports.updateWarning)ports.updateWarning();
   return {request_id:rid,state:'受付済み'};
 }
 
