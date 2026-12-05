@@ -1,0 +1,128 @@
+"""Actual PDF runner/Script handoff, without live IO or the old projection."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+import pytest
+
+from app import pdf_intake_production as production
+from app.receipt_scan_pdf_reviews import UnifiedPDFProjection
+from app.pdf_intake_runner import PageIntake
+from app.drive_run_state import StateError
+from app.page_receipt_model import digest
+from test_receipt_pdf_review import setup_pdf,PDF_RAW
+from test_receipt_column_layout import ColumnScriptReview
+
+
+def rig(monkeypatch,classification='unknown'):
+    runtime,transport,ai,old,accounting,args,parent,service,entry,db,metadata=setup_pdf(monkeypatch,'pdf_accounting',item_count=38,classification=classification)
+    runtime.legacy_migration=False;args['legacy_migration']=False
+    runtime.source_owner_check=Mock(return_value=False)
+    service.read_categories=db.categories
+    from app.receipt_reimport_production import digest as manifest_digest
+    owner=metadata['owners'][0]['emailAddress']
+    value=deepcopy(runtime.owner.store.value);value['manifest']['owner_email']=owner
+    runtime.owner.store.expected_digest=manifest_digest(value['manifest']);runtime.owner.store.save(value)
+    old.state['config']['owner_email']=owner
+    monkeypatch.setattr('test_receipt_column_layout.RAW',PDF_RAW)
+    port=ColumnScriptReview();port.state['config']=old.state['config']
+    config=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config.update(old.state['config'])
+    port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
+    runtime.review=port;args['review']=port
+    native=service.store.load();page_key=next(k for k,r in native['pages'].items() if r['units']);uid=next(iter(native['pages'][page_key]['units']))
+    runner=PageIntake(service.store,lambda _:PDF_RAW,db,SimpleNamespace(verify=Mock(side_effect=AssertionError('no proof issuer'))),
+        Mock(side_effect=AssertionError('no AI in handoff')))
+    runner.analyze=Mock(return_value=dict(status='units_observed'))
+    plans=[dict(source_id=metadata['id'],version=metadata['version'],sha256=metadata['sha256Checksum'],mime_type='application/pdf',page_count=3)]
+    context=SimpleNamespace(store=service.store,config=dict(registry=service.config),source=lambda _:PDF_RAW,runner=lambda _:runner)
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    monkeypatch.setattr(production,'Projection',Mock(side_effect=AssertionError('old PDF Sheet must not be used')))
+    monkeypatch.setattr(production,'archive_terminal',Mock(side_effect=AssertionError('no original action')))
+    monkeypatch.setattr('app.sheets.SheetsReadPacer',lambda **_:Mock())
+    return runtime,transport,ai,port,accounting,args,parent,service,db,metadata,page_key,uid,runner,plans,context
+
+
+def test_native_exceptions_reach_same_columns_and_one_registration_without_old_ui(monkeypatch):
+    runtime,_,ai,port,accounting,_,parent,service,db,_,key,uid,runner,plans,context=rig(monkeypatch)
+    factory=Mock(return_value=context);monkeypatch.setattr(production,'Context',factory)
+    before=deepcopy((service.store.load(),db.data,parent.value))
+    result=runtime.process_multipage(None,plans,{})
+    assert factory.call_args.kwargs==dict(writable=True,remote_proof=False)
+    assert result['written']==0 and result['unified_cases']==2 and result['unified_deferred']==1
+    assert len(port.state['column_grid'][0])==3 and port.calls.count('intake')==2
+    staged=[json.loads(r[4]) for r in port.state['cases'][1:]]
+    unit=next(e for e in staged if e['kind']=='pdf_accounting')
+    view=json.loads(unit['native_snapshot_json'])['items_view']
+    assert len(view['item_ids'])==38 and unit['native_ref']['key']==uid
+    page=next(e for e in staged if e['kind']=='pdf_metadata')
+    port.register_case(page,dict(action='種類を確認',kind='医療'))
+    validation=runtime.register(page['request_id'])
+    assert validation['state']=='検証済み・未記帳' and validation['financial_write_count']==0
+    assert json.loads(port.read(page['request_id'])['row'][8])==validation
+    old=deepcopy(runtime.owner.store.value['receipt_hosted_v1']['requests'])
+    later=runtime.process_multipage(None,plans,{})
+    assert later['unified_cases']==1 and port.calls.count('intake')==3
+    assert all(runtime.owner.store.value['receipt_hosted_v1']['requests'][rid]==request for rid,request in old.items())
+    assert (service.store.load(),db.data,parent.value)==before and not db.writes
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+
+
+def test_normal_ready_unit_waiting_for_financial_activation_is_not_an_exception(monkeypatch):
+    runtime,_,_,port,_,_,_,service,db,_,key,uid,runner,plans,context=rig(monkeypatch,'normal')
+    # Other pages are retained completed observations, outside this unit's test.
+    native=service.store.load()
+    for k,r in native['pages'].items():
+        if k!=key:r['status']='intentionally_skipped'
+    native['generation']+=1;service.store.save(native)
+    runner.analyze=Mock(side_effect=lambda k:dict(status='terminal' if k!=key else 'units_observed'))
+    before=deepcopy((service.store.load(),db.data))
+    result=production.process(context,None,plans,apply=True,financial_write=False,unified_runtime=runtime)
+    assert result['written']==0 and result['unchanged']>=1
+    assert not any(json.loads(r[4])['kind']=='pdf_accounting' for r in port.state.get('cases',[])[1:])
+    assert (service.store.load(),db.data)==before and not db.writes
+
+
+@pytest.mark.parametrize('change',['financial','legacy_plan','authority','metadata','snapshot','source_plan','whole_owner','claimed'])
+def test_changed_owner_source_or_native_blocks_before_first_intake(monkeypatch,change):
+    runtime,_,_,port,_,_,_,service,db,metadata,key,uid,runner,plans,context=rig(monkeypatch)
+    if change=='financial':runtime.native_apply=True
+    elif change=='legacy_plan':runtime.legacy_migration=True
+    elif change=='authority':runtime.writer.authority.env['RECEIPT_PARENT_ATTEMPT']='revoked'
+    elif change=='metadata':metadata['version']='18'
+    elif change=='snapshot':
+        other=deepcopy(context.config);other['registry']['owner_digest']='0'*64;context.config=other
+    elif change=='source_plan':plans[0]['sha256']='0'*64
+    elif change=='whole_owner':runtime.source_owner_check.return_value=True
+    elif change=='claimed':
+        native=service.store.load();native['pages'][key]['units'][uid]['intent']={'request_id':'existing-uncertain'}
+        native['generation']+=1;service.store.save(native)
+    before=deepcopy((runtime.owner.store.value,service.store.load(),db.data))
+    with pytest.raises(StateError):
+        projection=UnifiedPDFProjection(runtime,context,plans);projection.unit(key,uid);projection.flush()
+    assert (runtime.owner.store.value,service.store.load(),db.data)==before and port.calls.count('intake')==0
+
+
+def test_old_projection_input_is_not_read_or_adopted_and_no_old_uuid_replayed(monkeypatch):
+    runtime,_,_,port,_,_,_,service,db,_,key,uid,runner,plans,context=rig(monkeypatch)
+    native=service.store.load();native['pages'][key]['units'][uid]['candidate']['ui_projected']=True
+    native['generation']+=1;service.store.save(native)
+    runner.post_manual=Mock(side_effect=AssertionError('old input must not be consumed'))
+    projection=UnifiedPDFProjection(runtime,context,plans);projection.unit(key,uid)
+    before=deepcopy((runtime.owner.store.value,service.store.load(),db.data))
+    assert projection.flush()==0 and projection.legacy_held==1
+    assert (runtime.owner.store.value,service.store.load(),db.data)==before and port.calls.count('intake')==0
+    result=production.process(context,None,plans,apply=True,financial_write=False,unified_runtime=runtime)
+    assert result['legacy_projection_held']==1 and not runner.post_manual.called
+
+
+def test_lost_intake_response_keeps_started_and_does_not_resend(monkeypatch):
+    runtime,_,_,port,_,_,_,service,db,_,key,uid,runner,plans,context=rig(monkeypatch)
+    projection=UnifiedPDFProjection(runtime,context,plans);projection.unit(key,uid)
+    intake=port.intake
+    def lost(*args):intake(*args);raise TimeoutError()
+    port.intake=lost
+    with pytest.raises(TimeoutError):projection.flush()
+    assert port.calls.count('intake')==1
+    assert next(iter(runtime.owner.store.value['receipt_hosted_v1']['requests'].values()))['state']=='started'
+    with pytest.raises(StateError):projection.flush()
+    assert port.calls.count('intake')==1 and not db.writes

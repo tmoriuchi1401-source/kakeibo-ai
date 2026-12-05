@@ -1,0 +1,92 @@
+"""Ordinary native PDF exceptions -> existing unified review, financial OFF.
+
+The existing page/Unit engine collects projection targets. Only after its native
+work finishes do fresh native readers build cases; no old Sheet input is read.
+"""
+from .drive_run_state import StateError
+
+
+def require(value):
+    if not value:raise StateError('receipt_scan_pdf_review_changed')
+
+
+class UnifiedPDFProjection:
+    def __init__(self,runtime,context,plans,*,case_pacer=None):
+        from .receipt_hosted import HostedReceiptPipeline
+        from .receipt_hosted_writer import NativeReceiptWriter,ProductionReceiptAuthority
+        from .receipt_purpose_owner import NativePurposeServices
+        from .receipt_pdf_review import PDFReviews
+        from .pdf_intake_registry import RegistryStore
+        from .page_receipt_model import digest
+        require(type(runtime) is HostedReceiptPipeline and runtime.native_apply is False
+            and runtime.legacy_migration is False and type(runtime.writer) is NativeReceiptWriter
+            and type(runtime.writer.authority) is ProductionReceiptAuthority
+            and type(runtime.purpose_services) is NativePurposeServices and runtime.review is not None)
+        state=runtime.owner.read()
+        require(state['financial_write_enabled'] is False and 'review_only_plan' not in state)
+        runtime.writer.authority.check()
+        service=runtime.purpose_services._get('pdf')
+        require(type(service) is PDFReviews and type(context.store) is RegistryStore
+            and service.store.anchor==context.store.anchor
+            and service.config==context.config['registry'] and service.store.load()==context.store.load()
+            and service.config['owner_digest']==digest(runtime.owner.store.value['manifest']['owner_email']))
+        require(type(plans) is list and 1<=len(plans)<=3
+            and len({s['source_id'] for s in plans})==len(plans))
+        self.runtime,self.context,self.service,self.plans=runtime,context,service,plans
+        self.targets=set();self.case_pacer=case_pacer;self.deferred=0;self.legacy_held=0
+
+    def pending(self,key):
+        from .pdf_intake_registry import TERMINAL
+        record=self.service.store.load()['pages'][key]
+        if record['status'] in TERMINAL:return
+        page=record['page']
+        kind='pdf_structure' if page['automatic_classification']=='normal' and not page['clearly_sensitive'] else 'pdf_metadata'
+        self.targets.add((kind,page['source']['source_file_id'] if kind=='pdf_structure' else key))
+    def unit(self,key,uid):self.targets.add(('pdf_accounting',uid))
+
+    # Accounting completion and UI retirement have separate outcomes. This
+    # adapter neither removes columns nor touches an old projection's cells.
+    def hide_pending(self,key):pass
+    def hide(self,key,uid):pass
+
+    def flush(self):
+        from .receipt_purpose_owner import make_pdf_case,stage
+        from .pdf_intake_registry import TERMINAL
+        runtime=self.runtime;state=runtime.owner.read();entries=[]
+        native=self.service.store.load()
+        require(native==self.context.store.load())
+        for kind,key in sorted(self.targets):
+            entry=make_pdf_case(self.service,kind,key);source=entry['source']
+            require(type(source) is dict and runtime.purpose_services._source_bindings(entry) is None)
+            planned=[s for s in self.plans if s['source_id']==source['source_id']]
+            require(len(planned)==1 and all(source[k]==planned[0][k] for k in ('source_id','sha256','version','mime_type')))
+            pages=[r for r in native['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
+            require(len(pages)==planned[0]['page_count'] and all(
+                r['status'] not in {'analysis_started','privacy_observation_changed'} for r in pages))
+            previous=[r for r in state['requests'].values() if r.get('case_id')==entry['case_id']]
+            if kind=='pdf_accounting':
+                units=[r['units'][key] for r in pages if key in r['units']]
+                require(len(units)==1 and units[0]['intent'] is None
+                    and units[0]['status'] not in TERMINAL)
+                unit=units[0]
+                if not previous and (unit['candidate'].get('ui_projected') or unit['posting_authority'] is not None
+                        or unit['candidate'].get('posting') is not None):
+                    self.legacy_held+=1;continue  # No implicit adoption of old drafts/registrations.
+            historical=[s.get('source',s) for s in runtime.owner.store.value['manifest'].get('sources',[])]
+            historical += [r.get('source',{}) for r in state['records'].values()]
+            require(source['source_id'] not in runtime.owner.store.value.get('records',{})
+                and not any(s.get('source_id')==source['source_id'] or s.get('sha256')==source['sha256'] for s in historical)
+                and runtime.source_owner_check is not None and runtime.source_owner_check(source) is False)
+            runtime._fresh(source);runtime.purpose_services.observe(entry)
+            if previous:
+                require(all(r.get('native_ref')==entry['native_ref'] and r.get('kind')==kind for r in previous))
+                continue
+            entries.append(entry)
+        require(self.service.store.load()==native and self.context.store.load()==native)
+        from .receipt_native_migration import STAGE_LIMIT
+        self.deferred=len(entries[STAGE_LIMIT:])
+        for index,entry in enumerate(entries[:STAGE_LIMIT]):
+            if index and self.case_pacer is not None:self.case_pacer()
+            stage(runtime,entry,ordinary_question=True)
+            if index==0 and self.case_pacer is not None:self.case_pacer()
+        return min(len(entries),STAGE_LIMIT)

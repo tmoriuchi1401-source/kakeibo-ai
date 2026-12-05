@@ -1,5 +1,6 @@
 """Existing Actions receipt intake, with no AI credentials in this process."""
 import json,os,sys
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
@@ -129,6 +130,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
     hosted_mode='receipt_hosted_v1' in store.value
+    question_before=deepcopy(store.value.get('confirmation_items',{})) if hosted_mode else None
     if apply and env.get('RECEIPT_HOSTED_REVIEW_BINDING') and 'receipt_hosted_v1' not in store.value:
         # The actual state installation is performed by the existing hosted
         # receipt child, under its private durable parent attempt. This scan
@@ -160,7 +162,6 @@ def execute(env,apply,diagnostic=lambda _:None):
     # Medical is owner-confirmed only; legacy automatic/AI policy variables
     # cannot enable posting or derived image sending.
     if not apply:
-        from copy import deepcopy
         from types import SimpleNamespace
         # Exercise the real validator with current owner input and read-only
         # clients. Only the in-memory store receives diagnostic state changes.
@@ -310,7 +311,6 @@ def execute(env,apply,diagnostic=lambda _:None):
         counts['review_rows']=review.render()
         if create_ui or not store.value.get('confirmation_ui_configured'):
             configure_ui(db)
-            from copy import deepcopy
             value=deepcopy(store.value);value['confirmation_ui_configured']=True;store.save(value)
         sync_review_visibility(review)
     counts.update(review.review_counts())
@@ -318,6 +318,10 @@ def execute(env,apply,diagnostic=lambda _:None):
         plan={'sources':plans,'multipage_sources':multipage_plans}
         if hosted:
             plan['hosted_receipts']=True
+            if 'review_only_plan' not in store.value['receipt_hosted_v1']:
+                from .receipt_scan_questions import references
+                questions=references(question_before,store.value.get('confirmation_items',{}),folder)
+                if questions:plan['native_questions']=questions
         path=Path(env['RECEIPT_SCAN_PLAN']);path.write_text(json.dumps(plan),encoding='utf-8');path.chmod(0o600)
     if not hosted and review.refresh_needed():
         # Existing display writer, only after actual accounting changes.

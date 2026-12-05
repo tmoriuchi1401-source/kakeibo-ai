@@ -52,6 +52,7 @@ class ColumnScriptReview(ScriptReview):
             extra=dict(bootstrap_file_id=self.bootstrap_transport.binding.file_id,bootstrap_state_text=self.bootstrap_transport.read().decode())
         reply=script([command],**self.state,**extra,**self.flags,properties_full_snapshot=True,drive_bytes=list(RAW),http_ports=True,
                      fault='after' if self.lost_after_write else None)
+        self.last_reply=reply
         config={k:self.state[k] for k in ('config',) if k in self.state}
         self.state={**config,**{k:reply[k] for k in ('cases','requests','ui','ui_width','column_grid','column_cells','column_metadata','properties',
             'column_row_metadata','column_column_metadata','column_grid_properties','column_row_groups','protections') if k in reply}}
@@ -76,6 +77,101 @@ class ColumnScriptReview(ScriptReview):
             while len(r)<=col:r.append('')
             r[col]=value
         return self.call(dict(action='register',request_id=entry['request_id'],case_column=col+1))
+
+
+def warning_rule():
+    return dict(protectedRangeId=71,description='KakeiboAI 確認: 固定項目・原本・計算結果の誤編集警告',
+                range=dict(sheetId=1),warningOnly=True,unprotectedRanges=[])
+
+
+def warning_cells(rule):
+    return {(r,c) for x in rule.get('unprotectedRanges',[]) for r in range(x['startRowIndex'],x['endRowIndex'])
+            for c in range(x['startColumnIndex'],x['endColumnIndex'])}
+
+
+def warning_entry(count=1):
+    from hashlib import sha256
+    entry=ordinary(count);entry['source']['sha256']=sha256(RAW).hexdigest()
+    entry['baseline_digest']=general.digest({k:v for k,v in entry.items() if k not in {'request_id','baseline_digest'}})
+    return entry
+
+
+def test_existing_warning_tracks_new_case_and_registration_without_touching_inputs_or_other_rules():
+    port=ColumnScriptReview();old=ordinary(1,source_id='synthetic-old-source');entry=warning_entry(38)
+    unrelated=dict(protectedRangeId=72,description='Owner rule',range=dict(sheetId=1,startColumnIndex=0,endColumnIndex=1),warningOnly=True)
+    port.state['protections']=[warning_rule(),unrelated]
+    port.intake(old,general.make_row(old));before=deepcopy(port.state)
+    port.intake(entry,general.make_row(entry))
+    cells=warning_cells(port.state['protections'][0]);fields=[k for _,k in layout.fields()]
+    assert cells and any(c==2 for _,c in cells)
+    assert (fields.index(layout.item_offset(37)),2) in cells
+    assert not any(c==0 or r in (0,4,8) for r,c in cells)
+    assert port.state['protections'][1]==unrelated
+    for a,b in zip(before['column_grid'],port.state['column_grid']):assert a[:2]==b[:2]
+    catalog=deepcopy(port.state['cases']);port.register_case(entry)
+    assert port.state['cases']==catalog and len(port.state['requests'])==2
+    assert warning_cells(port.state['protections'][0])=={(r,c) for r,c in cells if c!=2}
+    assert port.state['protections'][0]['warningOnly'] is True and port.state['protections'][1]==unrelated
+    updates=[r['updateProtectedRange'] for b in port.last_reply['batches'] for r in b['requests'] if 'updateProtectedRange' in r]
+    assert len(updates)==1 and updates[0]['fields']=='unprotectedRanges'
+    assert set(updates[0]['protectedRange'])=={'protectedRangeId','unprotectedRanges'}
+    assert 'RECEIPT_REVIEW_STOPPED' not in port.state['properties']
+
+
+@pytest.mark.parametrize('fault',['reject','lost','move'])
+def test_warning_failure_does_not_undo_durable_registration_set_stop_or_retry(fault):
+    port=ColumnScriptReview();entry=warning_entry()
+    port.state['protections']=[warning_rule()];port.intake(entry,general.make_row(entry))
+    before=deepcopy(port.state['cases']);port.flags['warning_fault']=fault
+    assert port.register_case(entry)==dict(request_id=entry['request_id'],state='受付済み')
+    assert len(port.state['requests'])==2 and port.state['cases']==before
+    assert 'RECEIPT_REVIEW_STOPPED' not in port.state['properties']
+    assert port.last_reply['diagnostics']==[dict(event='review_input_warning_unconfirmed')]
+    assert sum('updateProtectedRange' in r for b in port.last_reply['batches'] for r in b['requests'])==1
+    with pytest.raises(StateError,match='replay_or_duplicate'):port.register_case(entry)
+    assert len(port.state['requests'])==2
+
+
+def test_last_registration_clears_warning_exceptions_with_google_empty_field_omission():
+    port=ColumnScriptReview();entry=warning_entry()
+    port.state['protections']=[warning_rule()];port.intake(entry,general.make_row(entry))
+    assert warning_cells(port.state['protections'][0])
+    port.register_case(entry)
+    assert 'unprotectedRanges' not in port.state['protections'][0]
+    assert port.last_reply['diagnostics']==[]
+    before=deepcopy(port.state);assert port.call(dict(action='column_warning'))=='verified'
+    assert port.last_reply['batches']==[] and port.state==before
+
+
+def test_warning_failure_keeps_native_intake_complete_and_financial_off(monkeypatch):
+    runtime,_,ai,_,db,_,_,entry,_,_=manual_rig(monkeypatch)
+    port=ColumnScriptReview();port.state['protections']=[warning_rule()];port.flags['warning_fault']='reject';runtime.review=port
+    assert runtime.stage_native(entry)['status']=='needs_review'
+    assert runtime.owner.read()['requests'][entry['request_id']]['state']=='draft'
+    assert not runtime.owner.read()['financial_write_enabled']
+    assert 'RECEIPT_REVIEW_STOPPED' not in port.state['properties']
+    assert port.last_reply['diagnostics']==[dict(event='review_input_warning_unconfirmed')]
+    assert db.calls==ai.analyze_receipt.call_count==0 and len(port.state['requests'])==1
+
+
+def test_over_capacity_case_does_not_receive_warning_exceptions():
+    port=ColumnScriptReview();port.state['protections']=[warning_rule()];entry=ordinary(layout.MAX_ITEMS+1)
+    port.intake(entry,general.make_row(entry))
+    assert warning_cells(port.state['protections'][0])==set()
+    assert port.last_reply['diagnostics']==[] and 'RECEIPT_REVIEW_STOPPED' not in port.state['properties']
+
+
+@pytest.mark.parametrize('mode',['absent','duplicate','blocking','partial'])
+def test_unmanaged_or_ambiguous_warning_is_never_created_or_changed(mode):
+    port=ColumnScriptReview();entry=ordinary(1);port.intake(entry,general.make_row(entry))
+    rules=[] if mode=='absent' else [warning_rule()]
+    if mode=='duplicate':rules.append(warning_rule())
+    if mode=='blocking':rules[0]['warningOnly']=False
+    if mode=='partial':rules[0]['range']['startColumnIndex']=1
+    port.state['protections']=deepcopy(rules)
+    result=port.call(dict(action='column_warning'))
+    assert result==('absent' if mode=='absent' else 'unconfirmed')
+    assert port.state['protections']==rules and port.last_reply['batches']==[]
 
 
 @pytest.mark.parametrize('count',[0,1,8,9,38,40,41])

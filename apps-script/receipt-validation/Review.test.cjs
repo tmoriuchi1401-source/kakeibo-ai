@@ -133,7 +133,10 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       }
       if(input.drive_metadata_by_id?.[sid]) {
         if(options.method!=='get' || options.followRedirects!==false)throw Error('forbidden metadata read');
-        if(parsed.searchParams.get('alt')==='media')throw Error('source bytes forbidden in metadata-only fixture');
+        if(parsed.searchParams.get('alt')==='media') {
+          if(!input.drive_bytes_by_id?.[sid])throw Error('source bytes forbidden in metadata-only fixture');
+          return {getResponseCode:()=>200,getContent:()=>input.drive_bytes_by_id[sid]};
+        }
         return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(input.drive_metadata_by_id[sid])};
       }
       const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s && s.source_id===sid);
@@ -221,6 +224,10 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       if(columnGrid) {
         writes++;
         if(input.fault==='before')throw Error('lost before write');
+        if(input.warning_fault && batch.requests.some(r=>r.updateProtectedRange)) {
+          if(input.warning_fault==='reject')return {getResponseCode:()=>503,getContentText:()=>'{"error":{"status":"UNAVAILABLE"}}'};
+          if(input.warning_fault==='move')moveColumnFixture();
+        }
         if(input.column_move==='before_format' && batch.requests.some(r=>r.updateCells?.fields.includes('dataValidation')))moveColumnFixture();
         for(const request of batch.requests) {
           if(request.insertDimension) {
@@ -244,6 +251,8 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
           } else if(request.updateProtectedRange) {
             const u=request.updateProtectedRange,p=protections.find(p=>p.protectedRangeId===u.protectedRange.protectedRangeId);
             if(!p)throw Error('missing protection');patchCellMasked(p,u.protectedRange,u.fields);
+            if(p.unprotectedRanges?.length===0)delete p.unprotectedRanges;
+            if(input.warning_fault==='lost')throw Error('private lost warning response');
           } else if(request.repeatCell) {
             const u=request.repeatCell,r=u.range;
             if(r.sheetId!==1)throw Error('foreign repeat');
@@ -398,6 +407,8 @@ for(const command of input.commands || []) {
     else if(command.action==='registration_disable')outputs.push(ctx.receiptReviewRegistrationDisable());
     else if(command.action==='registration_status')outputs.push(ctx.receiptReviewRegistrationStatus(command.request_id,
       command.verify_source));
+    else if(command.action==='normal_scope_status')outputs.push(ctx.receiptHostedNormalScopeStatus());
+    else if(command.action==='normal_scope')outputs.push(ctx.receiptHostedNormalScope(command.command));
     else if(command.action==='tax_setup')outputs.push(ctx.receiptReviewPrepareTaxCorrections());
     else if(command.action==='policy_setup')outputs.push(ctx.receiptReviewPreparePolicyRecheck());
     else if(command.action==='stop')outputs.push(ctx.receiptReviewStop());
@@ -410,6 +421,7 @@ for(const command of input.commands || []) {
     else if(command.action==='column_styles')outputs.push(ctx.receiptColumnStyleRequests_(1,command.columns || 3));
     else if(command.action==='column_links')outputs.push(ctx.receiptColumnLinkRequests_(1,command.target));
     else if(command.action==='column_controls')outputs.push(ctx.receiptColumnVerifyControls_(ctx.SpreadsheetApp.openById(config.spreadsheet_id),ctx.receiptReviewPorts_(ctx.receiptReviewConfig_())));
+    else if(command.action==='column_warning')outputs.push(ctx.receiptColumnUpdateWarning_(ctx.SpreadsheetApp.openById(config.spreadsheet_id),ctx.receiptReviewPorts_(ctx.receiptReviewConfig_())));
     else if(command.action==='review_batch')outputs.push(ctx.receiptReviewSendRequests_(command.requests,ctx.receiptReviewConfig_()));
     else if(command.action==='column_groups')outputs.push(ctx.receiptColumnGroups_(1,command.rows || [],!!command.create));
     else if(command.action==='column_cutover_target')outputs.push(ctx.receiptColumnCutoverTarget_(command.archive,JSON.parse(command.archive.source_json)));
