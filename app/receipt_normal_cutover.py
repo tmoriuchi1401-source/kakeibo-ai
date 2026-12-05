@@ -18,9 +18,13 @@ from .receipt_execution_diagnostics import mark
 require=s.require
 
 
-def peers(root):
+def peers(root,*,storage_migration=None):
     value=deepcopy(root);value.pop(s.HISTORY,None)
     value['receipt_hosted_v1'].pop('review_only_plan',None)
+    if storage_migration is not None:
+        from .receipt_storage import MARKER,enabled
+        s.storage_configuration({s.STORAGE:storage_migration})
+        if MARKER in value:require(enabled(value));value.pop(MARKER)
     return value
 
 
@@ -29,11 +33,12 @@ def configuration(env):
     except (TypeError,ValueError):raise StateError('receipt_hosted_unknown_no_retry') from None
     config=info.get('review_normal_cutover') if type(info) is dict else None
     if config is None:return None
-    require(type(config) is dict and set(config)==s.CONFIG and config['schema']==s.SCHEMA
+    require(type(config) is dict and set(config) in (s.CONFIG,s.CONFIG|{s.STORAGE}) and config['schema']==s.SCHEMA
         and not any(k in info for k in ('review_manual_posting','review_pdf_posting','review_column_cutover',
             'review_column_restore','review_validation_reconciliation','review_draft_reconciliation',
             'review_source_binding_installation','review_shared_source_intake_reconciliation'))
         and info.get('review_shared_source_migration',False) is False)
+    s.storage_configuration(config)
     return config
 
 
@@ -63,6 +68,11 @@ def preflight(native,config,settings):
     from .receipt_hosted import ReceiptOwner
     from .drive_receipts import normalize_folder_id
     ReceiptOwner(native).read()
+    storage=s.storage_configuration(config)
+    if storage is not None:
+        from .receipt_storage import MARKER
+        require(not native.storage_enabled and MARKER not in native.value
+            and sha256(native.payload).hexdigest()==storage['before_native_sha256'])
     require(s.HISTORY not in native.value and native.transport.binding.file_id==config['native_file_id']
         and settings.spreadsheet_id==native.spreadsheet_id
         and normalize_folder_id(settings.receipt_drive_folder_id)==config['after_binding']['folder_id']
@@ -70,38 +80,70 @@ def preflight(native,config,settings):
     proposed=deepcopy(native.value);archive=record(proposed,config,{},'complete',script_peers_digest='0'*64)
     archive['readback']=proof(archive);proposed['receipt_hosted_v1'].pop('review_only_plan')
     proposed[s.HISTORY]={digest(config):archive}
+    if storage is not None:
+        from .receipt_storage import MARKER,SCHEMA
+        proposed[MARKER]=dict(schema=SCHEMA)
     s.completed(proposed)
+    if storage is not None:
+        from .receipt_storage import encode_root
+        require(len(encoded(encode_root(proposed)))<=1000000)
+        proposed.pop(MARKER)
     # Started temporarily retains the old live plan too. Check the larger size.
     proposed['receipt_hosted_v1']['review_only_plan']=deepcopy(archive['legacy_plan'])
     require(len(encoded(proposed))<=1000000)
 
 
-def approval_configuration(native,before_binding,normal_folder,evidence,reference,*,owner_quiescence_confirmed):
+def approval_configuration(native,before_binding,normal_folder,evidence,reference,*,owner_quiescence_confirmed,storage_approval_reference=None):
     """Read-only proposal; a nonempty reference is not production permission."""
     plan=native.value['receipt_hosted_v1']['review_only_plan']
     requests={e['request_id']:native.value['receipt_hosted_v1']['requests'][e['request_id']] for e in plan['entries']}
-    return dict(schema=s.SCHEMA,approval_reference=reference,manifest_digest=digest(native.value['manifest']),
+    result=dict(schema=s.SCHEMA,approval_reference=reference,manifest_digest=digest(native.value['manifest']),
         legacy_plan_digest=plan['digest'],legacy_requests_digest=digest(requests),before_binding=deepcopy(before_binding),
         after_binding=dict(before_binding,folder_id=normal_folder),native_file_id=native.transport.binding.file_id,
         owner_quiescence_confirmed=owner_quiescence_confirmed,evidence=deepcopy(evidence))
+    if storage_approval_reference is not None:
+        from .receipt_storage import SCHEMA
+        result[s.STORAGE]=dict(schema=SCHEMA,before_native_sha256=sha256(native.payload).hexdigest(),approval_reference=storage_approval_reference)
+        s.storage_configuration(result)
+    return result
 
 
 def proof(archive):
     config=archive['config']
-    return dict(binding=deepcopy(config['after_binding']),legacy_requests_digest=config['legacy_requests_digest'],
+    result=dict(binding=deepcopy(config['after_binding']),legacy_requests_digest=config['legacy_requests_digest'],
         legacy_plan_digest=config['legacy_plan_digest'],observations_digest=archive['before_observation_digest'],
         script_peers_digest=archive['before_script_peers_digest'],verified=True,financial_write_count=0)
+    storage=s.storage_configuration(config)
+    if storage is not None:result['storage_format']=storage['schema']
+    return result
 
 
 def status_matches(status,config,*,after,on,stopped,script_peers_digest):
     binding=config['after_binding' if after else 'before_binding']
-    return (status==dict(binding={k:v for k,v in binding.items() if k!='deployment_id'},backend_enabled=on,
-        registration_enabled=on,stopped=stopped,script_peers_digest=script_peers_digest,financial_write_count=0))
+    expected=dict(binding={k:v for k,v in binding.items() if k!='deployment_id'},backend_enabled=on,
+        registration_enabled=on,stopped=stopped,script_peers_digest=script_peers_digest,financial_write_count=0)
+    from .receipt_storage import SCHEMA
+    if 'native_storage_reader' in status:expected['native_storage_reader']=SCHEMA
+    if s.storage_configuration(config) is not None and status.get('native_storage_reader')!=SCHEMA:return False
+    return status==expected
 
 
 def cutover(native,config,settings,*,observe,evidence,status,guard,port,apply,before_rpc=None):
     """One pause/apply/resume, with a native fence before every side effect."""
     require(type(apply) is bool);preflight(native,config,settings);guard()
+    storage=s.storage_configuration(config)
+    def check_reader(*,on,stopped):
+        if storage is None:return
+        if not on:
+            # Backend status remains forbidden while OFF. The existing locked
+            # maintenance status reports capability; apply reads the new Root
+            # independently before any receiver folder change.
+            require(status_matches(status(),config,after=False,on=False,stopped=True,script_peers_digest=script_peers_digest));return
+        current=port.status()
+        require(current.get('native_storage_reader')==storage['schema'] and current.get('financial_write_count')==0
+            and current.get('processing_count')==0 and current.get('enabled') is on and current.get('stopped') is stopped
+            and current.get('binding')=={k:v for k,v in config['before_binding'].items() if k!='deployment_id'})
+    check_reader(on=True,stopped=False)
     initial_status=status();script_peers_digest=initial_status.get('script_peers_digest')
     import re
     require(type(script_peers_digest) is str and re.fullmatch('[a-f0-9]{64}',script_peers_digest))
@@ -120,6 +162,16 @@ def cutover(native,config,settings,*,observe,evidence,status,guard,port,apply,be
         guard();mark('readback')
     invoke('pause');require(matches(after=False,on=False,stopped=True))
     require(observe()==before and evidence()==config['evidence'])
+    if storage is not None:
+        from .receipt_reimport_production import ReimportStore
+        from .receipt_storage import MARKER
+        check_reader(on=False,stopped=True);guard()
+        before_migration=deepcopy(native.value);native.migrate_storage()
+        fresh=ReimportStore(native.transport,native.expected_digest,native.spreadsheet_id)
+        decoded=deepcopy(fresh.value);decoded.pop(MARKER)
+        require(fresh.storage_enabled and encoded(decoded)==encoded(before_migration))
+        guard();check_reader(on=False,stopped=True)
+        require(matches(after=False,on=False,stopped=True) and observe()==before and evidence()==config['evidence'])
     whole=deepcopy(native.value);whole['receipt_hosted_v1'].pop('review_only_plan');whole[s.HISTORY][key]['phase']='switched'
     guard();native.save(whole);s.checked(native.value,'switched')
     invoke('apply');require(matches(after=True,on=False,stopped=True))
@@ -220,7 +272,7 @@ def run_from_environment(settings,env,*,apply):
             originals_digest=digest(original_metadata(port,sources,fixed,folder,manifest['owner_email'])))
     def evidence():
         ui,_,_=ui_evidence(observer)
-        return dict(ui,native_peers_digest=digest(peers(native.value)))
+        return dict(ui,native_peers_digest=digest(peers(native.value,storage_migration=config.get(s.STORAGE))))
     def before_rpc(before_observation):
         # Reuse existing bounded read spacing. Python and Script spend the
         # same owner's Sheets quota; clear the preceding read window before

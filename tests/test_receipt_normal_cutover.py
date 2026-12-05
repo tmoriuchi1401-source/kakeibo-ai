@@ -32,9 +32,10 @@ def rig(monkeypatch):
     port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(receiver,separators=(',',':'))
     observer=Observer(port)
     status=lambda:port.call(dict(action='normal_scope_status'))
+    config={}
     def evidence():
         ui,_,_=c.ui_evidence(observer)
-        return dict(ui,native_peers_digest=digest(c.peers(native.value)))
+        return dict(ui,native_peers_digest=digest(c.peers(native.value,storage_migration=config.get(s.STORAGE))))
     initial_evidence=evidence()
     config=c.approval_configuration(native,before,settings.receipt_drive_folder_id,initial_evidence,
         '合成の切替承認・本番適用不可',owner_quiescence_confirmed=True)
@@ -49,7 +50,7 @@ def rig(monkeypatch):
         if fault.get('after')==action:raise TimeoutError('Synthetic lost reply')
         return result
     args=dict(observe=lambda:dict(other,ui_digest=digest(c.ui_evidence(observer)[1])),evidence=evidence,status=status,
-        guard=Mock(),port=SimpleNamespace(normal_scope=invoke),apply=True)
+        guard=Mock(),port=SimpleNamespace(normal_scope=invoke,status=lambda:port.call(dict(action='hosted',command=dict(action='status')))),apply=True)
     return native,config,settings,args,calls,fault,runtime,ai,port,db,parent,entry
 
 
@@ -188,11 +189,15 @@ def test_configuration_is_manual_only_and_cannot_mix_a_financial_or_other_operat
 
 
 @pytest.mark.parametrize('mode',['preview','apply'])
-def test_actual_parent_scan_child_factory_script_and_independent_readback_use_only_metadata_authority(monkeypatch,tmp_path,mode):
+@pytest.mark.parametrize('storage_migration',[False,True])
+def test_actual_parent_scan_child_factory_script_and_independent_readback_use_only_metadata_authority(monkeypatch,tmp_path,mode,storage_migration):
     from app import production_flow as flow,production_source as source,receipt_hosted as hosted
     from app import receipt_confirmation_production as context,receipt_hosted_review as review,google_clients as clients,receipt_parent_recovery as recovery
     from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
     native,config,settings,_,_,_,runtime,ai,port,db,parent,entry=rig(monkeypatch)
+    if storage_migration:
+        from app.receipt_storage import SCHEMA
+        config[s.STORAGE]=dict(schema=SCHEMA,before_native_sha256=sha256(native.payload).hexdigest(),approval_reference='Synthetic migration approval; never production')
     # A normal completed card update after preparing the fixed receipt/UI
     # approval must not require freezing all accounting progress during approval.
     parent.complete('receipts',dict(written=0),0)
@@ -244,7 +249,7 @@ def test_actual_parent_scan_child_factory_script_and_independent_readback_use_on
     assert (db.rows,parent.value)==before[1:] and db.calls==ai.analyze_receipt.call_count==0
     assert source_reads and all(r['phase']=='ready' for r in parent.value['sources'].values())
     if mode=='preview':assert native.value==before[0]
-    else:assert s.completed(native.value)['config']==config and c.peers(native.value)==c.peers(before[0])
+    else:assert s.completed(native.value)['config']==config and c.peers(native.value,storage_migration=config.get(s.STORAGE))==c.peers(before[0],storage_migration=config.get(s.STORAGE))
 
 
 @pytest.mark.parametrize('apply',[False,True])

@@ -16,11 +16,24 @@ BINDING = {'script_id', 'deployment_id', 'owner_email', 'spreadsheet_id', 'folde
 EVIDENCE = {'catalog_digest', 'requests_digest', 'ui_inputs_digest', 'native_peers_digest'}
 CONFIG = {'schema', 'approval_reference', 'manifest_digest', 'legacy_plan_digest', 'legacy_requests_digest',
           'before_binding', 'after_binding', 'native_file_id', 'owner_quiescence_confirmed', 'evidence'}
+STORAGE = 'storage_migration'
 
 
 def require(value):
     if not value:
         raise StateError('receipt_hosted_unknown_no_retry')
+
+
+def storage_configuration(config):
+    """Explicit migration plan; no setting or financial authority is inferred."""
+    if STORAGE not in config:return None
+    from .receipt_storage import SCHEMA as storage_schema
+    value=config[STORAGE]
+    require(type(value) is dict and set(value)=={'schema','before_native_sha256','approval_reference'}
+        and value['schema']==storage_schema and type(value['before_native_sha256']) is str
+        and re.fullmatch('[a-f0-9]{64}',value['before_native_sha256'])
+        and type(value['approval_reference']) is str and 0<len(value['approval_reference'])<=1000)
+    return value
 
 
 def completed(root):
@@ -44,7 +57,7 @@ def checked(root, phase):
             'phase', 'config', 'legacy_plan', 'legacy_requests_packed', 'readback', 'before_observation_digest','before_script_peers_digest'})
         config = record['config']
         require(phase in {'started','switched','verified','complete'} and record['phase'] == phase and type(config) is dict
-                and set(config) == CONFIG
+                and set(config) in (CONFIG,CONFIG|{STORAGE})
                 and config['schema'] == SCHEMA and key == digest(config)
                 and type(config['approval_reference']) is str
                 and 0 < len(config['approval_reference']) <= 1000
@@ -53,6 +66,10 @@ def checked(root, phase):
                 and type(config['evidence']) is dict and set(config['evidence']) == EVIDENCE
                 and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v)
                         for v in [record['before_observation_digest'],record['before_script_peers_digest'],*config['evidence'].values()]))
+        storage=storage_configuration(config)
+        if storage is not None:
+            from .receipt_storage import MARKER,enabled
+            require((MARKER not in root and phase=='started') or enabled(root))
         before, after = config['before_binding'], config['after_binding']
         require(all(type(b) is dict and set(b) == BINDING for b in (before, after)))
         require(all(type(before[k]) is str and re.fullmatch('[A-Za-z0-9_-]{10,150}', before[k])
@@ -96,6 +113,7 @@ def checked(root, phase):
                     and request['entry_digest'] == digest(entry))
         expected = dict(binding=after, legacy_requests_digest=digest(bases), legacy_plan_digest=plan['digest'],
                         observations_digest=record['before_observation_digest'],script_peers_digest=record['before_script_peers_digest'], verified=True, financial_write_count=0)
+        if storage is not None:expected['storage_format']=storage['schema']
         require(record['readback'] == (expected if phase in {'verified','complete'} else None))
         return deepcopy(record)
     except (KeyError, ValueError, TypeError, AttributeError, StateError):

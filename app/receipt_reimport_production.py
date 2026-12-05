@@ -81,9 +81,29 @@ class ReimportStore:
         from .receipt_storage import encode_root,enabled
         if enabled(value)!=self.storage_enabled:
             raise StateError('receipt_storage_migration_required')
+        proposed=encoded(encode_root(value) if self.storage_enabled else value)
+        self._write(value,proposed)
+
+    def migrate_storage(self):
+        """One format transition, only inside an already fenced normal cutover.
+
+        The caller must hold the existing common parent, pause the receiver,
+        verify its reader and obtain separate approval. This is not a grant.
+        Every logical field is preserved; generic save cannot enable storage.
+        """
+        from . import receipt_normal_scope as scope,receipt_storage as storage
+        record=scope.checked(self.value,'started')
+        scope.require(scope.storage_configuration(record['config']) is not None
+            and not self.storage_enabled and storage.MARKER not in self.value)
+        value=deepcopy(self.value);value[storage.MARKER]=dict(schema=storage.SCHEMA)
+        proposed=encoded(storage.encode_root(value))
+        scope.require(encoded(storage.decode_root(json.loads(proposed)))==encoded(value))
+        self._write(value,proposed)
+        self.storage_enabled=True
+
+    def _write(self,value,proposed):
         if self.transport.read()!=self.payload:
             raise StateError("receipt_result_changed")
-        proposed=encoded(encode_root(value) if self.storage_enabled else value)
         try:
             self.transport.write(proposed)
         except Exception:
