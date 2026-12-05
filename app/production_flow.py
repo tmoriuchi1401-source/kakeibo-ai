@@ -117,6 +117,8 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     column_preview=source=='receipts' and not apply and column_configuration(env) is not None
     from .receipt_source_operation import selected_configuration as source_configuration
     source_preview=source=='receipts' and not apply and source_configuration(env) is not None
+    from .receipt_normal_cutover import selected_configuration as normal_configuration
+    normal_preview=source=='receipts' and not apply and normal_configuration(env) is not None
     if source == 'receipts':
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
         from .receipt_pdf_posting import configuration as pdf_posting, preview_from_environment as preview_pdf
@@ -128,7 +130,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             if not apply:return preview_from_environment(env)
     if source=='receipts' and apply and env.get('GITHUB_ACTIONS')=='true' and not env.get('RECEIPT_CONFIRMATION_BINDING'):
         raise StateError('receipt_confirmation_binding_required')
-    if source=='receipts' and (apply or column_preview or source_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
+    if source=='receipts' and (apply or column_preview or source_preview or normal_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
         with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:
             prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))
             # The ordinary confirmation child deliberately has no owner token.
@@ -137,7 +139,9 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             from .receipt_validation_reconciliation import prepare_scan
             from .receipt_manual_posting import prepare_scan as prepare_manual_scan
             from .receipt_pdf_posting import prepare_scan as prepare_pdf_scan
-            scan=prepare_pdf_scan(prepared)
+            from .receipt_normal_cutover import prepare_scan as prepare_normal_scan
+            scan=prepare_normal_scan(prepared)
+            if scan is None:scan=prepare_pdf_scan(prepared)
             if scan is None:scan=prepare_manual_scan(prepared)
             if scan is None:scan=prepare_scan(prepared)
             if scan is None:scan=invoke('receipt_confirmation',apply=True,env=prepared)
@@ -159,7 +163,7 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     # Keep both in memory, never tee/upload/cache them. Disable legacy job summary.
     child_env = dict(env)
     child_env.pop("GITHUB_STEP_SUMMARY", None)
-    if source != 'receipts' or not (apply or column_preview or source_preview):
+    if source != 'receipts' or not (apply or column_preview or source_preview or normal_preview):
         child_env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON', None)
     if source in {"receipt_reimport", "receipt_confirmation"}:
         for name in ("GOOGLE_GMAIL_TOKEN_JSON", "AUPAY_CARD_AUDIT_KEY_JSON",
@@ -375,12 +379,16 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         column_preview=source=='receipts' and not apply and column_configuration(env) is not None
         from .receipt_source_operation import selected_configuration as source_configuration
         source_preview=source=='receipts' and not apply and source_configuration(env) is not None
-        if not apply and not (column_preview or source_preview):
+        from .receipt_normal_cutover import selected_configuration as normal_configuration
+        normal_preview=source=='receipts' and not apply and normal_configuration(env) is not None
+        if not apply and not (column_preview or source_preview or normal_preview):
             return execute(source)
         if ledger is None:
             raise StateError("production_ledger_required")
         if source=='receipts':
             from .receipt_purpose_owner import review_only_configuration
+            if normal_configuration(env) is not None and review_only_configuration(env) is None:
+                raise StateError('receipt_review_metadata_authority_required')
             from .receipt_manual_posting import configuration as manual_posting, preflight as manual_preflight, execution_request
             posting_plan = manual_posting(env)
             from .receipt_pdf_posting import configuration as pdf_posting, preflight as pdf_preflight, execution_request as pdf_execution

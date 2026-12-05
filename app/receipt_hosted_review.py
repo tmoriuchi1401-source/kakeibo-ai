@@ -37,7 +37,7 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings','receiptHostedNormalScope','receiptHostedNormalScopeStatus'}:
             raise StateError('receipt_review_command_forbidden')
         from .receipt_execution_diagnostics import mark
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
@@ -119,6 +119,13 @@ class OwnerReviewPort:
         return self._execute('receiptHostedColumnCutover',[dict(action=action,record_digest=record_digest,
             file_id=file_id,payload_sha256=payload_sha256)])
 
+    def normal_scope(self,action,record_digest,file_id,payload_sha256):
+        return self._execute('receiptHostedNormalScope',[dict(action=action,record_digest=record_digest,
+            file_id=file_id,payload_sha256=payload_sha256)])
+
+    def normal_scope_status(self):
+        return self._execute('receiptHostedNormalScopeStatus',[])
+
 
 def _open_port(env, manifest, spreadsheet_id, folder_id):
     """No token minting, interactive consent, SA fallback or broad scope upgrade."""
@@ -143,12 +150,13 @@ def _open_port(env, manifest, spreadsheet_id, folder_id):
     return OwnerReviewPort(session, config['script_id'], config['deployment_id']),config
 
 
-def open_registration_observer(env,manifest,spreadsheet_id,folder_id):
+def open_registration_observer(env,manifest,spreadsheet_id,folder_id,*,read_pacer=None):
     """Existing owner status RPC while registration/backend remain OFF."""
     port,config=_open_port(env,manifest,spreadsheet_id,folder_id)
     class Observer:
         def registration_status(self,rid):return port.registration_status(rid)
         def _get(self,suffix,params):
+            if read_pacer is not None:read_pacer()
             response=port.session.get('https://sheets.googleapis.com/v4/spreadsheets/'+config['spreadsheet_id']+suffix,
                 params=params,timeout=30,allow_redirects=False)
             if response.status_code!=200:raise StateError('receipt_reconciliation_ui_read_failed')

@@ -206,8 +206,14 @@ class Projection:
             self.batch([{'updateDimensionProperties':{'range':{'sheetId':SHEET_ID,'dimension':'ROWS','startIndex':indices[0],'endIndex':indices[-1]+1},'properties':{'hiddenByUser':True},'fields':'hiddenByUser'}}])
 
 
-def process(context,settings,plans,*,apply,financial_write=True):
-    runner=context.runner(settings);projection=Projection(context)
+def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
+    if unified_runtime is not None:
+        if apply is not True or financial_write is not False:raise StateError('receipt_scan_pdf_review_changed')
+        from .receipt_scan_pdf_reviews import UnifiedPDFProjection
+        from .sheets import SheetsReadPacer
+        projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61))
+    else:projection=Projection(context)
+    runner=context.runner(settings)
     counts={'found':0,'written':0,'needs_review':0,'unchanged':0,'failure':0}
     started=monotonic();analyzed=0
     if len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
@@ -256,7 +262,11 @@ def process(context,settings,plans,*,apply,financial_write=True):
                 counts['found']+=1
                 try:
                     unit=context.store.load()['pages'][key]['units'][uid]
-                    if unit['candidate'].get('ui_projected'):
+                    if unified_runtime is not None and unit['candidate'].get('ui_projected'):
+                        # Legacy input/confirmation belongs to its native owner.
+                        # Display its native hold; never read/adopt old UI cells.
+                        outcome={'status':'posting_authority_required','write':0}
+                    elif unit['candidate'].get('ui_projected'):
                         snapshot=projection.snapshot(key,uid)
                         outcome=runner.post_manual(key,uid,snapshot,apply=apply and financial_write)
                         if outcome.get('status')=='posting_authority_required' and apply and financial_write:
@@ -269,6 +279,9 @@ def process(context,settings,plans,*,apply,financial_write=True):
                         counts['unchanged']+=1
                         if apply and context.store.load()['pages'][key]['units'][uid]['status'] in TERMINAL:projection.hide(key,uid)
                     elif status=='unit_limit':counts['unchanged']+=1
+                    elif unified_runtime is not None and status=='ready_to_write':
+                        # Financial OFF is not a human review requirement.
+                        counts['unchanged']+=1
                     else:
                         counts['needs_review']+=1
                         if apply:projection.unit(key,uid)
@@ -282,6 +295,10 @@ def process(context,settings,plans,*,apply,financial_write=True):
                 if len(pages)==source['page_count'] and all(r['units'] and all(u['status'] in TERMINAL for u in r['units'].values()) for r in pages):
                     if archive_terminal(context,source['source_id'],source['sha256']):counts['archived']=counts.get('archived',0)+1
             except StateError:counts['archive_held']=counts.get('archive_held',0)+1
+    if unified_runtime is not None:
+        counts['unified_cases']=projection.flush()
+        counts['unified_deferred']=projection.deferred
+        counts['legacy_projection_held']=projection.legacy_held
     return counts
 
 
