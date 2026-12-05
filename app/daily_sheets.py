@@ -155,6 +155,9 @@ class DailySheets:
         controls["category_management_enabled"]=CategoryForm(self).installed()
         from .daily_choices import installed
         controls["choice_pages_enabled"]=installed(self)
+        from .daily_history_correction import HistoryCorrectionSelection
+        history_selection=HistoryCorrectionSelection(self)
+        if history_selection.installed(metadata):controls.update(history_selection.controls())
         catalog=load_catalog(self.store.read("catalog"))
         summary=self.store.read("summary")
         if summary is None:raise ProjectionError("projection_bootstrap_required")
