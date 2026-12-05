@@ -432,8 +432,54 @@ function receiptReviewSharedSource_(e,c,observeOnly) {
   if(!same(read(),b.metadata) || !same(read(),b.metadata))throw Error('review_shared_source_binding_changed');
   verify(receiptReviewSharedPlan_(c));return true;
 }
+/** Read-only historical scope. No plan retirement, receiver change or grant. */
+function receiptReviewHistoricalFolder_(entry,c) {
+  if(entry?.kind!=='legacy_manual')return c.folder_id;
+  const observed=receiptReviewSharedPlan_(c);
+  if(!observed || !Object.prototype.hasOwnProperty.call(observed.root,'receipt_normal_scope_history'))return c.folder_id;
+  const root=observed.root,history=root.receipt_normal_scope_history,same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),hash=v=>receiptSheetsHash_(receiptCanonical_(v));
+  const fail=()=>{throw Error('review_historical_scope_changed');};
+  if(!history || Array.isArray(history) || Object.keys(history).length!==1)fail();
+  const [key]=Object.keys(history),record=history[key],config=record?.config,before=config?.before_binding,after=config?.after_binding;
+  if(!purposeKeys_(record,['phase','config','legacy_plan','readback']) || record.phase!=='complete' ||
+     !purposeKeys_(config,['schema','approval_reference','manifest_digest','legacy_plan_digest','legacy_requests_digest','before_binding','after_binding']) ||
+     config.schema!=='receipt-normal-scope-v1' || hash(config)!==key || typeof config.approval_reference!=='string' ||
+     !config.approval_reference.length || config.approval_reference.length>1000 ||
+     ![before,after].every(b=>purposeKeys_(b,['script_id','deployment_id','owner_email','spreadsheet_id','folder_id'])) ||
+     !['script_id','deployment_id','spreadsheet_id','folder_id'].every(k=>typeof before[k]==='string' && /^[A-Za-z0-9_-]{10,150}$/.test(before[k])) ||
+     typeof after.folder_id!=='string' || !/^[A-Za-z0-9_-]{10,150}$/.test(after.folder_id) || before.folder_id===after.folder_id ||
+     !same({...before,folder_id:after.folder_id},after) || after.script_id!==c.script_id || after.owner_email!==c.owner_email ||
+     after.spreadsheet_id!==c.spreadsheet_id || after.folder_id!==c.folder_id || before.folder_id!==root.manifest.folder_id ||
+     before.spreadsheet_id===root.manifest.spreadsheet_id || config.manifest_digest!==hash(root.manifest) ||
+     Object.prototype.hasOwnProperty.call(root.receipt_hosted_v1,'review_only_plan'))fail();
+  const plan=record.legacy_plan;
+  if(!purposeKeys_(plan,['schema','entries','digest']) || plan.schema!=='receipt-hosted-review-only-plan-v1' ||
+     !Array.isArray(plan.entries) || plan.entries.length<1 || plan.entries.length>2 || plan.digest!==hash(plan.entries) ||
+     config.legacy_plan_digest!==plan.digest)fail();
+  const requests=Object.fromEntries(plan.entries.map(e=>[e.request_id,root.receipt_hosted_v1.requests?.[e.request_id]]));
+  if(Object.values(requests).some(r=>!r) || config.legacy_requests_digest!==hash(requests) ||
+     !same(record.readback,{binding:after,legacy_requests_digest:hash(requests),legacy_plan_digest:plan.digest,verified:true,financial_write_count:0}))fail();
+  const seen=[new Set(),new Set(),new Set(),new Set()];
+  for(const old of plan.entries) {
+    receiptReviewCase_(old);
+    if(old.kind!=='legacy_manual' || old.hold_reason)fail();
+    [old.case_id,old.source.sha256,old.request_id,old.source.source_id].forEach((v,i)=>{if(seen[i].has(v))fail();seen[i].add(v);});
+    const r=requests[old.request_id];
+    if(!r || r.schema!=='receipt-native-review-request-v1' || r.state!=='complete' || r.phase!=='registration' ||
+       r.kind!==old.kind || r.purpose!==old.purpose || r.case_id!==old.case_id || !same(r.native_ref,old.native_ref) ||
+       r.entry_digest!==hash(old) || !/^[a-f0-9]{64}$/.test(r.snapshot_digest) ||
+       r.result?.request_id!==old.request_id ||
+       r.result.purpose!==old.purpose || r.result.snapshot_digest!==r.snapshot_digest || r.result.posting_authority!==false ||
+       r.result.financial_write_count!==0)fail();
+  }
+  const matches=plan.entries.filter(old=>old.case_id===entry.case_id || old.source.source_id===entry.source.source_id || old.source.sha256===entry.source.sha256);
+  if(!matches.length)return c.folder_id;
+  if(matches.length!==1 || !same(matches[0],entry))fail();
+  return before.folder_id;
+}
 function receiptReviewSourceAtRegistration_(source,c,entry,observeOnly=false) {
   if(entry && receiptReviewSharedSource_(entry,c,observeOnly))return;
+  const folder=receiptReviewHistoricalFolder_(entry,c);
   const id=source.source_id,root='https://www.googleapis.com/drive/v3/files/'+id;
   const headers={Authorization:'Bearer '+ScriptApp.getOAuthToken()};
   const get=(url)=>{
@@ -448,7 +494,7 @@ function receiptReviewSourceAtRegistration_(source,c,entry,observeOnly=false) {
     try {m=JSON.parse(get(root+'?fields=id,version,mimeType,trashed,parents,owners(emailAddress)').getContentText());}
     catch(_) {throw Error('review_source_unknown');}
     if(m.id!==id || m.trashed!==false || m.mimeType!==source.mime_type || m.version!==source.version ||
-       receiptCanonical_(m.parents)!==receiptCanonical_([c.folder_id]) ||
+       receiptCanonical_(m.parents)!==receiptCanonical_([folder]) ||
        receiptCanonical_((m.owners || []).map(x=>x.emailAddress))!==receiptCanonical_([c.owner_email]) ||
        !/^[1-9][0-9]*$/.test(m.version || ''))throw Error('review_source_mismatch');
     return m;

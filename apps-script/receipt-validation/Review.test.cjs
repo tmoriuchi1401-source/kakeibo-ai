@@ -133,7 +133,10 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       }
       if(input.drive_metadata_by_id?.[sid]) {
         if(options.method!=='get' || options.followRedirects!==false)throw Error('forbidden metadata read');
-        if(parsed.searchParams.get('alt')==='media')throw Error('source bytes forbidden in metadata-only fixture');
+        if(parsed.searchParams.get('alt')==='media') {
+          if(!input.drive_bytes_by_id?.[sid])throw Error('source bytes forbidden in metadata-only fixture');
+          return {getResponseCode:()=>200,getContent:()=>input.drive_bytes_by_id[sid]};
+        }
         return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(input.drive_metadata_by_id[sid])};
       }
       const source=cases.slice(1).map(row=>JSON.parse(row[4]).source).find(s=>s && s.source_id===sid);

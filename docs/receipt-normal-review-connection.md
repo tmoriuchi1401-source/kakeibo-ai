@@ -42,6 +42,19 @@ witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの�
 旧plan退役、実起動の受入れ、native判断の適用、全用途の入口接続は別に残る。
 この差分だけで旧UIを削除しない。
 
+通常inbox切替の準備として、`receipt_normal_scope`と既存Scriptの原本検証に
+歴史scopeの読取りを追加した。これはplanを退役させる実行経路ではない。
+別承認の切替操作が同じnative storeへ旧plan・完了済み要求・旧新bindingと
+独立読戻しを保存した場合だけ、通常受付は現在inboxを用い、旧planと完全一致する
+原本は歴史folderを保持する。owner/Script/deployment/確認bookは変更せず、folderだけを区別する。
+大きい凍結結果を複製せず、完了要求本体は既存requestsに保持し、固定digestで照合する。
+旧request/UUID/結果を再発行せず、原本ID/hash/version/privacyの変更、保存した要求の改変、
+未完了の切替、旧planの残存、金融ONは停止する。古いSecretのreview_only_planも
+通常scanへ暗黙採用せず拒否する。既設9原本の固定条件は変更しない。
+Pythonのowner/factoryが使うfolder resolverと、実Scriptの既存登録状態読戻しを合成検証する。
+切替の固定操作・STOP/受付停止再開・Secret/binding変更・全41案件の独立照合は
+まだ未実装・未承認であり、この読取り差分だけで本番のplanを外してはならない。
+
 通常PDFの子処理は既存のpage/Unit engineを保ち、表示対象だけを
 `UnifiedPDFProjection`へ渡す。旧PDF SheetのProjection・snapshot・確認リンクを呼ばず、
 native処理後に現在のregistryから同じ構造/種類/Unitのcaseを作る。親planの原本

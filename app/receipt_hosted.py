@@ -31,6 +31,8 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        from .receipt_normal_scope import completed
+        completed(self.store.value)
         from .receipt_source_operation import guard_history
         guard_history(self.store.value)
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history

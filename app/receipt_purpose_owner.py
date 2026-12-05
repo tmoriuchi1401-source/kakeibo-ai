@@ -61,6 +61,12 @@ def review_source_folder(settings, store, env, source=None):
     from .drive_receipts import normalize_folder_id
     inbox=normalize_folder_id(settings.receipt_drive_folder_id)
     configured=review_only_configuration(env)
+    from .receipt_normal_scope import folder as normal_folder
+    normal=normal_folder(settings,store,source)
+    if normal is not None:
+        if configured is not None:
+            raise StateError('receipt_hosted_review_plan_changed')
+        return normal
     installed=store.value.get('receipt_hosted_v1',{}).get('review_only_plan')
     if installed is not None:check_review_only_plan(installed)
     if configured is not None and installed is not None and configured!=installed:
