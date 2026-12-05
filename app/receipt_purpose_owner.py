@@ -397,14 +397,27 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
     return NativePurposeServices(factories=factories)
 
 
-def stage(runtime, entry):
+def stage(runtime, entry, *, ordinary_question=False):
     from .receipt_hosted_writer import NativeReceiptWriter
-    if (runtime.legacy_migration is not True or runtime.native_apply
+    if (type(ordinary_question) is not bool or runtime.native_apply
             or type(runtime.writer) is not NativeReceiptWriter or type(runtime.purpose_services) is not NativePurposeServices
             or runtime.review is None):
         raise StateError('review_purpose_migration_disabled')
     p.check_case(entry)
     state=runtime.owner.read()
+    if ordinary_question:
+        from .receipt_hosted_writer import ProductionReceiptAuthority
+        if (runtime.legacy_migration is not False or 'review_only_plan' in state
+                or entry['kind'] not in {'medical','intake'} or entry['hold_reason']
+                or type(runtime.writer.authority) is not ProductionReceiptAuthority
+                or runtime.purpose_services._source_bindings(entry) is not None):
+            raise StateError('review_purpose_migration_disabled')
+        native=json.loads(entry['native_snapshot_json'])
+        if native.get('status')!='waiting' or native.get('inputs')!=['']*8:
+            raise StateError('review_purpose_migration_disabled')
+        runtime._fresh(entry['source'])
+    elif runtime.legacy_migration is not True:
+        raise StateError('review_purpose_migration_disabled')
     if state['financial_write_enabled']: raise StateError('review_purpose_migration_requires_financial_off')
     rid=entry['request_id']
     if rid in state['requests'] or any(r.get('case_id')==entry['case_id'] for r in state['requests'].values()):
@@ -429,6 +442,7 @@ def stage(runtime, entry):
     state['requests'][rid]=request
     runtime.owner.save(state)
     runtime.writer.authority.check();runtime.purpose_services.observe(entry)
+    if ordinary_question:runtime._fresh(entry['source'])
     answer=runtime.review.intake(entry,p.make_row(entry))
     if (type(answer) is not dict or answer.get('verified') is not True
             or answer!=dict(case_id=entry['case_id'],request_id=rid,entry_digest=digest(entry),verified=True)):

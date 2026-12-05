@@ -32,7 +32,15 @@ witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの�
 
 実行入口を使う合成回帰では、旧医療の確定選択を残したまま金融write/旧画面操作0、
 一般の親子plan、医療/不明のnative質問、境界欠落時のGoogle呼出し前停止を確認する。
-native質問を統合受付へ自動反映する接続は未完成であり、このscan差分だけで旧UIを削除しない。
+新しい通常scanが作った医療/種類不明のnative質問だけを、同じ親attemptの一時planから
+既存ownerへ渡す。`receipt_scan_questions`は全対象のnative key/snapshot、現在のinbox、
+原本ID/hash/version、既存会計/歴史/PDF所有権、金融OFFを最初の受付前に検証する。
+旧入力・旧質問を採用せず、既存UUIDがあれば保持する。既存のstarted→intake→draft、
+登録→native validator→同じ結果の経路を再利用し、応答不明はstartedで停止する。
+複数案件には既存の読取り間隔制御を使う。追加Script・認証・永続store・writerは作らない。
+既設review_only_plan中の本番にはこの経路を有効化しない。通常scanの接続差分は未配備で、
+旧plan退役、実起動の受入れ、native判断の適用、全用途の入口接続は別に残る。
+この差分だけで旧UIを削除しない。
 
 PDFの商品構造を既存validatorへ渡す際は、`receipt_registered_pdf`が実際のowner RPC、
 同じ固定Script/book/folder binding、Rootの同じ登録requestと凍結snapshot、現在のnative Unit、

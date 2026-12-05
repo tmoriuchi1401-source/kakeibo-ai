@@ -120,6 +120,9 @@ def receipts(settings, *, apply: bool) -> dict:
                 if (column_preview or source_preview) and scan_plan.get('review_only') is not True:
                     raise ValueError('receipt_review_only_scan_invalid')
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
+                if 'native_questions' in scan_plan and (not apply or scan_plan.get('hosted_receipts') is not True
+                        or any(scan_plan.get(k) for k in ('review_only','pdf_posting','manual_posting','source_operation'))):
+                    raise ValueError('receipt_scan_question_changed')
                 from .receipt_pdf_posting import configuration as pdf_posting,run_from_environment as post_pdf
                 if pdf_posting(dict(os.environ)) is not None or scan_plan.get('pdf_posting'):
                     if (pdf_posting(dict(os.environ)) is None or scan_plan.get('pdf_posting') is not True or not apply
@@ -170,6 +173,11 @@ def receipts(settings, *, apply: bool) -> dict:
                 pipeline = open_pipeline(settings, pipeline, approved, dict(os.environ))
                 if 'review_only_plan' in pipeline.owner.read():
                     raise ValueError('receipt_review_only_scan_required')
+                if 'native_questions' in scan_plan:
+                    from .receipt_scan_questions import stage as stage_questions
+                    from .sheets import SheetsReadPacer
+                    counts['needs_review']+=stage_questions(pipeline,scan_plan['native_questions'],
+                        normalize_folder_id(settings.receipt_drive_folder_id),case_pacer=SheetsReadPacer(interval=61))
                 pipeline.process_pending()
             process_inbox(
                 settings.receipt_drive_folder_id, pipeline,
