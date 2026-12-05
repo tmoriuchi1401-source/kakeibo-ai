@@ -31,6 +31,8 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        from .receipt_normal_scope import completed
+        completed(self.store.value)
         from .receipt_source_operation import guard_history
         guard_history(self.store.value)
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
@@ -78,6 +80,8 @@ class ReceiptOwner:
             if record.get('schema') == 'receipt-native-review-request-v1':
                 from .receipt_purpose_owner import check_request
                 check_request(record,rid)
+                if 'application' in record and record['application']['binding']['owner_email']!=self.store.value['manifest'].get('owner_email'):
+                    raise StateError('receipt_intake_application_unknown_no_retry')
                 continue
             if (record['state'] not in {'started', 'complete'}
                     or record['source_id'] not in value['records']
@@ -127,7 +131,7 @@ class IsolatedReceiptWriter:
 class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
-                 legacy_migration=False, purpose_services=None, source_owner_check=None):
+                 legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -142,11 +146,29 @@ class HostedReceiptPipeline:
         self.legacy_migration = legacy_migration
         self.purpose_services = purpose_services
         self.source_owner_check = source_owner_check
+        from .receipt_intake_application import checked_config
+        self.intake_application=checked_config(intake_application) if intake_application is not None else None
         self.last_staged_count = 0
 
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
         return stage(self,entry)
+
+    def correction_target(self, expense_id):
+        from .receipt_existing_review import correction_target
+        return correction_target(self,expense_id)
+
+    def start_correction(self, selected):
+        from .receipt_existing_review import start_correction
+        return start_correction(self,selected)
+
+    def money_target(self, key, *, related_id='', expense_ids=()):
+        from .receipt_existing_review import money_target
+        return money_target(self,key,related_id=related_id,expense_ids=expense_ids)
+
+    def start_money(self, selected):
+        from .receipt_existing_review import start_money
+        return start_money(self,selected)
 
     def stage_legacy(self, case):
         """Install one verified draft through the existing durable owner/lock.
@@ -471,7 +493,9 @@ class HostedReceiptPipeline:
 
     def process_pending(self):
         state = self.owner.read()
-        self.last_staged_count = 0
+        from .receipt_intake_application import stage_followups
+        self.last_staged_count = stage_followups(self)
+        state=self.owner.read()
         if 'review_only_plan' in state:
             from .receipt_purpose_owner import stage_review_only_plan
             self.last_staged_count = stage_review_only_plan(self)
@@ -518,7 +542,7 @@ class HostedReceiptPipeline:
             except Exception:
                 counts['needs_review'] += len(safe)
                 return counts
-            native = process(context, settings, safe, apply=True, financial_write=False)
+            native = process(context, settings, safe, apply=True, financial_write=False,unified_runtime=self)
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
         return counts
 
@@ -643,8 +667,10 @@ def open_pipeline(settings, pipeline, sources, env):
     from .receipt_purpose_owner import open_services
     purposes=open_services(settings,store,verify,env)
     from .receipt_hosted_writer import existing_source_owner
+    from .receipt_intake_application import configuration as intake_application_configuration
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=False, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
                                  legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
-                                 source_owner_check=lambda source:existing_source_owner(pipeline.db,source))
+                                 source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
+                                 intake_application=intake_application_configuration(env))
