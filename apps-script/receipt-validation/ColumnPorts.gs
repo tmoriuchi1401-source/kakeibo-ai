@@ -123,7 +123,7 @@ function receiptColumnResult_(e,tax,policy) {
 }
 function receiptColumnRead_(c,sheet,entries) {
   const m=REVIEW_COLUMN_LAYOUT,height=m.fields.length,cells=new Map();
-  const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata,rowGroups,columnGroups)'),
+  const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata,rowGroups,columnGroups,protectedRanges)'),
     {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
   if(probe.getResponseCode()!==200)throw Error(receiptReviewReadDiagnostic_(probe));
   const info=JSON.parse(probe.getContentText()),bound=info.sheets?.[0],limit=bound?.properties?.gridProperties?.columnCount;
@@ -269,7 +269,8 @@ function receiptColumnPorts_(c,base,ss) {
       receiptColumnFilteredWrite_(c,filtered,'RAW');
       last=null;
     },
-    decorate:(number,e)=>receiptColumnDecorate_(ss,number,e,base)
+    decorate:(number,e)=>receiptColumnDecorate_(ss,number,e,base),
+    updateWarning:()=>receiptColumnUpdateWarning_(ss,base)
   };
 }
 function receiptColumnLiteral_(v) {
@@ -287,6 +288,53 @@ function receiptColumnEditable_(e,registered=false) {
   }
   if(e.schema===PURPOSE_SCHEMA)for(const key of PURPOSE_KINDS[e.kind][3])out.add(98+PURPOSE_FIELDS.indexOf(key));
   return out;
+}
+function receiptColumnWarningMask_(sheetId,rows,entries,requests) {
+  const latest=new Map(entries.map(e=>[e.case_id,e])),registered=new Set(requests.slice(1).map(r=>r[0])),ranges=[];
+  rows.forEach((row,index)=>{
+    if(!row[0])return;
+    const e=latest.get(row[0]),editable=receiptColumnEditable_(e,registered.has(e.request_id));
+    let start=null;
+    REVIEW_COLUMN_LAYOUT.fields.forEach(([,key],r)=>{
+      const logical=key==='purpose'?98:key==='date'?99:key==='merchant'?100:key==='amount'?(e.schema==='receipt-review-b1'?3:101):key;
+      if(editable.has(logical)){if(start===null)start=r;}
+      else if(start!==null){ranges.push({sheetId,startRowIndex:start,endRowIndex:r,startColumnIndex:index+1,endColumnIndex:index+2});start=null;}
+    });
+    if(start!==null)ranges.push({sheetId,startRowIndex:start,endRowIndex:REVIEW_COLUMN_LAYOUT.fields.length,startColumnIndex:index+1,endColumnIndex:index+2});
+  });
+  return ranges;
+}
+function receiptColumnUpdateWarning_(ss,base,observed=null) {
+  // Cosmetic maintenance AFTER durable input/readback. Warnings never grant
+  // authority, exclude human edits, release a fence, or gate CORE/accounting.
+  // No retry in this execution, even if the warning-only reply is lost.
+  try {
+    const c=receiptReviewConfig_(),sheet=ss.getSheetByName('確認');
+    let entries;
+    const before=observed || receiptColumnRead_(c,sheet,entries=receiptReviewCatalog_(base).entries);
+    const protections=before.sheetStructure.protectedRanges || [],description='KakeiboAI 確認: 固定項目・原本・計算結果の誤編集警告';
+    const managed=protections.filter(p=>p.description===description);
+    if(!managed.length)return 'absent'; // Never silently install a new rule.
+    entries=entries || receiptReviewCatalog_(base).entries;
+    const requests=receiptReviewRequests_(base,entries);
+    const rule=managed[0];
+    if(managed.length!==1 || rule.warningOnly!==true || !Number.isInteger(rule.protectedRangeId) || rule.protectedRangeId<=0 ||
+       receiptCanonical_(rule.range)!==receiptCanonical_({sheetId:sheet.getSheetId()}))throw Error('review_warning_rule_unbound');
+    const mask=receiptColumnWarningMask_(sheet.getSheetId(),before,entries,requests);
+    if(receiptCanonical_(rule.unprotectedRanges || [])===receiptCanonical_(mask))return 'verified';
+    receiptReviewSendRequests_([{updateProtectedRange:{protectedRange:{protectedRangeId:rule.protectedRangeId,unprotectedRanges:mask},fields:'unprotectedRanges'}}],c);
+    const after=receiptColumnRead_(c,sheet,entries),inputs=rows=>rows.map(r=>r.filter((_,i)=>![4,5,6].includes(i)));
+    const expected=protections.map(p=>p.protectedRangeId===rule.protectedRangeId?{...p,unprotectedRanges:mask}:p);
+    const normalize=rules=>rules.map(p=>({...p,unprotectedRanges:p.unprotectedRanges || []})); // Google omits empty repeated fields.
+    if(receiptCanonical_(normalize(after.sheetStructure.protectedRanges || []))!==receiptCanonical_(normalize(expected)) ||
+       receiptCanonical_(inputs(before))!==receiptCanonical_(inputs(after)) ||
+       receiptCanonical_(requests)!==receiptCanonical_(receiptReviewRequests_(base,entries)))throw Error('review_warning_readback_unconfirmed');
+    return 'verified';
+  } catch(_) {
+    // No owner values, ranges, original links or exception message in logs.
+    try {console.warn(JSON.stringify({event:'review_input_warning_unconfirmed'}));}catch(_) {}
+    return 'unconfirmed';
+  }
 }
 function receiptColumnStyleRequests_(sheetId,columns) {
   const m=REVIEW_COLUMN_LAYOUT,range=(r,end= r+1)=>({sheetId,startRowIndex:r,endRowIndex:end,startColumnIndex:0,endColumnIndex:columns});
@@ -446,5 +494,8 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   else receiptColumnFilteredWrite_(c,[formulaUpdate],'USER_ENTERED');
   // GridRange-only formatting/checkbox updates can race a human column move.
   // Keep the durable caller STOP unless every case's controls read back bound.
-  if(verify)receiptColumnVerifyControls_(ss,base);
+  if(verify) {
+    const observed=receiptColumnVerifyControls_(ss,base);
+    receiptColumnUpdateWarning_(ss,base,observed);
+  }
 }

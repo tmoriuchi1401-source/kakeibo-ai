@@ -46,6 +46,14 @@ def without_incident_receipt_delta(path,source):
     Unknown changes, including inside a declared block, fail this comparison.
     """
     if path=='app/production_flow.py':
+        normal=json.loads((ROOT/'tests/fixtures/receipt_normal_cutover_shared_delta.json').read_text(encoding='utf-8'))
+        assert normal['base_git_sha']=='62fe781968be72ec2f54fc3618d7a691e2c452f1'
+        assert normal['base_sha256']=='828b9e6ba5f4e73f91b3304c8b58ab434de783f9f5164c121375773398a75e76'
+        assert len(normal['blocks'])==5
+        for block in normal['blocks']:
+            assert source.count(block['after'])==1,'fixed normal inbox delta changed'
+            source=source.replace(block['after'],block['before'],1)
+        assert sha(source)==normal['base_sha256'],'unreviewed main244 execution change'
         pdf=json.loads((ROOT/'tests/fixtures/receipt_registered_pdf_shared_delta.json').read_text(encoding='utf-8'))
         assert pdf['base_git_sha']=='591517a1b98c4562a73ff6dfe6b6d9f9ee064380'
         assert pdf['base_sha256']=='b30b5fc08c59bd9f442232c3af60ff73fdeb3cce73fda8a8a77f0a1be8599ad3'
@@ -147,9 +155,11 @@ def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta(
     ('app/production_flow.py','source != "bank" or bank_apply','source != "bank" or True'),
     ('app/production_flow.py',"if source=='receipts':","if source in {'receipts','bank'}:"),
     ('app/production_flow.py','scan=prepare_scan(prepared)','scan=prepare_scan(env)'),
-    ('app/production_flow.py','not (apply or column_preview or source_preview)','not apply'),
+    ('app/production_flow.py','not (apply or column_preview or source_preview or normal_preview)','not apply'),
     ('app/production_flow.py',"source=='receipts' and not apply and source_configuration(env)","source in {'receipts','bank'} and not apply and source_configuration(env)"),
     ('app/production_flow.py',"source=='receipts' and not apply and column_configuration(env)","source in {'receipts','bank'} and not apply and column_configuration(env)"),
+    ('app/production_flow.py',"source=='receipts' and not apply and normal_configuration(env)","source in {'receipts','bank'} and not apply and normal_configuration(env)"),
+    ('app/production_flow.py','scan=prepare_normal_scan(prepared)','scan=prepare_normal_scan(env)'),
     ('app/production_run.py',"if source=='receipts' and error.receipt_diagnostics:","if error.receipt_diagnostics:"),
     ('app/production_run.py','return str(error) if','return str(error) or'),
 ])

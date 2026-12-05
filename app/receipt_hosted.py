@@ -31,6 +31,8 @@ class ReceiptOwner:
         self.read()
 
     def read(self):
+        from .receipt_normal_scope import completed
+        completed(self.store.value)
         from .receipt_source_operation import guard_history
         guard_history(self.store.value)
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
@@ -147,6 +149,22 @@ class HostedReceiptPipeline:
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
         return stage(self,entry)
+
+    def correction_target(self, expense_id):
+        from .receipt_existing_review import correction_target
+        return correction_target(self,expense_id)
+
+    def start_correction(self, selected):
+        from .receipt_existing_review import start_correction
+        return start_correction(self,selected)
+
+    def money_target(self, key, *, related_id='', expense_ids=()):
+        from .receipt_existing_review import money_target
+        return money_target(self,key,related_id=related_id,expense_ids=expense_ids)
+
+    def start_money(self, selected):
+        from .receipt_existing_review import start_money
+        return start_money(self,selected)
 
     def stage_legacy(self, case):
         """Install one verified draft through the existing durable owner/lock.
@@ -518,7 +536,7 @@ class HostedReceiptPipeline:
             except Exception:
                 counts['needs_review'] += len(safe)
                 return counts
-            native = process(context, settings, safe, apply=True, financial_write=False)
+            native = process(context, settings, safe, apply=True, financial_write=False,unified_runtime=self)
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
         return counts
 

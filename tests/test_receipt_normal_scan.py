@@ -70,6 +70,12 @@ def test_new_sensitive_or_unknown_source_keeps_native_manual_question_only(monke
     new=[v for k,v in store.value['confirmation_items'].items() if k not in before[0]['confirmation_items']]
     assert len(new)==1 and new[0]['kind']==kind and new[0]['status']=='waiting' and new[0]['inputs']==['']*8
     assert plan['sources']==[] and plan['multipage_sources']==[] and plan['hosted_receipts']
+    assert len(plan['native_questions'])==1
+    question=plan['native_questions'][0]
+    from app.page_receipt_model import digest
+    from app.receipt_confirmation import review_id
+    assert question==dict(kind=kind,source=new[0]['source'],folder_id='synthetic-inbox',
+        native_ref=dict(namespace='receipt_confirmation',key=review_id(kind,new[0]['source']),snapshot_digest=digest(new[0])))
     assert db.rows==before[1] and result['written']==0
     assert all(store.value['confirmation_items'][k]==v for k,v in before[0]['confirmation_items'].items())
 

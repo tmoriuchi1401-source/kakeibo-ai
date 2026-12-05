@@ -61,6 +61,12 @@ def review_source_folder(settings, store, env, source=None):
     from .drive_receipts import normalize_folder_id
     inbox=normalize_folder_id(settings.receipt_drive_folder_id)
     configured=review_only_configuration(env)
+    from .receipt_normal_scope import folder as normal_folder
+    normal=normal_folder(settings,store,source)
+    if normal is not None:
+        if configured is not None:
+            raise StateError('receipt_hosted_review_plan_changed')
+        return normal
     installed=store.value.get('receipt_hosted_v1',{}).get('review_only_plan')
     if installed is not None:check_review_only_plan(installed)
     if configured is not None and installed is not None and configured!=installed:
@@ -397,14 +403,36 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
     return NativePurposeServices(factories=factories)
 
 
-def stage(runtime, entry):
+def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,selected_money=False):
     from .receipt_hosted_writer import NativeReceiptWriter
-    if (runtime.legacy_migration is not True or runtime.native_apply
+    if (any(type(flag) is not bool for flag in (ordinary_question,selected_correction,selected_money))
+            or sum((ordinary_question,selected_correction,selected_money))>1 or runtime.native_apply
             or type(runtime.writer) is not NativeReceiptWriter or type(runtime.purpose_services) is not NativePurposeServices
             or runtime.review is None):
         raise StateError('review_purpose_migration_disabled')
     p.check_case(entry)
     state=runtime.owner.read()
+    if selected_correction or selected_money:
+        from .receipt_hosted_writer import ProductionReceiptAuthority
+        if (runtime.legacy_migration is not False or 'review_only_plan' in state
+                or entry['kind']!=('money' if selected_money else 'correction') or entry['hold_reason'] or entry['source'] is not None
+                or type(runtime.writer.authority) is not ProductionReceiptAuthority):
+            raise StateError('review_purpose_migration_disabled')
+    elif ordinary_question:
+        from .receipt_hosted_writer import ProductionReceiptAuthority
+        if (runtime.legacy_migration is not False or 'review_only_plan' in state
+                or entry['kind'] not in {'medical','intake','pdf_structure','pdf_metadata','pdf_accounting'}
+                or (entry['hold_reason'] and not entry['kind'].startswith('pdf_'))
+                or type(runtime.writer.authority) is not ProductionReceiptAuthority
+                or runtime.purpose_services._source_bindings(entry) is not None):
+            raise StateError('review_purpose_migration_disabled')
+        native=json.loads(entry['native_snapshot_json'])
+        if (entry['kind'] in {'medical','intake'}
+                and (native.get('status')!='waiting' or native.get('inputs')!=['']*8)):
+            raise StateError('review_purpose_migration_disabled')
+        runtime._fresh(entry['source'])
+    elif runtime.legacy_migration is not True:
+        raise StateError('review_purpose_migration_disabled')
     if state['financial_write_enabled']: raise StateError('review_purpose_migration_requires_financial_off')
     rid=entry['request_id']
     if rid in state['requests'] or any(r.get('case_id')==entry['case_id'] for r in state['requests'].values()):
@@ -429,6 +457,7 @@ def stage(runtime, entry):
     state['requests'][rid]=request
     runtime.owner.save(state)
     runtime.writer.authority.check();runtime.purpose_services.observe(entry)
+    if ordinary_question:runtime._fresh(entry['source'])
     answer=runtime.review.intake(entry,p.make_row(entry))
     if (type(answer) is not dict or answer.get('verified') is not True
             or answer!=dict(case_id=entry['case_id'],request_id=rid,entry_digest=digest(entry),verified=True)):

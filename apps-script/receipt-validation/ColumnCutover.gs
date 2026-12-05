@@ -156,7 +156,7 @@ function receiptHostedColumnCutover(command) {
     if(response.getResponseCode()!==200)throw Error('column_cutover_archive_unknown');
     const text=response.getContentText();
     if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('column_cutover_archive_unknown');
-    const root=JSON.parse(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],state=root.receipt_hosted_v1;
+    const root=receiptStorageDecodeRoot_(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],state=root.receipt_hosted_v1;
     receiptHostedTrace_(action,'read_native_done');
     if(root.manifest?.owner_email!==c.owner_email || !operation || operation.phase!==({pause:'started',apply:'started',finish:'verified',resume:'restart_started',
        restore_pause:'restore_started',restore:'restore_started',restore_finish:'restore_verified',restore_resume:'restore_restart_started',
