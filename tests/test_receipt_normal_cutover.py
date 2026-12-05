@@ -78,6 +78,44 @@ def test_preview_is_read_only_and_keeps_live_plan_and_receiver(monkeypatch):
     assert db.calls==ai.analyze_receipt.call_count==0
 
 
+@pytest.mark.parametrize('compressed',[False,True])
+def test_owner_transport_reaches_actual_cutover_receiver_with_both_storage_formats(monkeypatch,compressed):
+    from app.receipt_hosted_review import OwnerReviewPort,RPC_TIMEOUT
+    from app.receipt_reimport_production import ReimportStore,encoded
+    from app import receipt_storage as storage
+    native,config,settings,args,_,_,_,ai,port,db,parent,_=rig(monkeypatch)
+    if compressed:
+        # Fixture installation only: production has no migration entry point.
+        whole=deepcopy(native.value);whole[storage.MARKER]=dict(schema=storage.SCHEMA)
+        native.transport.payload=encoded(storage.encode_root(whole))
+        native=ReimportStore(native.transport,native.expected_digest,native.spreadsheet_id)
+        config['evidence']['native_peers_digest']=digest(c.peers(native.value))
+        args['evidence']=lambda:dict(c.ui_evidence(Observer(port))[0],native_peers_digest=digest(c.peers(native.value)))
+    calls=[]
+    class Session:
+        def post(self,url,*,json,timeout,allow_redirects):
+            assert url=='https://script.googleapis.com/v1/scripts/'+config['before_binding']['deployment_id']+':run'
+            assert timeout==RPC_TIMEOUT and allow_redirects is False
+            function,parameters=json['function'],json['parameters'];calls.append(function)
+            if function=='receiptHostedNormalScopeStatus':
+                assert parameters==[];result=port.call(dict(action='normal_scope_status'))
+            else:
+                assert function=='receiptHostedNormalScope' and len(parameters)==1
+                result=port.call(dict(action='normal_scope',command=parameters[0]))
+            return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+                '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':result}))
+    owner=OwnerReviewPort(Session(),config['before_binding']['script_id'],config['before_binding']['deployment_id'])
+    args.update(port=owner,status=owner.normal_scope_status)
+    before=deepcopy((c.peers(native.value),port.state['cases'],port.state['requests'],db.rows,parent.value))
+    assert c.cutover(native,config,settings,**args)['written']==0
+    assert calls.count('receiptHostedNormalScope')==3
+    assert (c.peers(native.value),port.state['cases'],port.state['requests'],db.rows,parent.value)==before
+    assert s.completed(native.value)['readback']['verified'] is True
+    assert db.calls==ai.analyze_receipt.call_count==0
+    if compressed:assert json.loads(native.transport.read())['schema']==storage.PHYSICAL_SCHEMA
+    with pytest.raises(StateError,match='command_forbidden'):owner._execute('unapprovedFunction',[])
+
+
 def test_native_grid_with_empty_calculated_result_keeps_formula_and_all_inputs(monkeypatch):
     from app import receipt_review_layout as layout
     _,_,_,_,_,_,_,_,port,_,_,_=rig(monkeypatch)

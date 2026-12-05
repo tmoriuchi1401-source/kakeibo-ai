@@ -203,6 +203,11 @@ ReimportStore.saveは形式の有効化/解除を拒否する。対応Script rea
 全既存データの退避と論理一致、単発の移行と独立読戻しを伴う別の承認済み経路が必要で、まだ未実装。
 後続の合成成功だけで本番容量・Google runtime・通常AI起動・全Goalの完了を認定しない。
 
+同じ後続branchで、既存normal-scopeのstatus/切替APIをOwnerReviewPortの閉じた関数リストへ
+追加した。固定headではその2関数がリストから漏れており、通常切替の実HTTP adapterが拒否する。
+従来/圧縮形式それぞれで実OwnerReviewPort→合成HTTP→実Scriptのpause/apply/resumeを確認する。
+これは将来の切替準備であり、固定PRの反映申請に通常inbox切替を追加しない。
+
 ## COREの実接続確認で検出した診断欠落
 
 main591517aで行った新規の読取り専用CORE previewは、Amazonのclients段階で失敗した。
