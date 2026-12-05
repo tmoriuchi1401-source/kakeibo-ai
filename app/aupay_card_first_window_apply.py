@@ -441,6 +441,7 @@ def run(env, head, github, *, incremental=False, diagnostics=None):
     if incremental:
         from .aupay_card_incremental_guard import controls as boundary
     boundary_args = {"defer_reconciliation": True} if incremental else {}
+    if diagnostics:diagnostics.mark('release_guard')
     recovered_failure = boundary(env, head, github, **boundary_args)
     expected_cp = (None if scheduled else env["EXPECTED_CHECKPOINT"]) if incremental else CHECKPOINT
     require(env.get("KAKEIBO_AMAZON_MONEY_MODE") == "confirmed-v1", "money_mode_required")
@@ -478,7 +479,11 @@ def run(env, head, github, *, incremental=False, diagnostics=None):
             expected_cp = successful_checkpoint(native_before)
         require(all(v["phase"] == "ready" and not v["attempt"] and not v["error"]
                     for v in initial_parent["sources"].values()), "parent_pending")
-        boundary_args = {"reconciliation_state": (native_before, initial_parent)}
+        from .aupay_card_aliases import LiteralRows
+        boundary_args = {"reconciliation_state": (native_before, initial_parent),
+            "core_expense_db":LiteralRows(SheetsDB(sid,service=ro_sheets)),
+            "rule_enabled":env.get('CATEGORY_RULE_AUTO_APPLY_ENABLED')=='true'}
+        if diagnostics:diagnostics.mark('native_guard')
         recovered_failure = boundary(env, head, github, expected_checkpoint=expected_cp, **boundary_args)
         if recovered_failure:
             verify_reconciled_state(native_before, initial_parent, expected_cp)

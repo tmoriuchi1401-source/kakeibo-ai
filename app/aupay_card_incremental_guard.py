@@ -42,7 +42,7 @@ def verify_skipped_run(github, prior):
 
 
 def controls(env, head, github, *, expected_checkpoint=None, reconciliation_state=None,
-             defer_reconciliation=False):
+             defer_reconciliation=False,core_expense_db=None,rule_enabled=False):
     scheduled = env.get("GITHUB_EVENT_NAME") == "schedule"
     require(len(head) == 40 and all(c in "0123456789abcdef" for c in head), "commit_invalid")
     require(env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_REPOSITORY") == REPO
@@ -88,7 +88,8 @@ def controls(env, head, github, *, expected_checkpoint=None, reconciliation_stat
     require(all(env.get(k) == v for k, v in FLAGS.items()), "production_flags_mismatch")
     require(github.get("git/ref/heads/main")["object"]["sha"] == head, "main_changed")
     current = int(env["GITHUB_RUN_ID"])
-    require(current not in {CATCHUP_NO_WRITE_RUN, scheduled_no_write.RUN,scheduled_no_write.GUARD_RUN,scheduled_no_write.PRE_CREDENTIAL_RUN}, "previous_dispatch_no_retry")
+    require(current not in {CATCHUP_NO_WRITE_RUN, scheduled_no_write.RUN,scheduled_no_write.GUARD_RUN,scheduled_no_write.PRE_CREDENTIAL_RUN,
+        scheduled_no_write.CORE_EXPENSE_GUARD_RUN}, "previous_dispatch_no_retry")
     run = github.get(f"actions/runs/{current}")
     require(run["id"] == current and run["head_sha"] == head and run["run_attempt"] == 1
             and run["event"] == env["GITHUB_EVENT_NAME"]
@@ -101,11 +102,13 @@ def controls(env, head, github, *, expected_checkpoint=None, reconciliation_stat
                 "run_inventory_incomplete")
         require(all(r["id"] == current for r in runs["workflow_runs"]), "competing_run")
     return history_controls(github, head, current=current, checkpoint_value=checkpoint_value,
-        reconciliation_state=reconciliation_state, defer_reconciliation=defer_reconciliation, scheduled=scheduled,receipt_env=env)
+        reconciliation_state=reconciliation_state, defer_reconciliation=defer_reconciliation, scheduled=scheduled,receipt_env=env,
+        core_expense_db=core_expense_db,rule_enabled=rule_enabled)
 
 
 def history_controls(github, head, *, checkpoint_value, current=None,
-                     reconciliation_state=None, defer_reconciliation=False, scheduled=False,receipt_env=None):
+                     reconciliation_state=None, defer_reconciliation=False, scheduled=False,receipt_env=None,
+                     core_expense_db=None,rule_enabled=False):
     """Shared GET-only Apply history proof, also usable by the real Preview.
 
     Preview has its own authenticated workflow identity and no Apply run to
@@ -171,6 +174,13 @@ def history_controls(github, head, *, checkpoint_value, current=None,
             if prior["id"] == current:
                 require(prior["head_sha"] == head and prior["run_attempt"] == 1, "run_identity_mismatch")
                 continue
+            if prior['id']==scheduled_no_write.CORE_EXPENSE_GUARD_RUN:
+                require(all(prior.get(k)==v for k,v in scheduled_no_write.CORE_EXPENSE_GUARD_EXECUTION.items()),'no_write_run_unproven')
+                scheduled_no_write.verify_core_expense_guard_run(github)
+                require(defer_reconciliation or reconciliation_state is not None,'no_write_state_required')
+                if reconciliation_state is not None:
+                    scheduled_no_write.verify_precredential_state(*reconciliation_state,checkpoint_value)
+                continue
             if prior['id']==scheduled_no_write.PRE_CREDENTIAL_RUN:
                 require(all(prior.get(k)==v for k,v in scheduled_no_write.PRE_CREDENTIAL_EXECUTION.items()),'no_write_run_unproven')
                 scheduled_no_write.verify_precredential_run(github)
@@ -183,7 +193,8 @@ def history_controls(github, head, *, checkpoint_value, current=None,
                 scheduled_no_write.verify_guard_run(github)
                 require(defer_reconciliation or reconciliation_state is not None,'no_write_state_required')
                 if reconciliation_state is not None:
-                    scheduled_no_write.verify_guard_state(*reconciliation_state,checkpoint_value,github=github,coverage=coverage)
+                    scheduled_no_write.verify_guard_state(*reconciliation_state,checkpoint_value,github=github,coverage=coverage,
+                        core_expense_db=core_expense_db,rule_enabled=rule_enabled)
                 guard_no_write_failure=True
                 continue
             if prior["id"] == scheduled_no_write.RUN:
