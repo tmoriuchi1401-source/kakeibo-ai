@@ -189,19 +189,26 @@ PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資
 通常案件を継続保存すると、Pythonのtransport上限内でも既存Scriptの1000000 UTF-16文字上限を
 超える不整合を合成再現した。固定headの反映承認は通常inbox起動や保存形式の移行を含まない。
 
-後続codecは既存gzip/SHA256検証を再利用し、同じnativeファイルのhosted recordsだけを
+後続codecは既存gzip/SHA256検証を再利用し、同じnativeファイルのhosted recordsとrequestsを
 損失なく保存する。入力・全商品・原本ID/hash/version・UUID・状態・intent・既存履歴は保持する。
 旧JSON形式の読書きはそのまま。新形式は物理schemaを変更して旧Python/Scriptが拒否できるようにし、
 新readerだけが既存の論理形式へ復元する。codecは記帳権限やUNKNOWN解除を発行しない。
 
 物理JSONの1000000 UTF-16文字と既存chunkの600000 raw bytes/200000 packed bytesは維持する。
-新形式の展開budgetはASCII記録文字列8000000文字・最大32 chunk/10000 recordに固定し、
-不足・重複・checksum不一致・source/state index不一致・予算超過を拒否する。上限を超える保存は
+新形式の展開budgetは合計ASCII文字列8000000文字・最大32 chunk、records/requestsそれぞれ
+10000件に固定し、不足・重複・不明collection・checksum不一致・source/state/要求index不一致・
+非有限数値・予算超過を拒否する。上限を超える保存は
 transportへ送る前に停止する。新規ファイル、旧履歴の削除、部分保存へのfallbackは行わない。
 
 ReimportStore.saveは形式の有効化/解除を拒否する。対応Script readerの配備確認、既存の共通親/lock、
 全既存データの退避と論理一致、単発の移行と独立読戻しを伴う別の承認済み経路が必要で、まだ未実装。
 後続の合成成功だけで本番容量・Google runtime・通常AI起動・全Goalの完了を認定しない。
+
+recordsだけを圧縮した未配備の初期試作は要求履歴の増加を解決しないため置き換えた。
+物理schema `receipt-reimport-storage-v3` / `receipt_hosted_storage_v3`、reader能力
+`receipt-hosted-store-v2`を固定し、旧試作の混在も拒否する。requestsの旧8商品snapshot・
+UUID・入力JSON・結果をそのまま圧縮し、状態/phase等のindexを復元内容と独立照合する。
+その他のRoot履歴はそのまま保持し、削除や部分保存へ逃がさない。
 
 同じ後続branchで、既存normal-scopeのstatus/切替APIをOwnerReviewPortの閉じた関数リストへ
 追加した。固定headではその2関数がリストから漏れており、通常切替の実HTTP adapterが拒否する。

@@ -5,39 +5,49 @@
  */
 function receiptStorageDecodeRoot_(text) {
   const fail=()=>{throw Error('receipt_storage_invalid');};
+  const parse=text=>JSON.parse(text,(_key,value)=>{if(typeof value==='number' && !Number.isFinite(value))fail();return value;});
   if(typeof text!=='string' || text.length>1000000)fail();
-  let root;try{root=JSON.parse(text);}catch(_){fail();}
+  let root;try{root=parse(text);}catch(_){fail();}
   const marker=root?.receipt_hosted_storage;
   if(root?.schema==='receipt-reimport-v1') {
     if(Object.prototype.hasOwnProperty.call(root,'receipt_hosted_storage'))fail();return root;
   }
-  if(root?.schema!=='receipt-reimport-storage-v2' ||
-     root.receipt_hosted_v1?.schema!=='receipt_hosted_storage_v2' ||
-     !purposeKeys_(marker,['schema','record_count','text_length','archives']) || marker.schema!=='receipt-hosted-record-store-v1' ||
+  if(root?.schema!=='receipt-reimport-storage-v3' ||
+     root.receipt_hosted_v1?.schema!=='receipt_hosted_storage_v3' ||
+     !purposeKeys_(marker,['schema','record_count','request_count','text_length','archives']) || marker.schema!=='receipt-hosted-store-v2' ||
      !Number.isSafeInteger(marker.record_count) || marker.record_count<0 || marker.record_count>10000 ||
+     !Number.isSafeInteger(marker.request_count) || marker.request_count<0 || marker.request_count>10000 ||
      !Number.isSafeInteger(marker.text_length) || marker.text_length<=0 || marker.text_length>8000000 ||
      !Array.isArray(marker.archives) || !marker.archives.length || marker.archives.length>32)fail();
   const fragments=[];let length=0;
   for(const packed of marker.archives) {
     const fragment=receiptColumnArchiveUnpack_(packed);
-    if(!purposeKeys_(fragment,['records_fragment']) || typeof fragment.records_fragment!=='string' ||
-       /[^\x00-\x7f]/.test(fragment.records_fragment))fail();
-    length+=fragment.records_fragment.length;if(length>marker.text_length)fail();fragments.push(fragment.records_fragment);
+    if(!purposeKeys_(fragment,['hosted_fragment']) || typeof fragment.hosted_fragment!=='string' ||
+       /[^\x00-\x7f]/.test(fragment.hosted_fragment))fail();
+    length+=fragment.hosted_fragment.length;if(length>marker.text_length)fail();fragments.push(fragment.hosted_fragment);
   }
   if(length!==marker.text_length)fail();
-  let pairs;try{pairs=JSON.parse(fragments.join(''));}catch(_){fail();}
-  if(!Array.isArray(pairs) || pairs.length!==marker.record_count)fail();
-  const records=Object.create(null),index=Object.create(null);
+  let pairs;try{pairs=parse(fragments.join(''));}catch(_){fail();}
+  if(!Array.isArray(pairs) || pairs.length!==marker.record_count+marker.request_count)fail();
+  const collections={records:Object.create(null),requests:Object.create(null)},index=Object.create(null),requestIndex=Object.create(null);
   for(const pair of pairs) {
-    if(!Array.isArray(pair) || pair.length!==2 || typeof pair[0]!=='string' || Object.hasOwn(records,pair[0]) || typeof pair[1]!=='string')fail();
-    let record;try{record=JSON.parse(pair[1]);}catch(_){fail();}
-    if(!record || typeof record!=='object' || Array.isArray(record) || !record.source || typeof record.source!=='object' ||
-       Array.isArray(record.source) || record.source.source_id!==pair[0] || typeof record.state!=='string')fail();
-    records[pair[0]]=record;index[pair[0]]={source:record.source,state:record.state};
+    if(!Array.isArray(pair) || pair.length!==3 || !['records','requests'].includes(pair[0]) || typeof pair[1]!=='string' ||
+       Object.hasOwn(collections[pair[0]],pair[1]) || typeof pair[2]!=='string')fail();
+    let record;try{record=parse(pair[2]);}catch(_){fail();}
+    if(!record || typeof record!=='object' || Array.isArray(record) || typeof record.state!=='string')fail();
+    collections[pair[0]][pair[1]]=record;
+    if(pair[0]==='records') {
+      if(!record.source || typeof record.source!=='object' || Array.isArray(record.source) || record.source.source_id!==pair[1])fail();
+      index[pair[1]]={source:record.source,state:record.state};
+    } else requestIndex[pair[1]]=Object.fromEntries(['schema','state','phase','kind','purpose','case_id','source_id','snapshot_digest']
+      .filter(key=>Object.hasOwn(record,key)).map(key=>[key,record[key]]));
   }
-  if(receiptCanonical_(index)!==receiptCanonical_(root.receipt_hosted_v1.records))fail();
-  root.schema='receipt-reimport-v1';root.receipt_hosted_storage={schema:'receipt-hosted-record-store-v1'};
-  root.receipt_hosted_v1.schema='receipt_hosted_v1';root.receipt_hosted_v1.records=records;return root;
+  if(Object.keys(collections.records).length!==marker.record_count || Object.keys(collections.requests).length!==marker.request_count ||
+     receiptCanonical_(index)!==receiptCanonical_(root.receipt_hosted_v1.records) ||
+     receiptCanonical_(requestIndex)!==receiptCanonical_(root.receipt_hosted_v1.requests))fail();
+  root.schema='receipt-reimport-v1';root.receipt_hosted_storage={schema:'receipt-hosted-store-v2'};
+  root.receipt_hosted_v1.schema='receipt_hosted_v1';root.receipt_hosted_v1.records=collections.records;
+  root.receipt_hosted_v1.requests=collections.requests;return root;
 }
 function receiptHostedInstallSourceBindings(command) {
   return receiptSheetsLocked_(()=>{

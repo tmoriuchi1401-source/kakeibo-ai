@@ -140,19 +140,21 @@ def test_capacity_failure_happens_before_transport_and_retains_previous_payload(
     assert transport.writes==0 and transport.read()==before and store.value==value
 
 
-@pytest.mark.parametrize('change',['duplicate_record','nonfinite_record','embedded_source_version'])
+@pytest.mark.parametrize('change',['duplicate_record','nonfinite_record','overflow_exponent','embedded_source_version'])
 def test_valid_chunk_checksums_do_not_allow_ambiguous_records_or_index_rebinding(change):
     from app.receipt_review_column_cutover import pack_archive,unpack_archive
     wire=s.encode_root(logical());marker=wire[s.MARKER]
-    text=''.join(unpack_archive(chunk)['records_fragment'] for chunk in marker['archives']);pairs=json.loads(text)
+    text=''.join(unpack_archive(chunk)['hosted_fragment'] for chunk in marker['archives']);pairs=json.loads(text)
     if change=='duplicate_record':pairs.append(deepcopy(pairs[0]));marker['record_count']+=1
     else:
-        record=json.loads(pairs[0][1])
+        record=json.loads(pairs[0][2])
         if change=='nonfinite_record':record['parsed']['quantity']=float('nan')
+        elif change=='overflow_exponent':record['parsed']['quantity']='overflow-sentinel'
         else:record['source']['version']='18'
-        pairs[0][1]=json.dumps(record,ensure_ascii=True,separators=(',',':'))
+        pairs[0][2]=json.dumps(record,ensure_ascii=True,separators=(',',':'))
+        if change=='overflow_exponent':pairs[0][2]=pairs[0][2].replace('"overflow-sentinel"','1e999')
     text=json.dumps(pairs,ensure_ascii=True,separators=(',',':'))
-    marker['archives']=[pack_archive(dict(records_fragment=text))];marker['text_length']=len(text)
+    marker['archives']=[pack_archive(dict(hosted_fragment=text))];marker['text_length']=len(text)
     with pytest.raises(StateError):s.decode_root(wire)
     outputs,errors=js_decode(wire);assert outputs==[None] and errors
 
@@ -196,3 +198,47 @@ def test_actual_normal_owner_keeps_one_hundred_forty_item_results_readable_with_
     before=transport.read();sid='synthetic-capacity-source-0000'
     assert runtime.process_bytes(sid.encode(),'image/png',sid)['reason']=='durable_receipt_exists'
     assert transport.read()==before and ai.analyze_receipt.call_count==100
+
+
+@pytest.mark.parametrize('change',['request_count','request_state','request_snapshot','missing_requests','old_records_only_format','unknown_collection','duplicate_request'])
+def test_request_and_collection_ambiguity_stops_both_readers(change):
+    from app.receipt_review_column_cutover import pack_archive,unpack_archive
+    value=logical();rid=next(iter(value['receipt_hosted_v1']['requests']))
+    value['receipt_hosted_v1']['requests'][rid]['snapshot_digest']='a'*64
+    wire=s.encode_root(value);hosted=wire['receipt_hosted_v1'];marker=wire[s.MARKER]
+    if change=='request_count':marker['request_count']+=1
+    elif change=='request_state':hosted['requests'][rid]['state']='complete'
+    elif change=='request_snapshot':hosted['requests'][rid]['snapshot_digest']='b'*64
+    elif change=='missing_requests':hosted.pop('requests')
+    elif change=='old_records_only_format':
+        wire['schema']='receipt-reimport-storage-v2';hosted['schema']='receipt_hosted_storage_v2'
+        marker['schema']='receipt-hosted-record-store-v1'
+    else:
+        pairs=json.loads(''.join(unpack_archive(chunk)['hosted_fragment'] for chunk in marker['archives']))
+        if change=='unknown_collection':pairs[-1][0]='unrecognized'
+        else:pairs.append(deepcopy(pairs[-1]));marker['request_count']+=1
+        text=json.dumps(pairs,ensure_ascii=True,separators=(',',':'))
+        marker['archives']=[pack_archive(dict(hosted_fragment=text))];marker['text_length']=len(text)
+    with pytest.raises(StateError):s.decode_root(wire)
+    outputs,errors=js_decode(wire);assert outputs==[None] and errors
+
+
+def test_one_hundred_retained_frozen_requests_fit_without_dropping_history_or_changing_ids():
+    from uuid import uuid5,NAMESPACE_URL
+    value=logical(0);value['retained_synthetic_history']='x'*745000
+    requests=value['receipt_hosted_v1']['requests']
+    for number in range(100):
+        rid=str(uuid5(NAMESPACE_URL,f'synthetic-storage-request-{number}'))
+        frozen=json.dumps(dict(items=[dict(item_id=f'unchanged-{number}-{i}',name=f'Synthetic 商品{i}',quantity=1,amount=100,
+            category=['食費','食品']) for i in range(40)],note='Synthetic frozen input 😀'),ensure_ascii=False)
+        requests[rid]=dict(schema='receipt-native-review-request-v1',state='complete',phase='registration',
+            kind='intake',purpose='METADATA_REVIEW',case_id=f'synthetic-retained-case-{number}',
+            snapshot_digest=sha256(frozen.encode()).hexdigest(),frozen_json=frozen,
+            result=dict(state='検証済み・未記帳',financial_write_count=0,previous_snapshot_json=frozen),
+            old_eight_slot_snapshot_json='["unchanged old 8 slots", "unchanged UUID"]')
+    assert len(encoded(value).decode().encode('utf-16-le'))//2>1000000
+    wire=s.encode_root(value)
+    assert len(encoded(wire).decode().encode('utf-16-le'))//2<=1000000
+    assert encoded(s.decode_root(wire))==encoded(value)
+    outputs,errors=js_decode(wire);assert not errors and outputs==[value]
+    assert set(outputs[0]['receipt_hosted_v1']['requests'])==set(requests)
