@@ -31,6 +31,10 @@ EFFECT_STATES = {
 }
 # Exact literals only. A syntactically safe-looking external message is NOT a code.
 ERROR_CODES = frozenset({
+    'no_write_state_changed','core_expense_history_changed','core_expense_generation_changed',
+    'core_expense_record_changed','core_expense_owner_changed','core_expense_readback_changed',
+    'core_expense_concurrent_edit','card_alias_owner_readback_mismatch','card_alias_expense_readback_mismatch',
+    'card_expense_approved_plan_changed',
     'commit_mismatch','main_changed','workflow_mismatch','production_flags_mismatch',
     'run_identity_mismatch','run_inventory_incomplete','checkpoint_changed',
     'no_write_run_unproven','no_write_jobs_unproven','no_write_job_unproven','no_write_step_unproven','no_write_state_required',

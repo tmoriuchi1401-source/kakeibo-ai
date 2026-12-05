@@ -42,6 +42,16 @@ PRE_CREDENTIAL_EXECUTION=dict(id=PRE_CREDENTIAL_RUN,head_sha='591517a1b98c4562a7
     status='completed',conclusion='failure',event='schedule',path='.github/workflows/aupay-card-incremental-apply.yml',created_at='2026-12-04T01:14:15Z')
 PRE_CREDENTIAL_WORKFLOW_BLOB='c72e0553e8d226330230c05c7661f1cdfa630095'
 
+# Independently audited before/after accounting/native proof: this exact run
+# stopped on the old whole-native equality, before reservation or writer.
+# The earlier CORE CARD-EXPENSE record is a REAL completed accounting change,
+# not a zero-write exemption; verify_guard_state requires its actual readback.
+CORE_EXPENSE_GUARD_RUN=47497148115
+CORE_EXPENSE_GUARD_JOB=145602693223
+CORE_EXPENSE_GUARD_EXECUTION=dict(id=CORE_EXPENSE_GUARD_RUN,head_sha='b85b37f91b7864de00c34d47cca15768ca9e0b66',
+    head_branch='main',run_attempt=1,status='completed',conclusion='failure',event='schedule',
+    path='.github/workflows/aupay-card-incremental-apply.yml',created_at='2026-12-05T08:03:41Z')
+
 
 def verify_precredential_run(github):
     actual=github.get(f'actions/runs/{PRE_CREDENTIAL_RUN}')
@@ -74,11 +84,19 @@ def verify_precredential_state(native,parent,checkpoint_value):
 
 
 def verify_guard_run(github):
-    actual=github.get(f'actions/runs/{GUARD_RUN}')
-    require(all(actual.get(k)==v for k,v in GUARD_EXECUTION.items()),'no_write_run_unproven')
-    jobs=github.get(f'actions/runs/{GUARD_RUN}/jobs?per_page=100')
+    return _verify_failed_apply_job(github,GUARD_EXECUTION,GUARD_JOB)
+
+
+def verify_core_expense_guard_run(github):
+    return _verify_failed_apply_job(github,CORE_EXPENSE_GUARD_EXECUTION,CORE_EXPENSE_GUARD_JOB)
+
+
+def _verify_failed_apply_job(github,execution,job_id):
+    actual=github.get(f"actions/runs/{execution['id']}")
+    require(all(actual.get(k)==v for k,v in execution.items()),'no_write_run_unproven')
+    jobs=github.get(f"actions/runs/{execution['id']}/jobs?per_page=100")
     require(jobs['total_count']==len(jobs['jobs'])==1,'no_write_jobs_unproven');job=jobs['jobs'][0]
-    require(job['id']==GUARD_JOB and job['run_id']==GUARD_RUN and job['name']=='apply'
+    require(job['id']==job_id and job['run_id']==execution['id'] and job['name']=='apply'
         and job['status']=='completed' and job['conclusion']=='failure','no_write_job_unproven')
     for number,name,conclusion in ((5,'Live main and run guard with job-start validated and flags','success'),
         (6,'Install reviewed hash-pinned wheels before Google credentials','success'),
@@ -88,7 +106,7 @@ def verify_guard_run(github):
             and steps[0]['conclusion']==conclusion,'no_write_step_unproven')
 
 
-def verify_guard_state(native,parent,checkpoint_value,*,github,coverage=None):
+def verify_guard_state(native,parent,checkpoint_value,*,github,coverage=None,core_expense_db=None,rule_enabled=False):
     """Retain every native fence; unrelated normal accounting may progress.
 
     Immutable audit proves the pinned attempt reached no reservation/financial
@@ -106,7 +124,11 @@ def verify_guard_state(native,parent,checkpoint_value,*,github,coverage=None):
     rows=[json.loads(r['summary_json']) for r in _rows(native,'recurring.sqlite3','recurring_runs')]
     require(sum(_hash(row)==GUARD_ANCHOR for row in rows)==1,'no_write_coverage_anchor_changed')
     if checkpoint_value==GUARD_CHECKPOINT:
-        require(_hash(native)==GUARD_NATIVE and _hash(parent['sources']['aupay_card'])==GUARD_PARENT_CARD,'no_write_state_changed')
+        require(_hash(parent['sources']['aupay_card'])==GUARD_PARENT_CARD,'no_write_state_changed')
+        if _hash(native)!=GUARD_NATIVE:
+            require(core_expense_db is not None,'no_write_state_changed')
+            from .aupay_card_core_expense_coverage import verify
+            verify(native,checkpoint_value,db=core_expense_db,rule_enabled=rule_enabled)
         return
     coverage=successful_coverage_proofs(native,parent,checkpoint_value) if coverage is None else coverage
     successors=[r for r in rows if r.get('coverage_protocol')==PROTOCOL and r.get('checkpoint_before')==GUARD_CHECKPOINT
