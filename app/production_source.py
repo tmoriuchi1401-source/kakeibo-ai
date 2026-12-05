@@ -78,16 +78,24 @@ def receipts(settings, *, apply: bool) -> dict:
     counts = {"found": 0, "written": 0, "needs_review": 0, "unchanged": 0, "failure": 0}
     from .receipt_review_column_cutover import selected_configuration as column_config
     from .receipt_source_operation import selected_configuration as source_config
+    from .receipt_normal_cutover import selected_configuration as normal_config
     scan_path=os.environ.get('RECEIPT_SCAN_PLAN')
     if scan_path and Path(scan_path).exists():
-        marker=json.loads(Path(scan_path).read_bytes()).get('source_operation')
+        markers=json.loads(Path(scan_path).read_bytes())
+        normal_marker=markers.get('normal_operation')
+        if normal_marker is not None:
+            from .receipt_normal_scope import SCHEMA as normal_schema
+            if normal_marker!=normal_schema or normal_config(dict(os.environ)) is None:
+                raise ValueError('receipt_review_only_scan_invalid')
+        marker=markers.get('source_operation')
         if marker is not None:
             from .receipt_source_operation import SCHEMA as source_schema
             if marker!=source_schema or source_config(dict(os.environ)) is None:
                 raise ValueError('receipt_review_only_scan_invalid')  # Never fall back to inbox/AI.
     column_preview=not apply and column_config(dict(os.environ)) is not None
     source_preview=not apply and source_config(dict(os.environ)) is not None
-    if apply or column_preview or source_preview:
+    normal_preview=not apply and normal_config(dict(os.environ)) is not None
+    if apply or column_preview or source_preview or normal_preview:
         stage = 'receipt_preflight'
         def progress(current, result=None):
             nonlocal stage
@@ -117,11 +125,11 @@ def receipts(settings, *, apply: bool) -> dict:
             if os.environ.get('RECEIPT_CONFIRMATION_BINDING'):
                 if not os.environ.get('RECEIPT_SCAN_PLAN'):raise RuntimeError('receipt_preflight_required')
                 scan_plan=json.loads(Path(os.environ['RECEIPT_SCAN_PLAN']).read_bytes())
-                if (column_preview or source_preview) and scan_plan.get('review_only') is not True:
+                if (column_preview or source_preview or normal_preview) and scan_plan.get('review_only') is not True:
                     raise ValueError('receipt_review_only_scan_invalid')
                 approved=scan_plan['sources'];multipage=scan_plan.get('multipage_sources',[])
                 if 'native_questions' in scan_plan and (not apply or scan_plan.get('hosted_receipts') is not True
-                        or any(scan_plan.get(k) for k in ('review_only','pdf_posting','manual_posting','source_operation'))):
+                        or any(scan_plan.get(k) for k in ('review_only','pdf_posting','manual_posting','source_operation','normal_operation'))):
                     raise ValueError('receipt_scan_question_changed')
                 from .receipt_pdf_posting import configuration as pdf_posting,run_from_environment as post_pdf
                 if pdf_posting(dict(os.environ)) is not None or scan_plan.get('pdf_posting'):
@@ -139,6 +147,12 @@ def receipts(settings, *, apply: bool) -> dict:
                 if scan_plan.get('review_only') is True:
                     if approved or multipage or scan_plan.get('hosted_receipts') is not True:
                         raise ValueError('receipt_review_only_scan_invalid')
+                    from .receipt_normal_cutover import run_from_environment as normal_cutover
+                    if normal_config(dict(os.environ)) is not None:
+                        from .receipt_normal_scope import SCHEMA as normal_schema
+                        if set(scan_plan)!={'sources','multipage_sources','hosted_receipts','review_only','normal_operation'} or scan_plan['normal_operation']!=normal_schema:
+                            raise ValueError('receipt_review_only_scan_invalid')
+                        return normal_cutover(settings,dict(os.environ),apply=apply)
                     from .receipt_source_operation import selected_configuration as source_config,run_from_environment as source_operation,SCHEMA as source_schema
                     if source_config(dict(os.environ)) is not None:
                         if scan_plan.get('source_operation')!=source_schema:raise ValueError('receipt_review_only_scan_invalid')
@@ -162,7 +176,7 @@ def receipts(settings, *, apply: bool) -> dict:
                         raise ValueError('receipt_review_only_plan_missing')
                     counts.update(review=runtime.process_pending(),needs_review=runtime.last_staged_count)
                     return counts  # No AI client/factory, inbox scan, original action or projection.
-            if column_preview or source_preview:raise ValueError('receipt_review_only_scan_invalid')
+            if column_preview or source_preview or normal_preview:raise ValueError('receipt_review_only_scan_invalid')
             if os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING') and approved is None:
                 raise ValueError('receipt_preflight_required')
             pipeline = make_receipt_pipeline(settings, db, None)

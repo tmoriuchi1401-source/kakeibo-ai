@@ -43,17 +43,39 @@ witnessと扱わず、既存ReceiptConfirmation/ReimportStore/RegistryStoreの�
 この差分だけで旧UIを削除しない。
 
 通常inbox切替の準備として、`receipt_normal_scope`と既存Scriptの原本検証に
-歴史scopeの読取りを追加した。これはplanを退役させる実行経路ではない。
+歴史scopeの読取りと`receipt_normal_cutover`の固定切替操作を追加した。本番は未配備・未実行。
 別承認の切替操作が同じnative storeへ旧plan・完了済み要求・旧新bindingと
 独立読戻しを保存した場合だけ、通常受付は現在inboxを用い、旧planと完全一致する
 原本は歴史folderを保持する。owner/Script/deployment/確認bookは変更せず、folderだけを区別する。
-大きい凍結結果を複製せず、完了要求本体は既存requestsに保持し、固定digestで照合する。
+完了要求本体は既存requestsに保持する。Pythonの固定JSONを既存の上限付き圧縮退避で保存し、
+Scriptでは数値の再シリアライズに頼らず固定JSONのhashと現在の要求を照合する。
+元の要求・検証結果は不変。別承認の既存金融処理が追加する型検証済みposting intentは別履歴として扱い、
+この退避自体は金融権限を発行しない。未完了intentは既存のUNKNOWN/再送禁止で停止する。
 旧request/UUID/結果を再発行せず、原本ID/hash/version/privacyの変更、保存した要求の改変、
 未完了の切替、旧planの残存、金融ONは停止する。古いSecretのreview_only_planも
 通常scanへ暗黙採用せず拒否する。既設9原本の固定条件は変更しない。
 Pythonのowner/factoryが使うfolder resolverと、実Scriptの既存登録状態読戻しを合成検証する。
-切替の固定操作・STOP/受付停止再開・Secret/binding変更・全41案件の独立照合は
-まだ未実装・未承認であり、この読取り差分だけで本番のplanを外してはならない。
+切替操作は、既存のREADONLY親・共通Actions lockと同じ子を用い、Google永続記録を
+started→switched→verified→completeへ進める。ScriptLock内で受付/backendを停止し専用STOPを保持、
+folderだけを変更し、UI/会計/原本metadataと別RPCによる受信設定の読戻し後に再開する。
+Scriptの他プロパティは実行直前のdigestを保持し、停止・変更・再開中の差分で停止する。
+既存のSheets読取り間隔制御を用い、各Script変更前に読取りquotaの時間窓を空ける。
+429を理由に変更操作を再送しない。待機後も親・原本・入力・状態の固定条件を繰り返し検証する。
+予定された別系統の会計進捗を承認待ちの全期間固定せず、共通lock内で取得した最新の会計を前後照合する。
+未完了・応答不明では自動再送・復元・フェンス解除をしない。本人の編集停止が成立する保守時間を必要とし、
+警告やScriptLockだけで人の編集を排他できるとは扱わない。画面や原本は変更しない。
+通常実行・定期runでは一時設定が切替を選択しない。設定欠落・別operator/金融設定との混在、
+親権限の欠落は通常scan/AIへのfallbackと金融親の開始を拒否する。
+
+本番適用には、新しい固定head・CI・既存Reviewソースの必要差分配備・独立読戻し・
+旧新binding/原本scope/全41案件の固定証拠・編集停止条件と別承認が必要。
+Cloudの通常inbox Secretと候補IDが一致することをpreviewで確認し、applyでも同じ検証を繰り返す。
+完了後は既存のGitHub受信bindingを同じIDの新folderへ合わせ、owner Secretの旧review_only_planと
+一時review_normal_cutoverだけを除く。OAuth/client/scope/共有権限を変更しない。
+これらGitHub設定の更新は本コードから自動送信しない。設定が残る間は通常scanを安全に停止し、
+切替を自動再実行しない。この残設定の削除も固定手順として同じ本番承認案に含める。
+全用途の実入口、旧2案件の縦型UIからの限定金融適用、native判断適用、警告maskと
+実Google登録/結果表示・実定期・iPhone受入れは別に残る。旧シートの削除許可にはならない。
 
 通常PDFの子処理は既存のpage/Unit engineを保ち、表示対象だけを
 `UnifiedPDFProjection`へ渡す。旧PDF SheetのProjection・snapshot・確認リンクを呼ばず、

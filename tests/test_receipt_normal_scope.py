@@ -17,11 +17,18 @@ from test_receipt_shared_sources import fixture, ACTOR
 from test_receipt_hosted import RAW
 
 
-def rig(monkeypatch):
+def rig(monkeypatch,*,columns=False):
     runtime, transport, ai, port, db, args, parent, entry, _, _ = manual_rig(monkeypatch)
+    if columns:
+        from test_receipt_column_layout import ColumnScriptReview
+        port=ColumnScriptReview();runtime.review=port;args['review']=port
     plan = review_only_plan(runtime, entry)
     runtime.process_pending()
-    manual_register(port, entry)
+    if columns:
+        port.register_case(entry,dict(kind='一般（非医療）',date='2026-01-03',merchant='Owner corrected shop',amount=1368,payment='現金'),
+            {0:['Product A',1.5,500,'食費','食品','商品','指定なし','採用',False],
+             1:['Product B',1,868,'食費','食品','商品','指定なし','採用',False]})
+    else:manual_register(port, entry)
     runtime.register(entry['request_id'])
     whole = deepcopy(runtime.owner.store.value)
     owner = 'owner@synthetic.invalid'
@@ -32,10 +39,13 @@ def rig(monkeypatch):
     old = {entry['request_id']: deepcopy(whole[KEY]['requests'][entry['request_id']])}
     config = dict(schema=scope.SCHEMA, approval_reference='Synthetic approval only',
                   manifest_digest=digest(whole['manifest']), legacy_plan_digest=plan['digest'],
-                  legacy_requests_digest=digest(old), before_binding=before, after_binding=after)
+                  legacy_requests_digest=digest(old), before_binding=before, after_binding=after,
+                  native_file_id='synthetic-native-file',owner_quiescence_confirmed=True,evidence={k:'a'*64 for k in scope.EVIDENCE})
+    from app.receipt_review_column_cutover import pack_archive
     record = dict(phase='complete', config=config, legacy_plan=deepcopy(plan),
+                  before_observation_digest='b'*64,before_script_peers_digest='c'*64,legacy_requests_packed=pack_archive(dict(requests_json=json.dumps(old,sort_keys=True,separators=(',',':'),ensure_ascii=True))),
                   readback=dict(binding=deepcopy(after), legacy_requests_digest=digest(old),
-                                legacy_plan_digest=plan['digest'], verified=True, financial_write_count=0))
+                                legacy_plan_digest=plan['digest'], observations_digest='b'*64,script_peers_digest='c'*64,verified=True, financial_write_count=0))
     whole[KEY].pop('review_only_plan')
     whole[scope.HISTORY] = {digest(config): record}
     # Reuse the actual existing Script's private store pointer and its reader.
@@ -120,7 +130,7 @@ def test_actual_pipeline_factory_uses_normal_receiver_and_retains_exact_old_sour
 
 
 @pytest.mark.parametrize('change', ['started', 'empty', 'key', 'plan', 'manifest', 'request',
-    'native_request', 'readback', 'folder', 'principal', 'live_plan', 'financial', 'stopped'])
+    'native_request', 'readback', 'folder', 'principal', 'live_plan', 'financial', 'stopped','malformed_posting'])
 def test_incomplete_or_altered_archive_fences_owner_and_script_before_source_read(monkeypatch, change):
     runtime, _, ai, port, db, _, entry, settings, record = rig(monkeypatch)
     value = deepcopy(runtime.owner.store.value)
@@ -138,12 +148,15 @@ def test_incomplete_or_altered_archive_fences_owner_and_script_before_source_rea
     if change == 'live_plan': value[KEY]['review_only_plan'] = record['legacy_plan']
     if change == 'financial': value[KEY]['financial_write_enabled'] = True
     if change == 'stopped': value[KEY]['stopped'] = True
+    if change == 'malformed_posting': value[KEY]['requests'][entry['request_id']]['posting']=dict(schema='arbitrary',phase='complete')
     if change not in {'empty', 'key'}:
         # Recompute public digests so changed content reaches the inner checks.
         if change == 'request':
             selected = {entry['request_id']: value[KEY]['requests'][entry['request_id']]}
             r['config']['legacy_requests_digest'] = digest(selected)
             r['readback']['legacy_requests_digest'] = digest(selected)
+            from app.receipt_review_column_cutover import pack_archive
+            r['legacy_requests_packed']=pack_archive(dict(requests_json=json.dumps(selected,sort_keys=True,separators=(',',':'),ensure_ascii=True)))
         archive[digest(r['config'])] = archive.pop(key)
     runtime.owner.store.value = value
     # Do not let a storage double's schema validation mask the consumer checks.
@@ -168,3 +181,26 @@ def test_changed_original_still_fails_even_with_a_valid_historical_archive(monke
     if change == 'hash': port.state['drive_bytes_by_id'][entry['source']['source_id']] = list(b'Changed synthetic bytes')
     with pytest.raises(StateError, match='source_mismatch'): script_verify(port, entry['request_id'])
     assert db.calls == ai.analyze_receipt.call_count == 0
+
+
+def test_retained_request_base_allows_only_the_existing_separately_authorized_typed_posting_append(monkeypatch):
+    from test_receipt_manual_posting import rig as posting_rig
+    from app import receipt_manual_posting as posting
+    from app.receipt_normal_cutover import approval_configuration,record,proof,peers
+    runtime,native,plan,args,_,db,_,ai,_,_=posting_rig(monkeypatch)
+    before=deepcopy(native.value);old_plan=deepcopy(before[KEY]['review_only_plan'])
+    binding=dict(script_id='synthetic-script-b',deployment_id='synthetic-deployment',owner_email=before['manifest']['owner_email'],
+        spreadsheet_id='synthetic-sheet-b',folder_id=before['manifest']['folder_id'])
+    config=approval_configuration(native,binding,'synthetic-normal-inbox',{k:'a'*64 for k in scope.EVIDENCE},
+        'Synthetic scope approval only',owner_quiescence_confirmed=True)
+    archived=record(before,config,{},'complete',script_peers_digest='b'*64);archived['readback']=proof(archived)
+    # Existing synthetic financial operator only. The scope reader is installed
+    # after it, retaining the exact old base and its append-only typed history.
+    assert posting.post(native,plan,**args)['written']==1
+    writes=db.calls;value=deepcopy(native.value);value[KEY].pop('review_only_plan');value[scope.HISTORY]={digest(config):archived};native.save(value)
+    assert scope.completed(native.value)['legacy_plan']==old_plan
+    assert ReceiptOwner(native).read()['requests'][old_plan['entries'][0]['request_id']]['posting']['phase']=='complete'
+    assert db.calls==writes and ai.analyze_receipt.call_count==0
+    value=deepcopy(native.value);value[KEY]['requests'][old_plan['entries'][0]['request_id']]['result']['issues'].append('changed original result')
+    native.save(value)
+    with pytest.raises(StateError):ReceiptOwner(native).read()

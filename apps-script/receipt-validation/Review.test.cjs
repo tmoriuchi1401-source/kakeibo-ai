@@ -401,6 +401,8 @@ for(const command of input.commands || []) {
     else if(command.action==='registration_disable')outputs.push(ctx.receiptReviewRegistrationDisable());
     else if(command.action==='registration_status')outputs.push(ctx.receiptReviewRegistrationStatus(command.request_id,
       command.verify_source));
+    else if(command.action==='normal_scope_status')outputs.push(ctx.receiptHostedNormalScopeStatus());
+    else if(command.action==='normal_scope')outputs.push(ctx.receiptHostedNormalScope(command.command));
     else if(command.action==='tax_setup')outputs.push(ctx.receiptReviewPrepareTaxCorrections());
     else if(command.action==='policy_setup')outputs.push(ctx.receiptReviewPreparePolicyRecheck());
     else if(command.action==='stop')outputs.push(ctx.receiptReviewStop());
