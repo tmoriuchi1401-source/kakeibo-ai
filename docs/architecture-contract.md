@@ -56,6 +56,12 @@ version control. Never infer an exception from credentials being available.
   labels/actions/products vertically and a presentation adapter to the existing
   backend. It changes no A01–A15 requirement or financial/authority boundary.
   See [iPhone UI spec section 10.9](iphone-receipt-review-mvp-spec.md#109-縦型1列1案件への変更承認2026-12-02).
+  The 2026-12-05 owner amendment permits automatic removal of a completed case
+  column after posting and independent readback; it preserves original/native/
+  accounting histories and UUIDs. A08's result is retained in those histories.
+  This does not permit deleting an unposted or uncertain case, or relaxing
+  concurrent-edit guards. See UI spec 10.11 for the unresolved address-only
+  deletion race and its production activation hold.
 * **Separate approvals:** main merge, production connection/deployment/state
   migration, scope/new credential changes, real canary financial authority and
   scheduled activation. The fixed isolated connection authorization is recorded
