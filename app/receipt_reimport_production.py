@@ -68,13 +68,22 @@ class ReimportStore:
         self.expected_digest=expected_digest
         self.spreadsheet_id=spreadsheet_id
         self.payload=transport.read()
-        self.value=validate_store(json.loads(self.payload),expected_digest,spreadsheet_id)
+        from .receipt_storage import decode_root,PHYSICAL_SCHEMA,MARKER
+        wire=json.loads(self.payload)
+        self.storage_enabled=isinstance(wire,dict) and wire.get('schema')==PHYSICAL_SCHEMA
+        if self.storage_enabled and len(self.payload.decode('utf-8').encode('utf-16-le'))//2>1000000:
+            raise StateError('receipt_storage_invalid')
+        decoded=decode_root(wire) if isinstance(wire,dict) and (self.storage_enabled or MARKER in wire) else wire
+        self.value=validate_store(decoded,expected_digest,spreadsheet_id)
 
     def save(self, value):
         validate_store(value,self.expected_digest,self.spreadsheet_id)
+        from .receipt_storage import encode_root,enabled
+        if enabled(value)!=self.storage_enabled:
+            raise StateError('receipt_storage_migration_required')
         if self.transport.read()!=self.payload:
             raise StateError("receipt_result_changed")
-        proposed=encoded(value)
+        proposed=encoded(encode_root(value) if self.storage_enabled else value)
         try:
             self.transport.write(proposed)
         except Exception:

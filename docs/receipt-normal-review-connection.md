@@ -184,6 +184,25 @@ PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資
 このbackendに既存の候補/対象選択を渡す本番入口と旧フォームの受付廃止は未接続であり、
 日常画面を先行変更しない。新しいUI項目・タブ・Script・認証・writerは追加しない。本番未配備。
 
+## 保存容量の修復（独立した後続開発・未有効化）
+
+通常案件を継続保存すると、Pythonのtransport上限内でも既存Scriptの1000000 UTF-16文字上限を
+超える不整合を合成再現した。固定headの反映承認は通常inbox起動や保存形式の移行を含まない。
+
+後続codecは既存gzip/SHA256検証を再利用し、同じnativeファイルのhosted recordsだけを
+損失なく保存する。入力・全商品・原本ID/hash/version・UUID・状態・intent・既存履歴は保持する。
+旧JSON形式の読書きはそのまま。新形式は物理schemaを変更して旧Python/Scriptが拒否できるようにし、
+新readerだけが既存の論理形式へ復元する。codecは記帳権限やUNKNOWN解除を発行しない。
+
+物理JSONの1000000 UTF-16文字と既存chunkの600000 raw bytes/200000 packed bytesは維持する。
+新形式の展開budgetはASCII記録文字列8000000文字・最大32 chunk/10000 recordに固定し、
+不足・重複・checksum不一致・source/state index不一致・予算超過を拒否する。上限を超える保存は
+transportへ送る前に停止する。新規ファイル、旧履歴の削除、部分保存へのfallbackは行わない。
+
+ReimportStore.saveは形式の有効化/解除を拒否する。対応Script readerの配備確認、既存の共通親/lock、
+全既存データの退避と論理一致、単発の移行と独立読戻しを伴う別の承認済み経路が必要で、まだ未実装。
+後続の合成成功だけで本番容量・Google runtime・通常AI起動・全Goalの完了を認定しない。
+
 ## COREの実接続確認で検出した診断欠落
 
 main591517aで行った新規の読取り専用CORE previewは、Amazonのclients段階で失敗した。

@@ -387,7 +387,8 @@ if(!input.http_ports)ctx.receiptReviewPorts_=()=>ports;
 const errors=[],outputs=[];
 for(const command of input.commands || []) {
   try {
-    if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
+    if(command.action==='storage_decode')outputs.push(ctx.receiptStorageDecodeRoot_(command.text??JSON.stringify(command.root)));
+    else if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
     else if(command.action==='bootstrap')outputs.push(ctx.receiptHostedBootstrap(command.command));
     else if(command.action==='validation_reconcile')outputs.push(ctx.receiptHostedReconcileValidation(command.command));
     else if(command.action==='manual_post')outputs.push(ctx.receiptHostedPostValidated(command.command));

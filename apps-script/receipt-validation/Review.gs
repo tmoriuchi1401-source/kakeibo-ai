@@ -337,7 +337,7 @@ function receiptReviewSharedPlan_(c,override=null) {
   catch(_) {throw Error('review_shared_source_unknown');}
   if(reply.getResponseCode()!==200)throw Error('review_shared_source_unknown');
   const text=reply.getContentText();if(text.length>1000000)throw Error('review_shared_source_binding_changed');
-  const root=JSON.parse(text),state=root.receipt_hosted_v1,plan=root.receipt_shared_source_bindings_v1;
+  const root=receiptStorageDecodeRoot_(text),state=root.receipt_hosted_v1,plan=root.receipt_shared_source_bindings_v1;
   const owned=plan?.owned_bindings || [],keys=['schema','actor_email','service_account_email','bindings','digest'];
   if(plan && Object.prototype.hasOwnProperty.call(plan,'owned_bindings'))keys.push('owned_bindings');
   if(root.schema!=='receipt-reimport-v1' || root.manifest?.owner_email!==c.owner_email || !state ||
@@ -683,7 +683,7 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   if(command.action==='policy_recheck')return receiptReviewPolicyCommand_(command,ports,c,entries,table);
   if(command.action==='status') {
     const shared=receiptReviewSharedPlan_(c);
-    return {enabled:c.enabled,native_intake_ack:'entry-digest-v1',ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
+    return {enabled:c.enabled,native_intake_ack:'entry-digest-v1',native_storage_reader:'receipt-hosted-record-store-v1',ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
     source_binding_operator:receiptReviewSourceOperatorStatus_(),
     ...(shared?{shared_source_bindings:'native-five-v1',shared_source_binding_digest:shared.plan.digest,shared_source_native_file_id:shared.config.native_file_id}:{}),
     stopped:!!PropertiesService.getScriptProperties().getProperty(REVIEW_STOP),
