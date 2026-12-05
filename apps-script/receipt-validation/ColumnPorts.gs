@@ -304,16 +304,19 @@ function receiptColumnWarningMask_(sheetId,rows,entries,requests) {
   });
   return ranges;
 }
-function receiptColumnUpdateWarning_(ss,base) {
+function receiptColumnUpdateWarning_(ss,base,observed=null) {
   // Cosmetic maintenance AFTER durable input/readback. Warnings never grant
   // authority, exclude human edits, release a fence, or gate CORE/accounting.
   // No retry in this execution, even if the warning-only reply is lost.
   try {
-    const c=receiptReviewConfig_(),sheet=ss.getSheetByName('確認'),entries=receiptReviewCatalog_(base).entries;
-    const requests=receiptReviewRequests_(base,entries),before=receiptColumnRead_(c,sheet,entries);
+    const c=receiptReviewConfig_(),sheet=ss.getSheetByName('確認');
+    let entries;
+    const before=observed || receiptColumnRead_(c,sheet,entries=receiptReviewCatalog_(base).entries);
     const protections=before.sheetStructure.protectedRanges || [],description='KakeiboAI 確認: 固定項目・原本・計算結果の誤編集警告';
     const managed=protections.filter(p=>p.description===description);
     if(!managed.length)return 'absent'; // Never silently install a new rule.
+    entries=entries || receiptReviewCatalog_(base).entries;
+    const requests=receiptReviewRequests_(base,entries);
     const rule=managed[0];
     if(managed.length!==1 || rule.warningOnly!==true || !Number.isInteger(rule.protectedRangeId) || rule.protectedRangeId<=0 ||
        receiptCanonical_(rule.range)!==receiptCanonical_({sheetId:sheet.getSheetId()}))throw Error('review_warning_rule_unbound');
@@ -492,7 +495,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   // GridRange-only formatting/checkbox updates can race a human column move.
   // Keep the durable caller STOP unless every case's controls read back bound.
   if(verify) {
-    receiptColumnVerifyControls_(ss,base);
-    receiptColumnUpdateWarning_(ss,base);
+    const observed=receiptColumnVerifyControls_(ss,base);
+    receiptColumnUpdateWarning_(ss,base,observed);
   }
 }

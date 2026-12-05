@@ -403,15 +403,22 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
     return NativePurposeServices(factories=factories)
 
 
-def stage(runtime, entry, *, ordinary_question=False):
+def stage(runtime, entry, *, ordinary_question=False,selected_correction=False):
     from .receipt_hosted_writer import NativeReceiptWriter
-    if (type(ordinary_question) is not bool or runtime.native_apply
+    if (type(ordinary_question) is not bool or type(selected_correction) is not bool
+            or ordinary_question and selected_correction or runtime.native_apply
             or type(runtime.writer) is not NativeReceiptWriter or type(runtime.purpose_services) is not NativePurposeServices
             or runtime.review is None):
         raise StateError('review_purpose_migration_disabled')
     p.check_case(entry)
     state=runtime.owner.read()
-    if ordinary_question:
+    if selected_correction:
+        from .receipt_hosted_writer import ProductionReceiptAuthority
+        if (runtime.legacy_migration is not False or 'review_only_plan' in state
+                or entry['kind']!='correction' or entry['hold_reason'] or entry['source'] is not None
+                or type(runtime.writer.authority) is not ProductionReceiptAuthority):
+            raise StateError('review_purpose_migration_disabled')
+    elif ordinary_question:
         from .receipt_hosted_writer import ProductionReceiptAuthority
         if (runtime.legacy_migration is not False or 'review_only_plan' in state
                 or entry['kind'] not in {'medical','intake','pdf_structure','pdf_metadata','pdf_accounting'}

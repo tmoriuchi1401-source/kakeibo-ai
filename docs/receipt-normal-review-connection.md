@@ -164,6 +164,15 @@ PR243の実Google読戻しで確認した、支払額未入力の差額数式の
 PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資産削除、iPhone実機、実定期成功。
 登録チェックを入れただけで権限を生成せず、金融write・原本操作・削除は既存承認境界を維持する。
 
+既存取引修正のbackend入口は`HostedReceiptPipeline.correction_target/start_correction`へ接続した。
+既存DailyCorrectionsの固定支出ID・現在行・カテゴリsnapshotを選択前後と受付前後に照合し、
+同じ統合確認の案件列、登録、native validator、結果表示を用いる。旧queued/pending要求は採用しない。
+同じnative snapshotの再選択は既存案件へ戻すだけで入力・UUIDを上書きせず、nativeが変わった
+既存案件は自動更新しない。金融OFF・既存のCloud親・共通lockを必要とし、旧plan中や金融ONは拒否する。
+このbackend APIを呼ぶ対象選択UI・本番入口は未接続。既出の履歴側選択案は回答待ちを維持し、
+画面を先行変更しない。native修正適用、同じ支出を再び修正する際の新しいnative revisionとの
+受付履歴接続、実Google/iPhone受入れも残る。現段階を全用途接続の完了としない。
+
 ## COREの実接続確認で検出した診断欠落
 
 main591517aで行った新規の読取り専用CORE previewは、Amazonのclients段階で失敗した。
