@@ -19,6 +19,10 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # PR251 Draft: receipt-only fixed OFF inbox cutover. Five exact blocks
+    # reverse to approved main244; bank/card control flow and grants stay exact.
+    # Recognition of this candidate is not main/state/financial activation.
+    '34e4d62a5bad5f84459a19fa8ea7f63a368c594f1576e70ed83628ca1ecbd00d',
     # PR244 Draft: receipt-only fixed PDF intent/preview path. Exact five-block
     # reversal to approved main243 is enforced; no bank/card authority changes.
     '19c2ee8af392e775265388ba4646b3607a2434f1504ebf20a2567e1347a99549',

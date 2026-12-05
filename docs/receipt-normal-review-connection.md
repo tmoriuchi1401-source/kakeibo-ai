@@ -77,6 +77,12 @@ Cloudの通常inbox Secretと候補IDが一致することをpreviewで確認し
 全用途の実入口、旧2案件の縦型UIからの限定金融適用、native判断適用、警告maskと
 実Google登録/結果表示・実定期・iPhone受入れは別に残る。旧シートの削除許可にはならない。
 
+共有親のreceipt専用差分は、固定5ブロックを逆変換して承認済みmain244
+`62fe781968be72ec2f54fc3618d7a691e2c452f1`の親ファイル全体へ戻す検証を行う。
+銀行/cardの契約に認識させる候補SHA追加もDraft差分に含むが、過去の業務記録・
+署名・コードdescriptor・銀行の分岐/schedule/権限・本番許可は変更しない。
+宣言ブロック内外の銀行分岐やcredential条件の変更は、固定比較と従来のAST検証で拒否する。
+
 通常PDFの子処理は既存のpage/Unit engineを保ち、表示対象だけを
 `UnifiedPDFProjection`へ渡す。旧PDF SheetのProjection・snapshot・確認リンクを呼ばず、
 native処理後に現在のregistryから同じ構造/種類/Unitのcaseを作る。親planの原本

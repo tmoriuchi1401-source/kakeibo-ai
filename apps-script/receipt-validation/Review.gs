@@ -482,8 +482,10 @@ function receiptReviewNormalScopeRecord_(root,c,phase='complete',binding='after_
        r.result?.request_id!==old.request_id ||
        r.result.purpose!==old.purpose || r.result.snapshot_digest!==r.snapshot_digest || r.result.posting_authority!==false ||
        r.result.financial_write_count!==0)fail();
-    if(r.posting) {
-      const p=r.posting,base=Object.fromEntries(Object.entries(r).filter(([k])=>k!=='posting')),unsigned={...p.plan};delete unsigned.digest;
+    if(Object.prototype.hasOwnProperty.call(r,'posting')) {
+      const p=r.posting;
+      if(!p || Array.isArray(p))fail();
+      const base=Object.fromEntries(Object.entries(r).filter(([k])=>k!=='posting')),unsigned={...p.plan};delete unsigned.digest;
       if(p.schema!=='receipt-manual-posting-intent-v1' || !['writer_started','publishing','complete'].includes(p.phase) ||
          p.native_file_id!==config.native_file_id || !/^[a-f0-9]{64}$/.test(p.approval_digest || '') || !same(p.before_request,base) ||
          !same(p.plan?.manual_entry,old) || !same(p.plan?.source,old.source) || typeof p.plan_json!=='string' || p.plan_json.length>180000 ||
