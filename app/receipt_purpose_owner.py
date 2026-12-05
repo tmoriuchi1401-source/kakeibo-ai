@@ -1,7 +1,8 @@
 """Native-purpose review using the SAME receipt owner and ScriptLock ledger.
 
-Only native validation is connected in this phase. No native financial apply,
-metadata authority issuance, source action, AI or new persistence is provided.
+Native validation and separately configured ordinary image kind narrowing use
+the existing owner. No native financial apply, source action, AI, new authority
+issuer or persistence service is provided. Default behavior is validation only.
 Draft intake/registration claims use the existing Google receipt-owner requests;
 native financial/source ownership stays in each existing native subsystem.
 """
@@ -102,6 +103,11 @@ def stage_review_only_plan(runtime):
 
 
 def check_request(value, rid=None):
+    application=value.get('application') if type(value) is dict else None
+    if application is not None:
+        from .receipt_intake_application import check_intent as check_application
+        check_application(application,value,rid)
+        value={k:v for k,v in value.items() if k!='application'}
     posting = value.get('posting') if type(value) is dict else None
     if posting is not None:
         if value.get('state') != 'complete':raise StateError('review_purpose_owner_request_invalid')
@@ -485,6 +491,7 @@ def register(runtime, rid, state, frozen):
             or runtime.review.read(rid)!=dict(entry=entry,row=claimed)):
         raise StateError('review_purpose_claim_unknown')
     from .amazon_money import MoneyError
+    application=None
     try:
         if entry['kind']=='legacy_manual' and (runtime.pdf_owner_check is None or runtime.pdf_owner_check(entry['source']) is not True):
             raise StateError('review_purpose_native_unknown_no_retry')
@@ -495,6 +502,8 @@ def register(runtime, rid, state, frozen):
         else:
             validation=runtime.purpose_services.validate(snapshot,entry)
         runtime.purpose_services.observe(entry)
+        from .receipt_intake_application import prepare as prepare_intake_application
+        application=prepare_intake_application(runtime,rid,entry,claimed,validation)
         result=dict(state=validation['state'],issues=validation['issues'])
     except StateError as error:
         if str(error) not in {'review_purpose_native_snapshot_changed','review_purpose_native_source_changed',
@@ -522,12 +531,27 @@ def register(runtime, rid, state, frozen):
     except Exception:
         publish_unknown(runtime,rid,entry,row,claimed)
         raise
+    if not result['issues'] and application is not None:
+        from .receipt_intake_application import apply as apply_intake_application,context as intake_application_context
+        try:
+            apply_intake_application(runtime,rid,state,application)
+            intake_application_context(runtime,entry,claimed)
+        except Exception:
+            publish_unknown(runtime,rid,entry,row,claimed)
+            raise
     result.update(request_id=rid,snapshot_digest=row[6],purpose=entry['purpose'],posting_authority=False,financial_write_count=0)
     finished=runtime.review.finish(rid,claimed,result)
     if (finished[:7]!=row[:7] or finished[7]!=result['state'] or json.loads(finished[8])!=result
             or runtime.review.read(rid)!=dict(entry=entry,row=finished)):
         raise StateError('review_purpose_result_unknown')
+    if 'application' in request:
+        runtime.writer.authority.check()
+        if request['application']['phase']!='verified':raise StateError('receipt_intake_application_unknown_no_retry')
+        request['application']['phase']='complete'
     request.update(state='complete',result=deepcopy(result));runtime.owner.save(state)
+    if 'application' in request:
+        from .receipt_intake_application import stage_followups
+        stage_followups(runtime)
     if result['issues']==['native_validation_required']:
         # Definite, validation-only rejection. No native intent was installed.
         # Preserve the old result/UUID and all live drafts; issue only the next

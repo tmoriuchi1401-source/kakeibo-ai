@@ -184,6 +184,29 @@ PDFのpurpose別適用、旧UI/受付/処理経路の廃止と参照閉鎖、資
 このbackendに既存の候補/対象選択を渡す本番入口と旧フォームの受付廃止は未接続であり、
 日常画面を先行変更しない。新しいUI項目・タブ・Script・認証・writerは追加しない。本番未配備。
 
+## 通常画像の種類判断から医療手入力への接続（別の後続開発・既定OFF）
+
+新しい通常画像の種類確認で「医療」「対象外」を登録した場合に限り、既存nativeの
+kind判断へ接続する。`review_intake_kind_application`のversionと別承認参照を既存owner設定へ
+明示した場合だけ使用し、現在の本番設定には導入していない。固定PR251/252やPR244の承認を拡大しない。
+同じowner APIの凍結登録、共通Actions親、現在の原本ID/hash/version/folder/所有権、
+既存会計/PDF所有権、金融OFFとnative waiting snapshotを前後で再照合する。
+旧plan/共有・歴史原本・旧入力・既存medical nativeの採用は拒否する。
+
+適用intentは既存requestへ保存して読戻してから、同じnative JSON内の旧intake回答と
+必要な新しいmedical waiting項目だけを1回更新する。旧UUID・snapshot・全履歴は保持し、
+医療項目は完全な空入力から始める。既存のnative生成関数と閉鎖理由を共用する。
+金融・AI・原本操作は0。一般回答・判断不可・保留、およびPDF全体のkind回答は既存検証のみで、
+PDFのページ/Unit/構造/記帳境界を変更しない。新しいUI項目・別tab・Script・認証は作らない。
+
+native読戻しと同じtabの結果が確定した後に、証明された新規medical項目を同じ既存受付へ渡す。
+引継ぎ前にrunnerが消えても、新規medicalの受付だけを再開し、旧登録や種類判断は繰り返さない。
+受付のstartedは従来どおり再送しない。既存のquota間隔を再利用し、1回の呼出しで新規1案件までとする。
+native更新・結果表示・引継ぎの応答不明は既存Rootのstartedフェンスを保持する。
+適用記録は既存requestの圧縮保存を利用し、旧readerは未知のapplicationを拒否する。
+対応readerを外して未完了要求を再送したり、旧Native入力へ戻して解放したりしない。
+汎用設定や画面編集から金融権限は発行せず、本番反映/種類判断の有効化/実Google受入れは別承認。
+
 ## 保存容量の修復（独立した後続開発・未有効化）
 
 通常案件を継続保存すると、Pythonのtransport上限内でも既存Scriptの1000000 UTF-16文字上限を

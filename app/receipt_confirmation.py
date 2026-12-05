@@ -93,6 +93,21 @@ class ReceiptDuplicateReview(ValueError):
         super().__init__('同日付近・同額の既存支出あり。重複を確認して統合先支出IDを入力してください: '+', '.join(self.expense_ids))
 
 
+def medical_waiting_item(source,folder_id):
+    return dict(kind='medical',source=deepcopy(source),folder_id=folder_id,status='waiting',
+        reason='原本の支払日・発行施設・本人の実支払額を入力。候補は未確定',inputs=['']*8)
+
+
+def closed_intake_item(old,answer):
+    if answer not in {'医療','対象外'}:raise StateError('confirmation_intake_answer_invalid')
+    item=deepcopy(old)
+    item.update(status='closed_user',decision='本人の種類回答: '+answer,
+        reason=('本人が医療と確認。医療確認行で支払日・施設・実支払額・カテゴリを入力してください。'
+                if answer=='医療' else '本人が対象外と確認。会計処理せず原本を保持します。'))
+    item.pop('error',None)
+    return item
+
+
 class ReceiptConfirmation:
     def __init__(self, store, db, verify_source):
         self.store,self.db,self.verify_source=store,db,verify_source
@@ -143,8 +158,7 @@ class ReceiptConfirmation:
                 if old['status'] in {'applied','closed_user','closed_machine'}:continue
                 changed=deepcopy(old);changed['status']='superseded';changed['reason']='原本の版が変更。新しい行で再確認'
                 self.save_item(old_key,changed)
-        self.save_item(key,dict(kind='medical',source=source,folder_id=folder_id,status='waiting',
-            reason='原本の支払日・発行施設・本人の実支払額を入力。候補は未確定',inputs=['']*8))
+        self.save_item(key,medical_waiting_item(source,folder_id))
         return True
 
     def resolve_general_without_writes(self):
@@ -244,11 +258,7 @@ class ReceiptConfirmation:
         if answer=='医療':
             self.observe_medical(source,folder_id)
         if old['status']=='waiting':
-            item=deepcopy(old)
-            item.update(status='closed_user',decision='本人の種類回答: '+answer,
-                reason=('本人が医療と確認。医療確認行で支払日・施設・実支払額・カテゴリを入力してください。'
-                        if answer=='医療' else '本人が対象外と確認。会計処理せず原本を保持します。'))
-            item.pop('error',None);self.save_item(key,item)
+            self.save_item(key,closed_intake_item(old,answer))
         return answer
 
     def close_keep_existing(self):

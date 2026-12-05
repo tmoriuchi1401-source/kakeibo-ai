@@ -106,7 +106,8 @@ def test_archive_does_not_extend_legacy_scope_to_new_sources_or_stale_temporary_
             review_source_folder(settings, runtime.owner.store, {}, changed)
 
 
-def test_actual_pipeline_factory_uses_normal_receiver_and_retains_exact_old_source_scope(monkeypatch):
+@pytest.mark.parametrize('intake_application',[False,True])
+def test_actual_pipeline_factory_uses_normal_receiver_and_retains_exact_old_source_scope(monkeypatch,intake_application):
     from app import receipt_hosted as hosted
     runtime, _, ai, port, db, _, entry, settings, record = rig(monkeypatch)
     verify = Mock()
@@ -118,8 +119,12 @@ def test_actual_pipeline_factory_uses_normal_receiver_and_retains_exact_old_sour
     monkeypatch.setattr(hosted, 'production_authority', lambda *_: runtime.writer.authority)
     monkeypatch.setattr('app.receipt_purpose_owner.open_services', lambda *_: runtime.purpose_services)
     env = dict(RUNNER_ENVIRONMENT='github-hosted', RUNNER_OS='Linux')
+    from app.receipt_intake_application import KEY as intake_key,SCHEMA as intake_schema
+    config=dict(schema=intake_schema,approval_reference='Synthetic metadata configuration') if intake_application else None
+    if config:env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps({intake_key:config})
     actual = hosted.open_pipeline(settings, runtime.pipeline, [], env)
     assert actual.legacy_migration is False and actual.native_apply is False
+    assert actual.intake_application==config
     assert opened.call_args.args[-1] == settings.receipt_drive_folder_id
     assert actual.verify_source(entry['source']) is True
     assert verify.call_args.args[-1] == record['config']['before_binding']['folder_id']
