@@ -67,12 +67,21 @@ def prepared(monkeypatch,count=38,*,edits=None):
 def financial(db,accounting):
     from app.sheets import HEADERS
     from app.receipt_parent_recovery import TABLES
+    # Model the existing INSERT_ROWS writer, including API range partition
+    # changes at the 49,000-cell boundary; never assume fixed grid metadata.
+    counts={title:1884+sum(len(rows) for table,rows in db.writes if table==title) for title in TABLES}
+    meta=dict(spreadsheetId='synthetic-sheet',sheets=[dict(properties=dict(title=title,sheetId=i,
+        gridProperties=dict(rowCount=counts[title],columnCount=26))) for i,title in enumerate(sorted(TABLES))])
     values={}
     for render in ('FORMULA','UNFORMATTED_VALUE'):
-        values[render]=[dict(range="'"+title+"'!A1:Z10000",majorDimension='ROWS',values=
-            deepcopy([HEADERS.get(title,['Synthetic retained header'])]+(db.data.get(title,[]) if title in db.data else accounting.rows.get(title,[])[1:])))
-            for title in sorted(TABLES)]
-    meta=dict(spreadsheetId='synthetic-sheet',tables=sorted(TABLES))
+        values[render]=[]
+        for title in sorted(TABLES):
+            rows=deepcopy([HEADERS.get(title,['Synthetic retained header'])]+
+                (db.data.get(title,[]) if title in db.data else accounting.rows.get(title,[])[1:]))
+            for start in range(1,counts[title]+1,1884):
+                end=min(start+1883,counts[title]);part=dict(range=f"'{title}'!A{start}:Z{end}",majorDimension='ROWS')
+                if rows[start-1:end]:part['values']=rows[start-1:end]
+                values[render].append(part)
     return dict(values=values,metadata=meta,financial_sha256=digest(values),financial_metadata_sha256=digest(meta))
 
 
@@ -142,6 +151,46 @@ def test_external_tax_posts_existing_normalized_rows_and_retains_original_item_i
     assert accounting.calls==ai.analyze_receipt.call_count==0 and bridge.calls.count('claim')==1
     with pytest.raises(StateError):posting.post(runtime,scope,**args)
     assert len(db.writes)==3
+
+
+def test_only_exact_inserted_rows_and_grid_growth_can_recover_the_frozen_seven_table_hash(monkeypatch):
+    values,args=financial_args(monkeypatch,edits=explicit_tax_edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    assert posting.post(runtime,scope,**args)['written']==1
+    observed=financial(db,accounting)
+    posting.verify_financial(bundle,observed)
+    for change in ['extra_growth','wrong_growth','other_metadata','old_value','old_formula','duplicate_id','missing_tail','new_extra_cell','new_amount']:
+        bad=deepcopy(observed)
+        if change in {'extra_growth','wrong_growth','other_metadata'}:
+            title='収入明細' if change=='other_metadata' else '支出明細'
+            props=next(s['properties'] for s in bad['metadata']['sheets'] if s['properties']['title']==title)
+            props['gridProperties']['rowCount']+=-1 if change=='wrong_growth' else 1
+        elif change=='missing_tail':bad['values']['FORMULA'].pop()
+        else:
+            render='FORMULA' if change=='old_formula' else 'UNFORMATTED_VALUE'
+            region=next(r for r in bad['values'][render] if r['range'].startswith("'支出明細'!A1:"))
+            if change=='duplicate_id':region['values'].append(deepcopy(region['values'][-1]))
+            elif change=='new_extra_cell':region['values'][-1]+=['','Unapproved extra cell']
+            elif change=='new_amount':region['values'][-1][4]+=1
+            else:region['values'][0][0]='=1+1' if change=='old_formula' else 'Changed retained header'
+        bad['financial_sha256']=digest(bad['values'])
+        bad['financial_metadata_sha256']=digest(bad['metadata'])
+        with pytest.raises(StateError):posting.verify_financial(bundle,bad)
+
+
+def test_inserted_expenses_cross_observer_partitions_without_losing_retained_rows(monkeypatch):
+    values,args=financial_args(monkeypatch,edits=explicit_tax_edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    template=deepcopy(bundle['native_plan']['operations'][1]['rows'][0])
+    for i in range(1870):
+        row=deepcopy(template);row[0]=f'retained-synthetic-expense-{i}';row[9]='retained-synthetic-receipt';row[10]='retained-synthetic-source'
+        db.data['支出明細'].append(row)
+    retained=deepcopy(db.data['支出明細'])
+    assert posting.post(runtime,scope,**args)['written']==1
+    assert db.data['支出明細'][:1870]==retained and len(db.data['支出明細'])==1909
+    observation=financial(db,accounting)
+    parts=[r for r in observation['values']['FORMULA'] if r['range'].startswith("'支出明細'!")]
+    assert len(parts)==2 and len(parts[1]['values'])==26
 
 
 def test_existing_pdf_discount_empty_quantity_is_not_imputed_or_rejected_by_duplicate_check(monkeypatch):

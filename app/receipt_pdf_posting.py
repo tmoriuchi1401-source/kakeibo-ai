@@ -237,19 +237,56 @@ def prepare(runtime,entry,*,db,observe_financial):
 
 def verify_financial(plan,observation):
     """Existing seven-table values/formulas: only these exact native rows added."""
+    from .receipt_parent_recovery import financial_ranges
     values=deepcopy(observation['values'])
     require(observation['financial_sha256']==digest(values) and observation['financial_metadata_sha256']==digest(observation['metadata'])
-        and observation['financial_metadata_sha256']==plan['before_financial_metadata_digest'])
+        and set(values)=={'FORMULA','UNFORMATTED_VALUE'})
     identities={op['table']:{r[0] for r in op['rows']} for op in plan['native_plan']['operations']}
-    require(set(values)=={'FORMULA','UNFORMATTED_VALUE'})
-    for ranges in values.values():
-        for region in ranges:
-            title=region['range'].split('!')[0].strip("'").replace("''", "'")
-            if title in identities:
-                region['values']=[row for row in region.get('values',[]) if not row or row[0] not in identities[title]]
-                # Sheets omits the values key on an entirely empty range.
-                if not region['values']:region.pop('values')
-    require(digest(values)==plan['before_financial_digest'])
+    wanted_rows={op['table']:{r[0]:r for r in op['rows']} for op in plan['native_plan']['operations']}
+    # The existing INSERT_ROWS writer grows only its three target grids.
+    # Undo that exact growth, not arbitrary metadata differences or old hashes.
+    before_meta=deepcopy(observation['metadata'])
+    for sheet in before_meta['sheets']:
+        props=sheet['properties'];title=props['title']
+        if title in identities:props['gridProperties']['rowCount']-=len(identities[title])
+    require(digest(before_meta)==plan['before_financial_metadata_digest'])
+    after_ranges=financial_ranges(observation['metadata']);before_ranges=financial_ranges(before_meta)
+    restored={}
+    def address(region):
+        match=re.fullmatch(r"'((?:[^']|'')+)'!A([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)",region)
+        require(match is not None)
+        return match[1].replace("''", "'"),int(match[2]),int(match[4])
+    for render,regions in values.items():
+        require([r['range'] for r in regions]==after_ranges)
+        tables={}
+        for region in regions:
+            require(set(region) in ({'range','majorDimension'},{'range','majorDimension','values'}) and region['majorDimension']=='ROWS')
+            title,start,end=address(region['range']);rows=region.get('values',[])
+            require(type(rows) is list and len(rows)<=end-start+1 and all(type(r) is list for r in rows))
+            tables.setdefault(title,{}).update((start+i,row) for i,row in enumerate(rows))
+        for title,ids in identities.items():
+            rows=tables[title];removed=[n for n,row in rows.items() if row and row[0] in ids]
+            require(len(removed)==len(ids) and {rows[n][0] for n in removed}==ids)
+            for n in removed:
+                row=rows[n];wanted=wanted_rows[title][row[0]];width=len(wanted)
+                require(row[:width]+['']*max(0,width-len(row))==wanted)
+                tail=row[width:]
+                if title=='支出明細' and render=='FORMULA' and tail and tail[0]:
+                    from .category_navigation import return_formula,WORKFLOW
+                    workflow=next(s['properties']['sheetId'] for s in before_meta['sheets'] if s['properties']['title']==WORKFLOW)
+                    require(width==13 and tail[0]==return_formula(before_meta['spreadsheetId'],workflow))
+                    tail=tail[1:]
+                require(all(cell=='' for cell in tail))
+            tables[title]={n-sum(i<n for i in removed):row for n,row in rows.items() if n not in removed}
+        restored[render]=[]
+        for region in before_ranges:
+            title,start,end=address(region)
+            rows=[tables[title].get(n,[]) for n in range(start,end+1)]
+            while rows and not rows[-1]:rows.pop()
+            item=dict(range=region,majorDimension='ROWS')
+            if rows:item['values']=rows
+            restored[render].append(item)
+    require(digest(restored)==plan['before_financial_digest'])
 
 
 def post(runtime,scope,*,db,authority,runner,observe_financial,apply):
