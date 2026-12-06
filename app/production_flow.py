@@ -140,7 +140,9 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             from .receipt_manual_posting import prepare_scan as prepare_manual_scan
             from .receipt_pdf_posting import prepare_scan as prepare_pdf_scan
             from .receipt_normal_cutover import prepare_scan as prepare_normal_scan
-            scan=prepare_normal_scan(prepared)
+            from .receipt_pending_only import prepare_scan as prepare_existing_review
+            scan=prepare_existing_review(prepared,apply=apply)
+            if scan is None:scan=prepare_normal_scan(prepared)
             if scan is None:scan=prepare_pdf_scan(prepared)
             if scan is None:scan=prepare_manual_scan(prepared)
             if scan is None:scan=prepare_scan(prepared)
@@ -529,6 +531,7 @@ def main():
     parser.add_argument("--receipt-manifest", default="")
     parser.add_argument("--receipt-operation", choices=("reanalyze","replay"), default="reanalyze")
     parser.add_argument("--receipt-limit", type=int, choices=(1,2,3), default=1)
+    parser.add_argument('--review-existing-only', action='store_true')
     args = parser.parse_args()
     report = None
     bank_stage = 'bank_parent_setup'
@@ -537,6 +540,13 @@ def main():
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
         verify_execution_boundary(env, head)
         verify_schedule(env, scope=args.scope, mode=args.mode)
+        if args.review_existing_only:
+            if (args.scope != 'drive_receipts' or args.mode != 'apply' or args.bank_apply
+                    or args.amazon_target or args.projection_bootstrap or args.receipt_store or args.receipt_manifest):
+                raise StateError('receipt_existing_review_scope_invalid')
+            from .receipt_pending_only import FLAG, requested
+            env[FLAG] = 'true'
+            requested(env)
         if args.scope == "amazon_catchup" and env.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
             raise StateError("amazon_catchup_manual_required")
         from .private_state_bindings import decode_environment

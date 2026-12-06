@@ -1,0 +1,43 @@
+{
+  "base_git_sha": "62d65a0c4159af578e62cbab4f031f2739fdb6bd",
+  "files": {
+    "app/production_flow.py": {
+      "base_sha256": "d54723601831ac5d4b26595d4e0bb198605f600b2ef44fe311214bcad205a62e",
+      "blocks": [
+        {
+          "before": "            from .receipt_pdf_posting import prepare_scan as prepare_pdf_scan\n            from .receipt_normal_cutover import prepare_scan as prepare_normal_scan\n            scan=prepare_normal_scan(prepared)\n            if scan is None:scan=prepare_pdf_scan(prepared)\n            if scan is None:scan=prepare_manual_scan(prepared)\n",
+          "after": "            from .receipt_pdf_posting import prepare_scan as prepare_pdf_scan\n            from .receipt_normal_cutover import prepare_scan as prepare_normal_scan\n            from .receipt_pending_only import prepare_scan as prepare_existing_review\n            scan=prepare_existing_review(prepared,apply=apply)\n            if scan is None:scan=prepare_normal_scan(prepared)\n            if scan is None:scan=prepare_pdf_scan(prepared)\n            if scan is None:scan=prepare_manual_scan(prepared)\n"
+        },
+        {
+          "before": "    parser.add_argument(\"--receipt-operation\", choices=(\"reanalyze\",\"replay\"), default=\"reanalyze\")\n    parser.add_argument(\"--receipt-limit\", type=int, choices=(1,2,3), default=1)\n    args = parser.parse_args()\n    report = None\n",
+          "after": "    parser.add_argument(\"--receipt-operation\", choices=(\"reanalyze\",\"replay\"), default=\"reanalyze\")\n    parser.add_argument(\"--receipt-limit\", type=int, choices=(1,2,3), default=1)\n    parser.add_argument('--review-existing-only', action='store_true')\n    args = parser.parse_args()\n    report = None\n"
+        },
+        {
+          "before": "        verify_execution_boundary(env, head)\n        verify_schedule(env, scope=args.scope, mode=args.mode)\n        if args.scope == \"amazon_catchup\" and env.get(\"GITHUB_EVENT_NAME\") != \"workflow_dispatch\":\n            raise StateError(\"amazon_catchup_manual_required\")\n",
+          "after": "        verify_execution_boundary(env, head)\n        verify_schedule(env, scope=args.scope, mode=args.mode)\n        if args.review_existing_only:\n            if (args.scope != 'drive_receipts' or args.mode != 'apply' or args.bank_apply\n                    or args.amazon_target or args.projection_bootstrap or args.receipt_store or args.receipt_manifest):\n                raise StateError('receipt_existing_review_scope_invalid')\n            from .receipt_pending_only import FLAG, requested\n            env[FLAG] = 'true'\n            requested(env)\n        if args.scope == \"amazon_catchup\" and env.get(\"GITHUB_EVENT_NAME\") != \"workflow_dispatch\":\n            raise StateError(\"amazon_catchup_manual_required\")\n"
+        }
+      ]
+    },
+    ".github/workflows/kakeibo-production.yml": {
+      "base_sha256": "41c4d13ccc542a16645749b8032d5edd0d18bc8839df0d47e871c9c4b4c10ac4",
+      "blocks": [
+        {
+          "before": "        options: ['1', '2', '3']\n        default: '1'\n\npermissions:\n",
+          "after": "        options: ['1', '2', '3']\n        default: '1'\n      review_existing_only:\n        description: Existing unified review only, no inbox/AI/source actions; separate activation approval required\n        type: boolean\n        required: false\n        default: false\n\npermissions:\n"
+        },
+        {
+          "before": "        run: pip install -r requirements.txt\n      - name: Install existing OCR runtime\n        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '31 22 * * *') || (github.event_name != 'schedule' && (inputs.scope == 'all' || inputs.scope == 'receipts' || inputs.scope == 'drive_receipts' || inputs.scope == 'receipt_reimport' || inputs.scope == 'receipt_confirmation')) }}\n        run: |\n          pip install -r requirements-local-ocr.txt\n",
+          "after": "        run: pip install -r requirements.txt\n      - name: Install existing OCR runtime\n        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '31 22 * * *') || (github.event_name != 'schedule' && inputs.review_existing_only != true && (inputs.scope == 'all' || inputs.scope == 'receipts' || inputs.scope == 'drive_receipts' || inputs.scope == 'receipt_reimport' || inputs.scope == 'receipt_confirmation')) }}\n        run: |\n          pip install -r requirements-local-ocr.txt\n"
+        },
+        {
+          "before": "          RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}\n          RECEIPT_LIMIT: ${{ inputs.receipt_limit || '1' }}\n        run: |\n          set -euo pipefail\n",
+          "after": "          RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}\n          RECEIPT_LIMIT: ${{ inputs.receipt_limit || '1' }}\n          REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}\n        run: |\n          set -euo pipefail\n"
+        },
+        {
+          "before": "          else\n            args+=(--scope \"$MANUAL_SCOPE\")\n            args+=(--canary-source \"$CANARY_SOURCE\")\n            if [[ \"$PROJECTION_BOOTSTRAP\" == true ]]; then args+=(--projection-bootstrap); fi\n",
+          "after": "          else\n            args+=(--scope \"$MANUAL_SCOPE\")\n            if [[ \"$REVIEW_EXISTING_ONLY\" == true ]]; then args+=(--review-existing-only); fi\n            args+=(--canary-source \"$CANARY_SOURCE\")\n            if [[ \"$PROJECTION_BOOTSTRAP\" == true ]]; then args+=(--projection-bootstrap); fi\n"
+        }
+      ]
+    }
+  }
+}

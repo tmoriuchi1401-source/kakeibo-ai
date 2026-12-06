@@ -19,6 +19,11 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # PR255 Draft: explicit receipt existing-review-only entry, default OFF.
+    # Three flow/four workflow blocks reverse exactly to approved main254;
+    # the reviewed bank/card control flow and credentials remain unchanged.
+    # This fixed candidate is not production activation approval.
+    '601843df399b8fe9821116f200fbb6f1698a0fe48e5c29224712129ba07cbf6c',
     # PR251 Draft: receipt-only fixed OFF inbox cutover. Five exact blocks
     # reverse to approved main244; bank/card control flow and grants stay exact.
     # Recognition of this candidate is not main/state/financial activation.
