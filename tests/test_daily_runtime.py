@@ -25,11 +25,14 @@ def test_daily_factory_accepts_real_readonly_projection_wrapper(monkeypatch):
     drive.files().get().execute.side_effect=[{'owners':[{'emailAddress':'owner@example.test'}],'permissions':grants},
         {'mimeType':'application/vnd.google-apps.spreadsheet','permissions':grants}]
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:drive)
+    monkeypatch.setattr('app.google_clients.credentials',lambda *args:pytest.fail('synthetic factory test must not load credentials'))
+    view_sheets=Mock()
+    monkeypatch.setattr('app.sheets.sheets_service',lambda:view_sheets)
     source=ReadOnlyFinancialDB(SheetsDB('source',service=Mock()))
     store=ReadOnlyProjectionStore(RollingProjectionStore(SimpleNamespace(service=Mock())))
     view=daily_from_environment(source,store,dict(valid_env(),KAKEIBO_DAILY_SPREADSHEET_ID='encrypted'))
     assert type(view) is DailySheets and view.db.sid=='daily' and view.source_id=='source'
-    assert view.store is store and view.source_owner_email=='owner@example.test'
+    assert view.store is store and view.source_owner_email=='owner@example.test' and view.db.svc is view_sheets
     assert drive.files().get.call_count==3 # one chain setup plus two metadata reads
     drive.files().update.assert_not_called();drive.files().create.assert_not_called()
     with pytest.raises(ProjectionError,match='preview_projection_write_forbidden'):
