@@ -131,7 +131,8 @@ class IsolatedReceiptWriter:
 class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
-                 legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None):
+                 legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None,
+                 history_selection=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -149,6 +150,7 @@ class HostedReceiptPipeline:
         from .receipt_intake_application import checked_config
         self.intake_application=checked_config(intake_application) if intake_application is not None else None
         self.last_staged_count = 0
+        self.history_selection = history_selection
 
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
@@ -161,6 +163,11 @@ class HostedReceiptPipeline:
     def start_correction(self, selected):
         from .receipt_existing_review import start_correction
         return start_correction(self,selected)
+
+    def stage_history_correction(self, daily):
+        """Optional approved history selector; registration stays in review."""
+        from .daily_history_correction import HistoryCorrectionSelection
+        return HistoryCorrectionSelection(daily).stage(self)
 
     def money_target(self, key, *, related_id='', expense_ids=()):
         from .receipt_existing_review import money_target
@@ -495,6 +502,9 @@ class HostedReceiptPipeline:
         state = self.owner.read()
         from .receipt_intake_application import stage_followups
         self.last_staged_count = stage_followups(self)
+        if self.history_selection is not None:
+            selected=self.stage_history_correction(self.history_selection)
+            self.last_staged_count+=int(selected.get('status')=='needs_review')
         state=self.owner.read()
         if 'review_only_plan' in state:
             from .receipt_purpose_owner import stage_review_only_plan
@@ -668,9 +678,11 @@ def open_pipeline(settings, pipeline, sources, env):
     purposes=open_services(settings,store,verify,env)
     from .receipt_hosted_writer import existing_source_owner
     from .receipt_intake_application import configuration as intake_application_configuration
+    from .daily_history_correction import open_selection
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=False, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
                                  legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
-                                 intake_application=intake_application_configuration(env))
+                                 intake_application=intake_application_configuration(env),
+                                 history_selection=open_selection(pipeline.db,purposes,env))

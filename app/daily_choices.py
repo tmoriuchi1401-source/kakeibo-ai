@@ -72,7 +72,11 @@ def render_requests(catalog,expense_choices,controls):
     columns=[];requests=[]
     specs=[(all_labels,"history_choice_page","category",False),(all_labels,"trend_choice_page","trend_category",False),
            (active,"correction_category_page","correction_category",True),(expense_choices,"expense_choice_page","correction_choice",None)]
-    for (options,key,selection,active_only),(title,row,label) in zip(specs,CONTROLS):
+    targets=list(CONTROLS)
+    if controls.get('history_correction_selection_enabled',False):
+        specs[-1]=(expense_choices,'history_expense_choice_page','history_correction_choice',None)
+        targets[-1]=('履歴',65,'候補ページ')
+    for (options,key,selection,active_only),(title,row,label) in zip(specs,targets):
         shown,page,pages=slice_page(options,controls.get(key,1),EXPENSE_PAGE_SIZE if active_only is None else CATEGORY_PAGE_SIZE)
         shown=list(shown)
         if active_only is False:shown.insert(0,"すべて")
@@ -90,7 +94,9 @@ def render_requests(catalog,expense_choices,controls):
     helper=[[column[i] if i<len(column) else "" for column in columns] for i in range(HOME_LOOKUP_ROW-2)]
     requests.extend([cells("_候補",1,[["履歴カテゴリ","推移カテゴリ","修正カテゴリ","修正対象ID"]],width=4),
                      cells("_候補",2,helper,width=4)])
-    for (title,row,column,strict),values in zip([("履歴",4,"A",True),("推移",4,"B",True),("確認",64,"C",True),("確認",61,"D",False)],columns):
+    validation_targets=[("履歴",4,"A",True),("推移",4,"B",True),("確認",64,"C",True),("確認",61,"D",False)]
+    if controls.get('history_correction_selection_enabled',False):validation_targets[-1]=('履歴',64,'D',False)
+    for (title,row,column,strict),values in zip(validation_targets,columns):
         requests.append(dropdown(title,row,1,source=f"='_候補'!${column}$2:${column}${len(values)+1}",strict=strict) if values else
                         {"setDataValidation":{"range":grid(title,row,row,1,2)}})
     return requests
