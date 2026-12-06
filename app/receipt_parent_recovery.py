@@ -238,6 +238,9 @@ def run_from_environment(env,*,apply):
 def _run_from_environment(env,*,apply):
     """Receipt-confirmation operator branch; no source rerun or financial client."""
     selected=configuration(env)
+    from . import receipt_existing_parent_recovery as existing_recovery
+    if type(selected) is dict and selected.get('schema')==existing_recovery.SCHEMA:
+        return existing_recovery.run_from_environment(env,apply=apply)
     from . import review_parent_reconciliation as review_recovery
     if type(selected) is dict and selected.get('schema')==review_recovery.SCHEMA:
         return review_recovery.run_from_environment(env,apply=apply)

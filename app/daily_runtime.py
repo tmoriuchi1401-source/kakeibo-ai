@@ -27,9 +27,11 @@ def daily_from_environment(source_db,store,env=None,*,read_only=False):
     sid=unwrap("KAKEIBO_DAILY_SPREADSHEET_ID",encrypted,info["private_key"])
     if sid==source_db.sid:raise ProjectionError("daily_copy_required")
     # Compare permission actors before copying financial output into the view.
-    source=store.service.files().get(fileId=source_db.sid,supportsAllDrives=True,
+    from .google_clients import read_only_drive_service
+    permissions_reader=read_only_drive_service()
+    source=permissions_reader.files().get(fileId=source_db.sid,supportsAllDrives=True,
         fields="owners(emailAddress),permissions(id,type)").execute(num_retries=0)
-    target=store.service.files().get(fileId=sid,supportsAllDrives=True,
+    target=permissions_reader.files().get(fileId=sid,supportsAllDrives=True,
         fields="mimeType,trashed,permissions(id,type)").execute(num_retries=0)
     allowed={p["id"] for p in source.get("permissions",[]) if p.get("type") in {"user","group"}}
     grants=target.get("permissions",[])
