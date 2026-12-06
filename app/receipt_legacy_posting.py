@@ -105,23 +105,17 @@ def _manual_printed_tax(entry, inputs, cells):
     overflow for one printed external-tax line. Never infer tax from a gap,
     distribute it over products, or reinterpret vouchers/discounts here.
     """
-    import re
+    from .receipt_settlement import checked_printed_tax
     note = inputs['note']
     if '原本の外税' not in note:
         return
-    clauses = re.findall(r'原本の外税[^。\n]*', note)
-    match = re.fullmatch(
-        r'原本の外税：税抜([1-9][0-9]{0,7})円／税率(8|10)%／税額([1-9][0-9]{0,7})円／税込([1-9][0-9]{0,7})円',
-        clauses[0]) if len(clauses) == 1 else None
-    if (match is None or inputs['kind'] != '一般（非医療）' or inputs['tax_mode'] != '税別'
+    if (inputs['kind'] != '一般（非医療）' or inputs['tax_mode'] != '税別'
             or len(cells) != 8 or any(c['kind'] != 'product' or c['target'] not in {'', '指定なし'}
                 or type(c['amount']) is not int or c['amount'] <= 0 for c in cells)
             or len({tuple(c['category']) for c in cells}) != 1):
         raise ValueError('manual_printed_tax_validation_required')
-    net, rate, tax, gross = map(int, match.groups())
-    if (sum(c['amount'] for c in cells) != net or net * rate // 100 != tax
-            or net + tax != gross or type(inputs['amount']) is not int or gross != inputs['amount']):
-        raise ValueError('manual_printed_tax_validation_required')
+    facts = checked_printed_tax(note, sum(c['amount'] for c in cells), inputs['amount'])
+    rate, tax = facts['rate'], facts['tax']
     cells.append(dict(_item_id='new:'+digest([entry['case_id'], 'printed-tax', note])[:24],
         _binding=digest([entry['case_id'], entry['source']]), name=f'原本の外税（{rate}%）',
         quantity=1, amount=tax, category=list(cells[0]['category']), kind='tax',

@@ -52,11 +52,10 @@ def test_sensitive_page_keeps_native_history_without_prefilling_parser_products(
     assert service.store.load()==data and ai.analyze_receipt.call_count==accounting.calls==0
 
 
-@pytest.mark.parametrize('change',['quantity','exclude','added','kind','target','bound_unit','view'])
+@pytest.mark.parametrize('change',['exclude','added','kind','target','bound_unit','view'])
 def test_unsupported_structure_or_changed_binding_is_held_without_dropping_items(change):
     runner,key,uid,db=rig(item_count=9);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
     inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='Synthetic shop',amount=900,payment='',note='',action='原本と全商品を確認')
-    if change=='quantity':inputs['items'][1]=2
     if change=='exclude':inputs['items'][7]='除外'
     if change=='added':inputs['items'][9*9]='Added product'
     if change=='kind':inputs['items'][5]='値引き'
@@ -66,6 +65,59 @@ def test_unsupported_structure_or_changed_binding_is_held_without_dropping_items
     before=deepcopy(runner.store.load())
     with pytest.raises((StateError,ValueError)):codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
     assert runner.store.load()==before and not db.writes
+
+
+@pytest.mark.parametrize('quantity',[2,0.125])
+def test_quantity_edit_retains_identity_and_amount_but_requires_bound_confirmation(quantity):
+    runner,key,uid,db=rig(item_count=9);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='Synthetic shop',amount=900,
+        payment='',note='',action='原本と全商品を確認')
+    inputs['items'][1]=quantity;before=deepcopy(unit)
+    result=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    assert result['snapshot']['items'][0]['quantity']==quantity
+    assert result['validation']['parsed']['items'][0]['quantity']==quantity
+    assert result['validation']['item_sum']==900
+    assert 'human_structure_confirmation_required' in result['validation']['issues']
+    from app import receipt_item_review as native
+    from app.receipt_plan import items as plan
+    current=native.check_snapshot(result['snapshot'],native.card(unit['candidate']['record'],categories=db.categories()))
+    assert plan.evaluate(unit['candidate']['record'],current,db.categories())==result['validation']
+    assert result['unit_binding']['item_identities']==view['item_ids'] and unit==before and not db.writes
+
+
+@pytest.mark.parametrize('quantity',[True,0,-1,1.0001,'2',None,float('nan'),float('inf')])
+def test_invalid_quantity_cannot_reach_native_validation(quantity):
+    runner,key,uid,db=rig(item_count=1);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='',amount=100,
+        payment='',note='',action='原本と全商品を確認')
+    inputs['items'][1]=quantity
+    with pytest.raises((StateError,ValueError)):codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    assert not db.writes
+
+
+@pytest.mark.parametrize('count',[1,9,39,40])
+def test_explicit_tax_obeys_existing_forty_item_capacity_without_mutating_unit(count):
+    runner,key,uid,db=rig(item_count=count);unit=runner.store.load()['pages'][key]['units'][uid];view=codec.project(uid,unit)
+    net=count*100;tax=net*8//100
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='',amount=net+tax,
+        payment='',note=f'原本の外税：税抜{net}円／税率8%／税額{tax}円／税込{net+tax}円',action='原本と全商品を確認')
+    before=deepcopy(unit)
+    if count==40:
+        with pytest.raises(ValueError,match='capacity'):codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    else:
+        result=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+        assert len(result['snapshot']['items'])==count and len(result['validation']['parsed']['items'])==count+1
+        assert result['validation']['item_sum']==net+tax
+        assert 'human_structure_confirmation_required' in result['validation']['issues']
+    assert unit==before and not db.writes
+
+
+def test_pdf_total_formula_uses_shared_input_clause_with_current_column_identity():
+    from test_receipt_hosted_connection import script
+    formula,difference,_=script([dict(action='column_formulas',entry=dict(kind='pdf_accounting'))])['outputs'][0]
+    assert len(formula)<50000 and 'COLUMN()' in formula and '原本の外税' in formula
+    assert '="商品明細の記帳"' in formula and '="ACCOUNTING_POST"' not in formula
+    assert 'COLUMN()' in difference
 
 
 def test_claimed_unit_stays_fenced_and_hold_does_not_mint_confirmation_proof():

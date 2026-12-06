@@ -45,9 +45,8 @@ def project(unit_id,unit):
 def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories,*,confirmation=None):
     """Translate every slot, then call the native snapshot/evaluator unchanged.
 
-    Unsupported edits are held, never omitted or silently adopted. Quantity,
-    added/excluded items and tax allocation still require native support; this
-    codec must not bypass the native validator to make them postable.
+    Existing quantity edits are bound to the same native confirmation. Added
+    or excluded items and allocation stay held; no original identity changes.
     """
     view=project(unit_id,unit)
     if view['digest']!=projection_digest:raise StateError('review_purpose_native_snapshot_changed')
@@ -65,13 +64,16 @@ def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories,*,confir
         if i>=count:
             if any(v!='' for v in actual):raise ValueError('pdf_native_added_item_connection_required')
             continue
-        if any(type(actual[n]) is not type(expected[n]) or actual[n]!=expected[n] for n in (1,5,6,7,8)):
+        if any(type(actual[n]) is not type(expected[n]) or actual[n]!=expected[n] for n in (5,6,7,8)):
             raise ValueError('pdf_native_item_structure_connection_required')
         if any(type(actual[n]) is not str for n in (0,3,4)) or type(actual[2]) is not int:
             raise ValueError('pdf_native_item_input_required')
         if 'review_evidence' not in record and (actual[0]!=expected[0] or actual[2]!=expected[2]):
             raise ValueError('pdf_native_item_edit_connection_required')
         item=current['items'][i];item.update(name=actual[0],amount=actual[2],category='｜'.join(actual[3:5]) if any(actual[3:5]) else '')
+        if actual[1] != expected[1] or type(actual[1]) is not type(expected[1]):
+            from .receipt_sheet_cells import receipt_quantity
+            item['quantity']=receipt_quantity(actual[1])
     card=native.card(record,categories=categories);snapshot=native.snapshot(card,current)
     observed=native.check_snapshot(snapshot,card)
     if confirmation is not None:
@@ -81,6 +83,8 @@ def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories,*,confir
                 or confirmation.identity_digest!=digest(record['legacy']['identity'])):
             raise StateError('pdf_native_registered_confirmation_changed')
     validation=native.evaluate(record,observed,categories,confirmation=confirmation)
+    if validation.get('parsed') and len(validation['parsed']['items'])>MAX_ITEMS:
+        raise ValueError('pdf_native_item_capacity')
     return dict(snapshot=snapshot,validation=validation,
         unit_binding=dict(receipt_unit_id=unit_id,segmentation_digest=unit['candidate']['manifest']['segmentation_digest'],
             item_identities=list(view['item_ids'])),posting_authority=False,ai_authority=False,

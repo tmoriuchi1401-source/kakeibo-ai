@@ -111,13 +111,18 @@ def add_external_tax(result, facts, categories):
     result = ReceiptResult.model_validate(result.model_dump())
     if (facts.evidence_digest != digest([facts.net, facts.gross, facts.tax, facts.payable,
                                         facts.method, facts.voucher_decision])
-            or facts.method not in {'printed_external_tax','printed_subtotal_tax_bridge'}
+            or facts.method not in {'printed_external_tax','printed_subtotal_tax_bridge','confirmed_net_external_tax'}
             or facts.net + facts.tax != facts.gross):
         raise StateError('settlement_evidence_changed')
     positives = [i for i in result.items if i.amount >= 0 and not re.search(r'外税|消費税|税額', i.name)]
     taxes = [i for i in result.items if re.search(r'外税|消費税|税額', i.name)]
     negatives = sum(i.amount for i in result.items if i.amount < 0)
-    if (sum(i.amount for i in positives) != facts.net or facts.gross + negatives != facts.payable
+    net = sum(i.amount for i in positives)
+    payable = facts.gross + negatives
+    if facts.method == 'confirmed_net_external_tax':
+        net += negatives  # The explicit input names the already-discounted tax base.
+        payable = facts.gross
+    if (net != facts.net or payable != facts.payable
             or result.total != facts.payable):
         raise StateError('settlement_goods_discount_total_conflict')
     pairs = {(i.major_category, i.minor_category) for i in positives}
@@ -132,6 +137,35 @@ def add_external_tax(result, facts, categories):
         major_category=major, minor_category=minor, confidence=min(i.confidence for i in positives),
         note='原本税根拠:'+facts.method+':'+facts.evidence_digest))
     return result
+
+
+def checked_printed_tax(note, net, gross):
+    """PR233's explicit frozen-input clause, shared by existing review paths.
+
+    It is an input statement, never original/owner/posting authority. Missing
+    evidence adds nothing; a malformed or conflicting clause is rejected.
+    """
+    if not isinstance(note, str):raise ValueError('manual_printed_tax_validation_required')
+    if '原本の外税' not in note:return None
+    clauses = re.findall(r'原本の外税[^。\n]*', note)
+    match = re.fullmatch(
+        r'原本の外税：税抜([1-9][0-9]{0,7})円／税率(8|10)%／税額([1-9][0-9]{0,7})円／税込([1-9][0-9]{0,7})円',
+        clauses[0]) if len(clauses) == 1 else None
+    if match is None:raise ValueError('manual_printed_tax_validation_required')
+    base, rate, tax, total = map(int, match.groups())
+    if type(net) is not int or type(gross) is not int or base != net or base * rate // 100 != tax or base + tax != total or total != gross:
+        raise ValueError('manual_printed_tax_validation_required')
+    return dict(net=base, rate=rate, tax=tax, gross=total)
+
+
+def add_printed_tax_input(result, note, categories):
+    """Reuse the existing single-category tax normalizer; retain adjustments."""
+    net = sum(i.amount for i in result.items if not re.search(r'外税|消費税|税額', i.name))
+    value = checked_printed_tax(note, net, result.total)
+    if value is None:return result, None
+    evidence = [value['net'], value['gross'], value['tax'], value['gross'], 'confirmed_net_external_tax', None]
+    facts = SettlementFacts(*evidence[:5], digest(evidence))
+    return add_external_tax(result, facts, categories), value
 
 
 def normalize_readings(readings, texts, categories):
