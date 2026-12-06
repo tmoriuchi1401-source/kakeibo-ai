@@ -119,7 +119,7 @@ function receiptColumnTotals_(e) {
         at(n+7)+'="採用",OR('+at(n+6)+'="",'+at(n+6)+'="指定なし"),'+at(n+3)+'='+at(first+3)+','+at(n+4)+'='+at(first+4)+'))');
     }
     checks.push('('+count.join('+')+')<'+m.max_items);
-    total+='+'+receiptHostedPrintedTaxExtra_(n=>at(n-1),sum,checks,[at(1)+'="PDF明細"',at(98)+'='+JSON.stringify(m.purpose_labels.ACCOUNTING_POST)]);
+    total+='+'+receiptHostedPrintedTaxExtra_(n=>at(n-1),sum,checks,[at(1)+'="PDF明細"',at(98)+'="ACCOUNTING_POST"']);
   }
   const amount=e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())';
   return [total,'=IF('+amount+'="","",'+amount+'-'+at(4)+')'];

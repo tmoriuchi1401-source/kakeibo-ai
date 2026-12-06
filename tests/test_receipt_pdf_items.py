@@ -112,11 +112,38 @@ def test_explicit_tax_obeys_existing_forty_item_capacity_without_mutating_unit(c
     assert unit==before and not db.writes
 
 
-def test_pdf_total_formula_uses_shared_input_clause_with_current_column_identity():
+def test_pdf_total_formula_uses_shared_input_clause_with_current_column_identity(monkeypatch):
+    import re
+    from app import receipt_review_layout as layout
+    from app import receipt_review_purposes as purposes
+    from app.receipt_purpose_owner import make_pdf_case
+    from test_receipt_pdf_review import setup_pdf
     from test_receipt_hosted_connection import script
-    formula,difference,_=script([dict(action='column_formulas',entry=dict(kind='pdf_accounting'))])['outputs'][0]
+    *_,service,_,db,_=setup_pdf(monkeypatch,'pdf_accounting')
+    service.read_categories=db.categories
+    uid=next(uid for page in service.store.load()['pages'].values() for uid in page['units'])
+    entry=make_pdf_case(service,'pdf_accounting',uid)
+    row=layout.expand(purposes.make_row(entry),entry)
+    column=layout.to_column(row,entry)
+    outputs=script([dict(action='column_to',row=row,entry=entry),
+        dict(action='column_from',column=column,entry=entry),
+        dict(action='column_formulas',entry=entry)])['outputs']
+    assert outputs[:2]==[column,row]
+    formula,difference,_=outputs[2]
     assert len(formula)<50000 and 'COLUMN()' in formula and '原本の外税' in formula
-    assert '="商品明細の記帳"' in formula and '="ACCOUNTING_POST"' not in formula
+    # Evaluate the generated purpose predicate, rather than assuming its right
+    # operand has the same representation as the human-readable Sheet cell.
+    guards=re.findall(r'SWITCH\(INDEX\(\$(\d+):\$\1,1,COLUMN\(\)\),(.*?)\)="([^"]+)"',formula)
+    assert len(guards)==1
+    sheet_row,arguments,right=guards[0]
+    pairs=json.loads('['+arguments+']')
+    mapping=dict(zip(pairs[:-1:2],pairs[1:-1:2]));default=pairs[-1]
+    assert mapping=={label:code for code,label in layout.PURPOSE_LABELS.items()} and default==''
+    assert column[int(sheet_row)-1]==layout.PURPOSE_LABELS[entry['purpose']]
+    assert mapping.get(column[int(sheet_row)-1],default)==right
+    for code,label in layout.PURPOSE_LABELS.items():
+        assert (mapping.get(label,default)==right)==(code=='ACCOUNTING_POST')
+    assert mapping.get('unrecognized purpose',default)!=right
     assert 'COLUMN()' in difference
 
 
