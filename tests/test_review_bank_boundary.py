@@ -39,6 +39,28 @@ RECEIPT_DELTA = (
 def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def without_existing_review_delta(path, source):
+    fixed=json.loads((ROOT/'tests/fixtures/receipt_existing_review_shared_delta.json').read_text(encoding='utf-8'))
+    assert fixed['base_git_sha']=='62d65a0c4159af578e62cbab4f031f2739fdb6bd'
+    expected={
+        'app/production_flow.py':('d54723601831ac5d4b26595d4e0bb198605f600b2ef44fe311214bcad205a62e',3),
+        '.github/workflows/kakeibo-production.yml':('41c4d13ccc542a16645749b8032d5edd0d18bc8839df0d47e871c9c4b4c10ac4',4),
+    }
+    delta=fixed['files'][path]
+    assert (delta['base_sha256'],len(delta['blocks']))==expected[path]
+    for block in delta['blocks']:
+        assert source.count(block['after'])==1,'fixed existing review delta changed'
+        source=source.replace(block['after'],block['before'],1)
+    assert sha(source)==delta['base_sha256'],'unreviewed main254 execution change'
+    return source
+
+
+def reviewed_workflow():
+    path='.github/workflows/kakeibo-production.yml'
+    source=without_existing_review_delta(path,(ROOT/path).read_text(encoding='utf-8'))
+    return yaml.load(source,Loader=yaml.BaseLoader)
+
+
 def without_incident_receipt_delta(path,source):
     """Reverse only the fixed receipt-only blocks, then compare the whole file.
 
@@ -46,6 +68,7 @@ def without_incident_receipt_delta(path,source):
     Unknown changes, including inside a declared block, fail this comparison.
     """
     if path=='app/production_flow.py':
+        source=without_existing_review_delta(path,source)
         normal=json.loads((ROOT/'tests/fixtures/receipt_normal_cutover_shared_delta.json').read_text(encoding='utf-8'))
         assert normal['base_git_sha']=='62fe781968be72ec2f54fc3618d7a691e2c452f1'
         assert normal['base_sha256']=='828b9e6ba5f4e73f91b3304c8b58ab434de783f9f5164c121375773398a75e76'
@@ -133,7 +156,7 @@ def test_shared_receipt_delta_keeps_reviewed_bank_and_card_execution_contract():
     source = without_incident_receipt_delta('app/production_flow.py',(ROOT/'app/production_flow.py').read_text(encoding='utf-8'))
     assert sha(without_incident_receipt_delta('app/production_run.py',(ROOT/'app/production_run.py').read_text(encoding='utf-8')))==BASE_CODE['app/production_run.py']
     assert flow_without_receipt_delta(source) == BASE_FLOW_AST
-    workflow = yaml.load((ROOT/'.github/workflows/kakeibo-production.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    workflow = reviewed_workflow()
     assert workflow_without_receipt_delta(workflow) == BASE_WORKFLOW
 
 
@@ -146,7 +169,7 @@ def test_bank_branch_or_shared_source_change_cannot_hide_in_receipt_delta():
 
 
 def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta():
-    value = yaml.load((ROOT/'.github/workflows/kakeibo-production.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+    value = reviewed_workflow()
     value['jobs']['production']['env']['OTHER_FINANCIAL_PERMISSION'] = 'true'
     assert workflow_without_receipt_delta(value) != BASE_WORKFLOW
 
@@ -167,3 +190,16 @@ def test_shared_mutation_cannot_hide_inside_or_outside_fixed_receipt_blocks(path
     source=(ROOT/path).read_text(encoding='utf-8');changed=source.replace(old,new)
     assert changed!=source
     with pytest.raises(AssertionError):without_incident_receipt_delta(path,changed)
+
+
+@pytest.mark.parametrize('path,old,new',[
+    ('app/production_flow.py',"args.scope != 'drive_receipts'","args.scope != 'drive_bank'"),
+    ('app/production_flow.py','prepare_existing_review(prepared,apply=apply)','prepare_existing_review(env,apply=apply)'),
+    ('.github/workflows/kakeibo-production.yml','inputs.review_existing_only != true','inputs.review_existing_only == true'),
+    ('.github/workflows/kakeibo-production.yml','REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}','REVIEW_EXISTING_ONLY: true'),
+    ('.github/workflows/kakeibo-production.yml',"'31 22 * * *'","'31 21 * * *'"),
+])
+def test_existing_review_delta_rejects_scope_owner_and_schedule_mutations(path,old,new):
+    source=(ROOT/path).read_text(encoding='utf-8');changed=source.replace(old,new)
+    assert changed!=source
+    with pytest.raises(AssertionError):without_existing_review_delta(path,changed)
