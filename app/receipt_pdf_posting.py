@@ -63,11 +63,14 @@ def validate_plan(plan):
         and row[7]=='検証済み・未記帳' and json.loads(row[8])==request['result'])
     snapshot=json.loads(row[5]);p.validate_snapshot(snapshot,entry)
     require(digest(snapshot)==row[6]==request['snapshot_digest'] and snapshot['inputs']['action']=='原本と全商品を確認')
-    expected=plan['effect'];view=json.loads(entry['native_snapshot_json'])['items_view']
+    # Financial rows come from the existing materializer, including validated
+    # printed tax. Original item IDs stay fixed separately; post() compares the
+    # complete fresh native effect before creating any intent or native claim.
+    expected=plan['effect']
     require(type(expected) is dict and set(expected)=={'rows_digest','receipt_count','expense_rows','import_count','total'}
         and _hash(expected['rows_digest']) and type(expected['receipt_count']) is type(expected['import_count']) is int
         and expected['receipt_count']==expected['import_count']==1 and type(expected['expense_rows']) is int
-        and 1<=expected['expense_rows']<=MAX_ITEMS and expected['expense_rows']==len(view['item_ids'])
+        and 1<=expected['expense_rows']<=MAX_ITEMS
         and type(expected['total']) is int and 1<=expected['total']<=99999999)
     require(type(snapshot['inputs']['amount']) is int and snapshot['inputs']['amount']==expected['total'])
     return plan
@@ -196,7 +199,7 @@ def prepare(runtime,entry,*,db,observe_financial):
     from .receipt_pdf_review import PDFReviews
     from .pdf_intake_runner import plan as native_plan,ledger_snapshot,ledger_source_id
     from .receipt_plan.planning import check_duplicates
-    from .models import ReceiptResult
+    from .receipt_plan.models import ReceiptResult
     from .receipt_hosted import ReceiptOwner
     from .receipt_hosted_writer import existing_source_owner
     native=runtime.owner.store;ReceiptOwner(native).read();rid=entry['request_id'];frozen=runtime.review.read(rid)
