@@ -174,9 +174,10 @@ def check_intent(value,request,rid):
 
 
 def save_intent(native,rid,intent):
+    from .receipt_storage import encode_root
     value=deepcopy(native.value);value['receipt_hosted_v1']['requests'][rid]['posting']=deepcopy(intent)
     check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid)
-    require(len(encoded(value))<=1000000);native.save(value)
+    require(len(encoded(encode_root(value)))<=1000000);native.save(value)
 
 
 def preflight(native,scope):

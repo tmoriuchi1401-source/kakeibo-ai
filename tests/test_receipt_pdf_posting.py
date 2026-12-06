@@ -189,6 +189,33 @@ def test_changed_normalized_financial_effect_stops_before_intent_or_native_claim
     assert not db.writes and bridge.calls.count('manual_post')==0
 
 
+@pytest.mark.parametrize('active',[False,True])
+def test_existing_storage_preserves_capacity_boundary_and_large_retained_history(monkeypatch,active):
+    from app import receipt_storage as storage
+    from app.receipt_hosted import ReceiptOwner
+    from app.receipt_reimport_production import ReimportStore,encoded
+    values,args=financial_args(monkeypatch);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    old=runtime.owner.store;root=deepcopy(old.value)
+    if active:root[storage.MARKER]=dict(schema=storage.SCHEMA)
+    root['retained_synthetic_history']='x'*(950000-len(encoded(root)))
+    old.transport.payload=encoded(storage.encode_root(root))
+    current=ReimportStore(old.transport,old.expected_digest,old.spreadsheet_id)
+    runtime.owner=ReceiptOwner(current)
+    assert len(encoded(current.value))<1000000 and len(current.payload)<1000000
+    if not active:
+        before=current.payload
+        with pytest.raises(StateError,match='receipt_pdf_posting_changed'):posting.post(runtime,scope,**args)
+        assert current.payload==before and current.value==root and not db.writes
+        return
+    assert posting.post(runtime,scope,**args)['written']==1
+    assert len(encoded(current.value))>1000000 and len(current.payload)<1000000
+    assert current.value['retained_synthetic_history']==root['retained_synthetic_history']
+    assert encoded(storage.decode_root(json.loads(current.payload)))==encoded(current.value)
+    assert runtime.owner.read()['requests'][entry['request_id']]['posting']['phase']=='complete'
+    assert bridge.calls.count('claim')==1 and len(db.writes)==3
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+
+
 def test_real_column_rpc_native_cas_and_materializer_preserve_zero_result_and_uuid(monkeypatch):
     values,args=financial_args(monkeypatch);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     native=runtime.owner.store;rid=entry['request_id'];before=deepcopy(native.value)
