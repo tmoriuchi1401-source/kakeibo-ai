@@ -64,7 +64,7 @@ class ColumnScriptReview(ScriptReview):
         col=self.state['column_grid'][0].index(entry['case_id'])
         column=[r[col] if len(r)>col else '' for r in self.state['column_grid']]
         row=layout.from_column(column,entry)
-        for key,value in (values or {}).items():row[purpose.COLUMNS[key]]=value
+        for key,value in (values or {}).items():row[7 if key=='memo' else purpose.COLUMNS[key]]=value
         for i,value in (items or {}).items():
             at=layout.item_offset(i);row[at:at+9]=value
         row[8]='register:'+entry['request_id']

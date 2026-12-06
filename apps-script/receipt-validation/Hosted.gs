@@ -575,6 +575,13 @@ function receiptHostedPostColumnPDF_(command) {
   receiptHostedTrace_(action,'after_lock');return answer;
 }
 
+function receiptHostedPrintedTaxExtra_(at,sum,checks,prefix) {
+  const pattern='原本の外税：税抜([1-9][0-9]{0,7})円／税率(8|10)%／税額([1-9][0-9]{0,7})円／税込([1-9][0-9]{0,7})円';
+  return 'IFERROR(LET(memo,'+at(8)+',clause,REGEXEXTRACT(memo,"原本の外税[^。\\n]*"),parts,REGEXEXTRACT(clause,"^'+pattern+'$"),'+
+    'net,VALUE(INDEX(parts,1,1)),rate,VALUE(INDEX(parts,1,2)),tax,VALUE(INDEX(parts,1,3)),gross,VALUE(INDEX(parts,1,4)),'+
+    'IF(AND('+prefix.join(',')+',LEN(memo)-LEN(SUBSTITUTE(memo,"原本の外税",""))=LEN("原本の外税"),'+
+    checks.join(',')+',('+sum+')=net,ROUNDDOWN(net*rate/100,0)=tax,net+tax=gross,'+at(102)+'=gross),tax,0)),0)';
+}
 function receiptHostedManualTotalFormulas_(at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())') {
   const sum=Array.from({length:8},(_,i)=>'IF(AND('+at(10+i*9)+'<>"",'+at(17+i*9)+'="採用"),'+at(12+i*9)+',0)').join('+');
   const checks=[];
@@ -583,11 +590,7 @@ function receiptHostedManualTotalFormulas_(at=n=>'INDEX('+receiptReviewColumn_(n
     checks.push(at(n)+'<>""','ISNUMBER('+a+')',a+'>0','MOD('+a+',1)=0',at(n+5)+'="商品"',at(n+7)+'="採用"',
       'OR('+at(n+6)+'="",'+at(n+6)+'="指定なし")',at(n+3)+'='+at(13),at(n+4)+'='+at(14));
   }
-  const pattern='原本の外税：税抜([1-9][0-9]{0,7})円／税率(8|10)%／税額([1-9][0-9]{0,7})円／税込([1-9][0-9]{0,7})円';
-  const extra='IFERROR(LET(memo,'+at(8)+',clause,REGEXEXTRACT(memo,"原本の外税[^。\\n]*"),parts,REGEXEXTRACT(clause,"^'+pattern+'$"),'+
-    'net,VALUE(INDEX(parts,1,1)),rate,VALUE(INDEX(parts,1,2)),tax,VALUE(INDEX(parts,1,3)),gross,VALUE(INDEX(parts,1,4)),'+
-    'IF(AND('+at(111)+'="一般（非医療）",'+at(97)+'="税別",LEN(memo)-LEN(SUBSTITUTE(memo,"原本の外税",""))=LEN("原本の外税"),'+
-    checks.join(',')+',('+sum+')=net,ROUNDDOWN(net*rate/100,0)=tax,net+tax=gross,'+at(102)+'=gross),tax,0)),0)';
+  const extra=receiptHostedPrintedTaxExtra_(at,sum,checks,[at(111)+'="一般（非医療）"',at(97)+'="税別"']);
   return ['='+sum+'+'+extra,'='+at(102)+'-'+at(5)];
 }
 

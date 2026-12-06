@@ -109,6 +109,18 @@ function receiptColumnTotals_(e) {
     });
     total+='+'+'IF(AND('+empty.join(',')+'),('+legacy+')-('+oldSum+'),0)';
   }
+  if(e.kind==='pdf_accounting') {
+    const first=receiptColumnOffset_(0),checks=[at(first+3)+'<>""',at(first+4)+'<>""'],count=[];
+    for(let i=0;i<m.max_items;i++) {
+      const n=receiptColumnOffset_(i),a=at(n+2),blank=Array.from({length:8},(_,j)=>at(n+j)+'=""');
+      count.push('IF('+at(n)+'<>"",1,0)');
+      checks.push('OR(AND('+blank.join(',')+'),AND('+at(n)+'<>"",ISNUMBER('+a+'),MOD('+a+',1)=0,'+
+        'OR(AND('+at(n+5)+'="商品",'+a+'>=0),AND('+at(n+5)+'="値引き",'+a+'<0)),'+
+        at(n+7)+'="採用",OR('+at(n+6)+'="",'+at(n+6)+'="指定なし"),'+at(n+3)+'='+at(first+3)+','+at(n+4)+'='+at(first+4)+'))');
+    }
+    checks.push('('+count.join('+')+')<'+m.max_items);
+    total+='+'+receiptHostedPrintedTaxExtra_(n=>at(n-1),sum,checks,[at(1)+'="PDF明細"',at(98)+'='+JSON.stringify(m.purpose_labels.ACCOUNTING_POST)]);
+  }
   const amount=e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())';
   return [total,'=IF('+amount+'="","",'+amount+'-'+at(4)+')'];
 }

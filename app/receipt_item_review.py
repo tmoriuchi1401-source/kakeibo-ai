@@ -146,7 +146,7 @@ def evaluate(record,current,categories,*,confirmation=None):
     validate(record);base=record['legacy'];issues=base['hard_issues'][:];missing=[];provenance={}
     review='review_evidence' in record
     from .receipt_item_confirmation import covers,RESOLVABLE,CHOICES
-    confirmed=review and covers(confirmation,record,current)
+    bound=covers(confirmation,record,current);confirmed=review and bound
     if confirmed:issues=[i for i in issues if i not in RESOLVABLE]
     keys=set(FIELDS)|{'items','action'}|({'structure_confirmation'} if review else set())
     if set(current)!=keys or current['action'] not in ACTIONS or (review and current['structure_confirmation'] not in CHOICES):
@@ -167,10 +167,10 @@ def evaluate(record,current,categories,*,confirmation=None):
         else:optional[field]=value
     incoming=current['items']
     if not isinstance(incoming,list) or len(incoming)!=len(record['items']):raise StateError('item_review_item_count_changed')
-    category_sources={};item_sources={};pairs={};seen=set();changed=False
+    category_sources={};item_sources={};pairs={};seen=set();changed=False;quantity_changed=False;external_tax=None
     for original,item,out in zip(record['items'],incoming,parsed['items']):
         editable={'category','name','amount'} if review else {'category'}
-        if (set(item)!=set(original) or any(item[k]!=original[k] for k in original if k not in editable)
+        if (set(item) not in (set(original),set(original)|{'quantity'}) or any(item[k]!=original[k] for k in original if k not in editable)
                 or item['item_id'] in seen):raise StateError('item_review_item_identity_changed')
         if (not isinstance(item['name'],str) or not item['name'].strip() or len(item['name'])>200
                 or type(item['amount']) is not int or abs(item['amount'])>99999999
@@ -180,6 +180,11 @@ def evaluate(record,current,categories,*,confirmation=None):
         altered=any(item[k]!=original[k] for k in ('name','amount'));changed=changed or altered
         item_sources[item['item_id']]={k:'human_override' if item[k]!=original[k] else 'gemini' for k in ('name','amount')}
         out.update(name=item['name'],amount=item['amount'])
+        if 'quantity' in item:
+            from .receipt_sheet_cells import receipt_quantity
+            quantity=receipt_quantity(item['quantity']);altered=quantity!=out['quantity']
+            quantity_changed=quantity_changed or altered;out['quantity']=quantity
+            item_sources[item['item_id']]['quantity']='human_override' if altered else 'gemini'
         seen.add(item['item_id']);value=item['category'];pair=tuple(str(value).split('｜'))
         category_sources[item['item_id']]=('missing' if value=='' else 'human' if
             item['item_id'] in record.get('rule_evidence',{}) and value==original['category'] else 'gemini' if value==original['category'] and
@@ -190,6 +195,7 @@ def evaluate(record,current,categories,*,confirmation=None):
             'category_source='+category_sources[item['item_id']]]))
     if review and not confirmed and (changed or record['review_evidence']['full_structure_confirmation_required']):
         issues.append('human_structure_confirmation_required')
+    if quantity_changed and not bound:issues.append('human_structure_confirmation_required')
     # Net item discounts are already reflected in printed amounts. Do not add
     # them twice. Standalone adjustments are retained with their printed sign.
     # For mixed product categories an unallocated global tax/discount is held;
@@ -206,6 +212,10 @@ def evaluate(record,current,categories,*,confirmation=None):
         parsed.update(date=day,total=amount,merchant=optional.get('merchant',''),
                       payment_method=optional.get('payment',''),note=optional.get('memo',''))
         result=ReceiptResult.model_validate(parsed)
+        from .receipt_settlement import add_printed_tax_input
+        try:result,external_tax=add_printed_tax_input(result,optional.get('memo',''),categories)
+        except (ValueError,StateError) as error:issues.append(str(error))
+        if external_tax and not bound:issues.append('human_structure_confirmation_required')
         _,validation=validate_receipt_result(result,categories);issues.extend(validation)
         if result.transaction_kind!='purchase':issues.append('transaction_kind_review')
         parsed=result.model_dump()
@@ -217,7 +227,8 @@ def evaluate(record,current,categories,*,confirmation=None):
     return {'status':status,'required_fields_complete':not missing,'missing_required':missing,
         'issues':issues,'parsed':parsed if not missing else None,'provenance':provenance,
         'item_category_provenance':category_sources,'item_field_provenance':item_sources,
-        'item_sum':sum(i['amount'] for i in incoming),
+        'item_sum':sum(i['amount'] for i in parsed['items']) if not missing else sum(i['amount'] for i in incoming),
+        **({'external_tax':external_tax} if external_tax else {}),
         'posting_authority':False,**FLAGS}
 
 

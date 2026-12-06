@@ -15,6 +15,42 @@ BELC = '小計6点 3,285\n税込金額合計 3,547\n買物袋持参割 -2\nポ�
 CAT = [('食費','外食'), ('食費','食料品'), ('日用品','洗剤')]
 
 
+@pytest.mark.parametrize('amounts,rate,tax',[( (500,500),8,80),((580,435,-15),10,100),((180,828,-8),8,80)])
+def test_shared_printed_tax_input_keeps_discount_and_is_idempotent(amounts,rate,tax):
+    from app.receipt_settlement import add_printed_tax_input
+    net=sum(amounts);gross=net+tax;raw=receipt(amounts,gross);before=raw.model_dump()
+    note=f'原本の外税：税抜{net}円／税率{rate}%／税額{tax}円／税込{gross}円'
+    fixed,value=add_printed_tax_input(raw,note,CAT)
+    assert value==dict(net=net,rate=rate,tax=tax,gross=gross)
+    assert [i.amount for i in fixed.items]==[*amounts,tax] and raw.model_dump()==before
+    assert add_printed_tax_input(fixed,note,CAT)[0]==fixed
+
+
+@pytest.mark.parametrize('note',[
+    '', '差額80円', '原本の外税：税抜1000円／税率8%／税額81円／税込1081円',
+    '原本の外税：税抜1000円／税率10%／税額80円／税込1080円',
+    '原本の外税：税抜1000円／税率8%／税額80円／税込1080円。原本の外税：未確認',
+    '原本の外税：税抜999円／税率8%／税額79円／税込1078円'])
+def test_shared_tax_input_never_infers_a_balancing_amount(note):
+    from app.receipt_settlement import add_printed_tax_input
+    raw=receipt((500,500),1080);before=raw.model_dump()
+    if '原本の外税' in note:
+        with pytest.raises(ValueError):add_printed_tax_input(raw,note,CAT)
+    else:
+        result,value=add_printed_tax_input(raw,note,CAT)
+        assert result==raw and value is None and len(result.items)==2
+    assert raw.model_dump()==before
+
+
+def test_explicit_tax_input_keeps_category_allocation_and_existing_tax_conflict_guards():
+    from app.receipt_settlement import add_printed_tax_input
+    note='原本の外税：税抜1000円／税率8%／税額80円／税込1080円'
+    mixed=receipt((500,500),1080,pairs=[('食費','外食'),('日用品','洗剤')])
+    with pytest.raises(StateError,match='category_allocation_required'):add_printed_tax_input(mixed,note,CAT)
+    conflicting=receipt((500,500,79),1080);conflicting.items[-1].name='外税'
+    with pytest.raises(StateError,match='existing_tax_conflict'):add_printed_tax_input(conflicting,note,CAT)
+
+
 def receipt(amounts=(469,546), total=1096, pairs=None):
     return ReceiptResult.model_validate({'date':'2026-10-01','merchant':'synthetic店',
         'transaction_kind':'purchase','total':total,'payment_method':'','note':'',

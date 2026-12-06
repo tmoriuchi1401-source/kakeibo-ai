@@ -14,7 +14,7 @@ from test_receipt_column_layout import ColumnScriptReview
 from test_receipt_hosted_connection import hosted
 
 
-def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None):
+def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None,edits=None):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta=setup_pdf(monkeypatch,'pdf_accounting',item_count=count)
     # The old in-memory fixture predates owner-bound manifests. Retain its
     # actual store validator/digest instead of mocking that production check.
@@ -45,7 +45,8 @@ def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None):
     runtime.review=bridge
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
     entry=make_pdf_case(service,'pdf_accounting',uid);runtime.stage_native(entry)
-    bridge.register_case(entry,dict(action='原本と全商品を確認'))
+    values,items=edits(entry) if edits else ({},{})
+    bridge.register_case(entry,dict(action='原本と全商品を確認',**values),items)
     class Session:
         def post(self,url,**kwargs):
             assert kwargs['allow_redirects'] is False and kwargs['json']['function']=='receiptHostedBackend'
@@ -57,6 +58,43 @@ def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None):
     port.binding=dict(binding,deployment_id=port.deployment_id)
     runtime.review=port
     return runtime,bridge,entry,service,db,accounting,ai,parent
+
+
+def test_registered_quantity_and_explicit_external_tax_use_existing_validator_without_writes(monkeypatch):
+    def edits(entry):
+        cells=json.loads(entry['native_snapshot_json'])['items_view']['cells'][:9]
+        cells[1]=2
+        return dict(amount=4104,memo='原本の外税：税抜3800円／税率8%／税額304円／税込4104円'),{0:cells}
+    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,38,require_structure=True,edits=edits)
+    before=deepcopy((service.store.load(),db.data,parent.value));frozen=runtime.review.read(entry['request_id'])['row'][:7]
+    assert service.validate(json.loads(frozen[5]),entry)['state']=='保留'
+    result=runtime.register(entry['request_id'])
+    assert result['state']=='検証済み・未記帳' and result['issues']==[] and result['financial_write_count']==0
+    from app.receipt_registered_pdf import validate
+    row=runtime.review.read(entry['request_id'])['row'];proposal=validate(runtime,entry['request_id'],entry,row)['native_proposal']
+    assert len(proposal['snapshot']['items'])==38
+    assert proposal['snapshot']['items'][0]['quantity']==2
+    assert proposal['validation']['item_sum']==4104
+    assert len(proposal['validation']['parsed']['items'])==39
+    assert proposal['validation']['parsed']['items'][-1]['amount']==304
+    assert proposal['unit_binding']['item_identities']==json.loads(entry['native_snapshot_json'])['items_view']['item_ids']
+    from app.receipt_item_confirmation import ConfirmedItems
+    from app.receipt_pdf_items import to_native_snapshot
+    proof=ConfirmedItems(**proposal['registration_evidence']['confirmation'])
+    unit=next(u for page in service.store.load()['pages'].values() for u in page['units'].values())
+    view=json.loads(entry['native_snapshot_json'])['items_view']
+    inputs=deepcopy(json.loads(frozen[5])['inputs'])
+    for field in ('quantity','memo'):
+        changed=deepcopy(inputs)
+        if field=='quantity':changed['items'][1]=3
+        else:changed['note']+='。変更後のメモ'
+        with pytest.raises(StateError,match='registered_confirmation_changed'):
+            to_native_snapshot(view['unit_id'],unit,view['digest'],changed,db.categories(),confirmation=proof)
+    assert runtime.review.read(entry['request_id'])['row'][:7]==frozen
+    assert (service.store.load(),db.data,parent.value)==before
+    assert not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('claim')==bridge.calls.count('finish')==1
+    with pytest.raises(StateError,match='registration_binding'):runtime.register(entry['request_id'])
 
 
 @pytest.mark.parametrize('count',[1,8,9,38,40])
