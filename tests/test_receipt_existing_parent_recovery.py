@@ -6,19 +6,19 @@ from unittest.mock import Mock
 
 import pytest
 
-from app import receipt_existing_parent_recovery as r,receipt_normal_cutover as cut
+from app import receipt_existing_parent_recovery as r
 from app.drive_run_state import StateBinding,StateError
 from app.page_receipt_model import digest
 from app.production_ledger import ProductionLedger,initial_ledger
 from app.receipt_reimport_production import ReimportStore,encoded
 from app.receipt_storage import encode_root,MARKER,SCHEMA
 from test_receipt_reimport_production import MemoryTransport
-from test_receipt_normal_cutover import rig
+from test_receipt_normal_scope import rig
 
 
 def fixture(monkeypatch):
-    native,config,settings,args,_,_,_,ai,_,db,_,_=rig(monkeypatch)
-    cut.cutover(native,config,settings,**args)
+    runtime,_,ai,_,db,_,_,_,_=rig(monkeypatch)
+    native=runtime.owner.store
     whole=deepcopy(native.value);whole[MARKER]=dict(schema=SCHEMA)
     transport=MemoryTransport(encoded(encode_root(whole)))
     native=ReimportStore(transport,native.expected_digest,native.spreadsheet_id)
