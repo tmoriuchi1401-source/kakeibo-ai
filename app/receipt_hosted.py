@@ -498,20 +498,22 @@ class HostedReceiptPipeline:
             self.owner.save(state)
         return result
 
-    def process_pending(self):
+    def process_pending(self, *, stage_sources=True):
+        if type(stage_sources) is not bool:
+            raise StateError('receipt_hosted_pending_invalid')
         state = self.owner.read()
         from .receipt_intake_application import stage_followups
-        self.last_staged_count = stage_followups(self)
+        self.last_staged_count = stage_followups(self) if stage_sources else 0
         if self.history_selection is not None:
             selected=self.stage_history_correction(self.history_selection)
             self.last_staged_count+=int(selected.get('status')=='needs_review')
         state=self.owner.read()
-        if 'review_only_plan' in state:
+        if stage_sources and 'review_only_plan' in state:
             from .receipt_purpose_owner import stage_review_only_plan
             self.last_staged_count = stage_review_only_plan(self)
         from .receipt_purpose_owner import NativePurposeServices
         from .receipt_shared_sources import SharedSourceBindings
-        bound=self.purpose_services._get('sources') if type(self.purpose_services) is NativePurposeServices else None
+        bound=self.purpose_services._get('sources') if stage_sources and type(self.purpose_services) is NativePurposeServices else None
         if type(bound) is SharedSourceBindings and bound.stage_enabled:
             from .receipt_native_migration import stage_bound
             self.last_staged_count+=stage_bound(self,bound)

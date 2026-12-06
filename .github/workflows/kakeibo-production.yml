@@ -90,6 +90,11 @@ on:
         type: choice
         options: ['1', '2', '3']
         default: '1'
+      review_existing_only:
+        description: Existing unified review only, no inbox/AI/source actions; separate activation approval required
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -221,7 +226,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Install existing OCR runtime
-        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '31 22 * * *') || (github.event_name != 'schedule' && (inputs.scope == 'all' || inputs.scope == 'receipts' || inputs.scope == 'drive_receipts' || inputs.scope == 'receipt_reimport' || inputs.scope == 'receipt_confirmation')) }}
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '31 22 * * *') || (github.event_name != 'schedule' && inputs.review_existing_only != true && (inputs.scope == 'all' || inputs.scope == 'receipts' || inputs.scope == 'drive_receipts' || inputs.scope == 'receipt_reimport' || inputs.scope == 'receipt_confirmation')) }}
         run: |
           pip install -r requirements-local-ocr.txt
           sudo apt-get update
@@ -246,6 +251,7 @@ jobs:
           RECEIPT_MANIFEST: ${{ inputs.receipt_manifest }}
           RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}
           RECEIPT_LIMIT: ${{ inputs.receipt_limit || '1' }}
+          REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}
         run: |
           set -euo pipefail
           mode=preview
@@ -262,6 +268,7 @@ jobs:
             args+=(--scope "$scope")
           else
             args+=(--scope "$MANUAL_SCOPE")
+            if [[ "$REVIEW_EXISTING_ONLY" == true ]]; then args+=(--review-existing-only); fi
             args+=(--canary-source "$CANARY_SOURCE")
             if [[ "$PROJECTION_BOOTSTRAP" == true ]]; then args+=(--projection-bootstrap); fi
             if [[ "$MANUAL_SCOPE" == receipt_reimport ]]; then
