@@ -1,8 +1,10 @@
 """Native-purpose review using the SAME receipt owner and ScriptLock ledger.
 
-Native validation and separately configured ordinary image kind narrowing use
-the existing owner. No native financial apply, source action, AI, new authority
-issuer or persistence service is provided. Default behavior is validation only.
+Native validation and separately configured purpose completion use the existing
+owner, validators and native writers. Default behavior is validation only;
+normal financial completion requires both explicit native composition and the
+existing financial authority. No source action, AI or new authority issuer is
+provided by this adapter.
 Draft intake/registration claims use the existing Google receipt-owner requests;
 native financial/source ownership stays in each existing native subsystem.
 """
@@ -115,6 +117,8 @@ def check_request(value, rid=None):
             from .receipt_correction_posting import check_intent
         elif posting.get('schema')=='receipt-medical-posting-intent-v1':
             from .receipt_medical_posting import check_intent
+        elif posting.get('schema')=='receipt-normal-pdf-posting-intent-v1':
+            from .receipt_normal_pdf_posting import check_intent
         elif posting.get('schema')=='receipt-pdf-posting-intent-v1':
             from .receipt_pdf_posting import check_intent
         else:
@@ -566,6 +570,10 @@ def register(runtime, rid, state, frozen):
     if (entry['kind']=='medical' and not result['issues'] and runtime.native_apply
             and state['financial_write_enabled'] is True):
         from .receipt_medical_posting import post_claimed
+        return post_claimed(runtime,rid,state,entry,claimed,result,validation)
+    if (entry['kind']=='pdf_accounting' and not result['issues'] and runtime.native_apply
+            and state['financial_write_enabled'] is True):
+        from .receipt_normal_pdf_posting import post_claimed
         return post_claimed(runtime,rid,state,entry,claimed,result,validation)
     finished=runtime.review.finish(rid,claimed,result)
     if (finished[:7]!=row[:7] or finished[7]!=result['state'] or json.loads(finished[8])!=result
