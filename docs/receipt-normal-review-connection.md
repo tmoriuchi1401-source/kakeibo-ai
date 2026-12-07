@@ -261,26 +261,3 @@ CLIの実client準備から親の失敗集計までを合成回帰で通し、�
 stderrを公開しないことを確認する。診断はリトライや金融/復旧権限ではない。
 合成CIは実Google認証の有効性を保証しない。本番反映後の新しいGET-only診断と、
 実定期成功の確認は別工程として保持する。旧run・旧金融attemptを再送しない。
-
-## PDFページ種類回答のnative保存接続（隔離実装・既定OFF）
-
-`review_pdf_metadata_application`（schema `receipt-pdf-metadata-application-v1` と
-承認参照）を既存owner設定へ明示した場合だけ、同じ確認タブの登録1回を既存PDF registryへ
-接続する。既存owner、ScriptLock、共通Actions親、原本ID/hash/versionと共有参照の照合、
-既存registryの強いIf-Match・読戻しを用い、新しいUI・認証・writer・AI許可は作らない。
-本番設定には追加しておらず、配備・有効化・実データ書込みは別承認を要する。
-
-空の未解析・未所有ページの種類変更に限り、human_page_kind・authority_revision・
-review_identityの3属性だけを保存する。自動privacy判定、原本・ページID、全履歴は保持し、
-医療・給与・明確な機微情報を一般へ変更しない。一般回答でもUNKNOWNのAI gateは解除せず、
-種類保存から解析・記帳・原本操作・医療入力の自動初期生成へ進まない。
-
-解析・Unit・金融履歴があるページの種類変更は保留する。同じ種類の再確認では全nativeを
-保持し、registryのgenerationも増やさない。未完了intent・UNKNOWNは再確認で解除しない。
-固定共有参照が旧snapshotを指す場合、変更後の参照対応が未解決なので種類変更は保留し、
-固定参照・原本版条件を自動更新しない。これは現存する共有PDF全用途の完成を意味しない。
-
-適用intentを既存Root要求へ保存した後、nativeを最大1回更新し、独立読戻し後に同じ案件へ
-「検証済み・未記帳」を返す。応答不明はstartedを残して再送しない。次の通常巡回は、完了した
-typed intentの厳密な保存後像に一致する種類確認だけを再投影せず保持する。別のnative差分は
-保留し、Unitの再生成・旧要求の再登録は行わない。構造確認の複数ページ結合は未接続である。

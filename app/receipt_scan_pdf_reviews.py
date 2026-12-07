@@ -80,8 +80,6 @@ class UnifiedPDFProjection:
                 and runtime.source_owner_check is not None and runtime.source_owner_check(source) is False)
             runtime._fresh(source);runtime.purpose_services.observe(entry)
             if previous:
-                from .receipt_pdf_metadata_application import completed_projection
-                if completed_projection(entry,previous,native):continue
                 require(all(r.get('native_ref')==entry['native_ref'] and r.get('kind')==kind for r in previous))
                 continue
             entries.append(entry)
