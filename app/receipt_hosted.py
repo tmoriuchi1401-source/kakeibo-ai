@@ -132,7 +132,7 @@ class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
                  legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None,
-                 history_selection=None):
+                 history_selection=None,pdf_metadata_application=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -149,6 +149,8 @@ class HostedReceiptPipeline:
         self.source_owner_check = source_owner_check
         from .receipt_intake_application import checked_config
         self.intake_application=checked_config(intake_application) if intake_application is not None else None
+        from .receipt_pdf_metadata_application import checked_config as checked_pdf_metadata
+        self.pdf_metadata_application=checked_pdf_metadata(pdf_metadata_application) if pdf_metadata_application is not None else None
         self.last_staged_count = 0
         self.history_selection = history_selection
 
@@ -694,6 +696,7 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
         purposes=open_services(settings,store,verify,env)
     from .receipt_hosted_writer import existing_source_owner
     from .receipt_intake_application import configuration as intake_application_configuration
+    from .receipt_pdf_metadata_application import configuration as pdf_metadata_configuration
     from .daily_history_correction import open_selection
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
@@ -701,4 +704,5 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
                                  legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
                                  intake_application=intake_application_configuration(env),
-                                 history_selection=open_selection(pipeline.db,purposes,env))
+                                 history_selection=open_selection(pipeline.db,purposes,env),
+                                 pdf_metadata_application=pdf_metadata_configuration(env))

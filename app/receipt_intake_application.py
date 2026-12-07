@@ -178,6 +178,7 @@ def stage_followups(runtime,*,case_pacer=None):
     for rid,request in list(state['requests'].items()):
         record=request.get('application')
         if record is None:continue
+        if record.get('schema')!=SCHEMA:continue  # Other typed applications have no medical handoff.
         check_intent(record,request,rid);ref=record['followup_ref']
         if ref is None:continue
         existing=[r for r in runtime.owner.store.value['receipt_hosted_v1']['requests'].values() if r.get('native_ref')==ref]

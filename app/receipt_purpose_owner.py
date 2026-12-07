@@ -107,7 +107,10 @@ def stage_review_only_plan(runtime):
 def check_request(value, rid=None):
     application=value.get('application') if type(value) is dict else None
     if application is not None:
-        from .receipt_intake_application import check_intent as check_application
+        if application.get('schema')=='receipt-pdf-metadata-application-v1':
+            from .receipt_pdf_metadata_application import check_intent as check_application
+        else:
+            from .receipt_intake_application import check_intent as check_application
         check_application(application,value,rid)
         value={k:v for k,v in value.items() if k!='application'}
     posting = value.get('posting') if type(value) is dict else None
@@ -527,6 +530,9 @@ def register(runtime, rid, state, frozen):
         runtime.purpose_services.observe(entry)
         from .receipt_intake_application import prepare as prepare_intake_application
         application=prepare_intake_application(runtime,rid,entry,claimed,validation)
+        if application is None:
+            from .receipt_pdf_metadata_application import prepare as prepare_pdf_metadata
+            application=prepare_pdf_metadata(runtime,rid,entry,claimed,validation)
         result=dict(state=validation['state'],issues=validation['issues'])
     except StateError as error:
         if str(error) not in {'review_purpose_native_snapshot_changed','review_purpose_native_source_changed',
@@ -555,7 +561,10 @@ def register(runtime, rid, state, frozen):
         publish_unknown(runtime,rid,entry,row,claimed)
         raise
     if not result['issues'] and application is not None:
-        from .receipt_intake_application import apply as apply_intake_application,context as intake_application_context
+        if application['schema']=='receipt-pdf-metadata-application-v1':
+            from .receipt_pdf_metadata_application import apply as apply_intake_application,context as intake_application_context
+        else:
+            from .receipt_intake_application import apply as apply_intake_application,context as intake_application_context
         try:
             apply_intake_application(runtime,rid,state,application)
             intake_application_context(runtime,entry,claimed)
