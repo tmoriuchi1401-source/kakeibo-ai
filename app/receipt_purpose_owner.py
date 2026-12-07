@@ -113,6 +113,8 @@ def check_request(value, rid=None):
         if value.get('state') != 'complete':raise StateError('review_purpose_owner_request_invalid')
         if posting.get('schema')=='receipt-correction-posting-intent-v1':
             from .receipt_correction_posting import check_intent
+        elif posting.get('schema')=='receipt-medical-posting-intent-v1':
+            from .receipt_medical_posting import check_intent
         elif posting.get('schema')=='receipt-pdf-posting-intent-v1':
             from .receipt_pdf_posting import check_intent
         else:
@@ -359,7 +361,8 @@ def make_legacy_hold(case):
 def open_services(settings, store, verify, env, *, read_pacer=None,financial_db=None):
     """Existing bindings; readers stay read-only unless composed for normal apply.
 
-    The explicit financial DB is used only by the existing correction service.
+    The explicit financial DB is used by the existing correction and manual
+    Medical services. Their registered owner intents guard every native write.
     Callers still need the Root setting and private parent before any effect.
     """
     from .google_clients import read_only_sheets_service
@@ -404,7 +407,7 @@ def open_services(settings, store, verify, env, *, read_pacer=None,financial_db=
             from .receipt_shared_sources import open_existing
             cached['sources']=open_existing(env,settings)
         return cached['sources']
-    factories={'medical':lambda:ReceiptConfirmation(store,db(),verify),'legacy':legacy,'sources':sources}
+    factories={'medical':lambda:ReceiptConfirmation(store,financial_db if financial_db is not None else db(),verify),'legacy':legacy,'sources':sources}
     def intake():
         from .receipt_intake_review import IntakeReviews
         return IntakeReviews(ReceiptConfirmation(store,db(),verify),shared_sources=sources())
@@ -559,6 +562,10 @@ def register(runtime, rid, state, frozen):
     if (entry['kind']=='correction' and not result['issues'] and runtime.native_apply
             and state['financial_write_enabled'] is True):
         from .receipt_correction_posting import post_claimed
+        return post_claimed(runtime,rid,state,entry,claimed,result,validation)
+    if (entry['kind']=='medical' and not result['issues'] and runtime.native_apply
+            and state['financial_write_enabled'] is True):
+        from .receipt_medical_posting import post_claimed
         return post_claimed(runtime,rid,state,entry,claimed,result,validation)
     finished=runtime.review.finish(rid,claimed,result)
     if (finished[:7]!=row[:7] or finished[7]!=result['state'] or json.loads(finished[8])!=result
