@@ -126,6 +126,79 @@ def financial_args(monkeypatch,count=38,*,edits=None):
     return values,args
 
 
+def closed_intake(runtime,entry,db):
+    from app.receipt_confirmation import ReceiptConfirmation,review_id
+    source={k:entry['source'][k] for k in ['source_id','version','sha256','mime_type']}
+    source['version']='1' if source['version']!='1' else '2'
+    old=ReceiptConfirmation(runtime.owner.store,db,lambda *_:pytest.fail('no original or source action'))
+    gate=SimpleNamespace(classification='sensitive_unknown',reason_code='ocr_or_text_extraction_failed',extraction_status='pdf_page_limit_exceeded')
+    old.observe_intake_hold(source,'synthetic-old-intake-folder',gate)
+    old.finish_intake_scan([])
+    key=review_id('intake',source)
+    assert old.items[key]['status']=='closed_machine'
+    return key,deepcopy(old.items[key])
+
+
+def test_registered_pdf_preserves_closed_kind_history_and_uses_only_existing_unit_writer(monkeypatch):
+    values,args=financial_args(monkeypatch,1)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    key,before=closed_intake(runtime,entry,db)
+    assert before['source']['version']!=entry['source']['version']
+    assert posting.post(runtime,scope,**args)['written']==1
+    assert runtime.owner.store.value['confirmation_items'][key]==before
+    assert before['gate']['classification']=='sensitive_unknown'
+    assert len(db.data['支出明細'])==1 and len(db.writes)==3
+    assert not runtime.owner.read()['financial_write_enabled'] and bridge.calls.count('claim')==1
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert len(db.writes)==3
+
+
+def test_closed_metadata_does_not_admit_pending_unknown_medical_or_financial_history(monkeypatch):
+    from app.receipt_confirmation import review_id
+    values,args=financial_args(monkeypatch,1)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    key,closed=closed_intake(runtime,entry,db);native=runtime.owner.store
+    for change in ['waiting','pending','applied','superseded','medical','input','intent','error','different_reason','wrong_key','other_source_same_bytes','medical_gate','payroll_gate']:
+        item=deepcopy(closed);target_key=key
+        if change in {'waiting','pending','applied','superseded'}:item['status']=change
+        elif change=='medical':item['kind']='medical'
+        elif change=='input':item['inputs'][7]='一般の買物'
+        elif change in {'intent','error'}:item[change]='synthetic-started-or-unknown-evidence'
+        elif change=='different_reason':item['reason']='Synthetic different closure'
+        elif change=='wrong_key':target_key='synthetic-unbound-key'
+        elif change=='other_source_same_bytes':
+            item['source']['source_id']='synthetic-different-original';target_key=review_id('intake',item['source'])
+        else:item['gate']['classification']='medical' if change=='medical_gate' else 'payroll'
+        value=deepcopy(native.value);value['confirmation_items'].pop(key,None);value['confirmation_items']={target_key:item}
+        native.save(value);before=native.payload
+        with pytest.raises(StateError):posting.preflight(native,scope)
+        assert native.payload==before and not db.writes
+    assert bridge.calls.count('manual_post')==0
+
+
+def test_closed_intake_cannot_replace_legacy_or_hosted_financial_ownership(monkeypatch):
+    from app.receipt_reimport_production import digest as manifest_digest
+    values,args=financial_args(monkeypatch,1)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    key,closed=closed_intake(runtime,entry,db);native=runtime.owner.store;baseline=deepcopy(native.value)
+    for mode in ['legacy_failed_same_id','legacy_requested_alias_same_hash','hosted_analyzed_same_hash']:
+        value=deepcopy(baseline)
+        if mode.startswith('legacy'):
+            source=value['manifest']['sources'][0];old=source['source_id']
+            source['sha256']=entry['source']['sha256']
+            if mode=='legacy_failed_same_id':
+                source['source_id']=entry['source']['source_id']
+                value['records'][source['source_id']]=value['records'].pop(old)
+            value['records'][source['source_id']]['phase']='failed' if mode=='legacy_failed_same_id' else 'requested'
+        else:
+            source=dict(entry['source'],classification='normal',transaction_kind='purchase')
+            value['receipt_hosted_v1']['records'][source['source_id']]=dict(source=source,state='analyzed')
+        native.expected_digest=manifest_digest(value['manifest']);native.save(value);before=native.payload
+        with pytest.raises(StateError):posting.preflight(native,scope)
+        assert native.payload==before and native.value['confirmation_items'][key]==closed and not db.writes
+
+
 def explicit_tax_edits(entry):
     cells=json.loads(entry['native_snapshot_json'])['items_view']['cells'][:9]
     cells[1]=2
