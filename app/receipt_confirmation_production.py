@@ -131,9 +131,12 @@ def execute(env,apply,diagnostic=lambda _:None):
     settings,store,db,metadata=open_context(env,apply)
     hosted_mode='receipt_hosted_v1' in store.value
     normal_financial_read=(apply is True and bool(env.get('RECEIPT_HOSTED_REVIEW_BINDING'))
-        and not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256'))
+        and not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') and hosted_mode
+        and store.value['receipt_hosted_v1'].get('financial_write_enabled') is True
+        and 'review_only_plan' not in store.value['receipt_hosted_v1'])
     normal_authority=None
     if hosted_mode and normal_financial_read and store.value['receipt_hosted_v1'].get('financial_write_enabled') is True:
+        if not env.get('RECEIPT_PARENT_ATTEMPT'):raise StateError('receipt_native_parent_attempt_required')
         from .receipt_hosted import production_authority
         normal_authority=production_authority(settings,env);normal_authority.check()
     question_before=deepcopy(store.value.get('confirmation_items',{})) if hosted_mode else None

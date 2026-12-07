@@ -223,7 +223,8 @@ def test_intake_preparation_then_normal_factory_writer_and_readback(monkeypatch,
     monkeypatch.setattr('app.google_clients.download_drive_file',lambda sid,*_:raw if sid==source['source_id'] else pytest.fail('Unexpected source'))
     monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification='normal',gemini_allowed=True))
     monkeypatch.setattr('app.receipt_hosted.production_authority',lambda *_:runtime.writer.authority)
-    plan=tmp_path/'scan.json';env=dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding')
+    plan=tmp_path/'scan.json';env=dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding',
+        RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt)
     before=runtime.owner.store.transport.read();result=preparation.execute(env,True)
     assert result['written']==0 and db.calls==0 and runtime.owner.store.transport.read()==before
     scan=json.loads(plan.read_text());assert scan['hosted_receipts'] and not scan['multipage_sources'] and len(scan['sources'])==1
@@ -246,7 +247,8 @@ def test_intake_preparation_rejects_revoked_parent_before_any_scan_or_native_mut
     def denied():pytest.fail('Revoked parent must stop before intake')
     monkeypatch.setattr('app.google_clients.read_only_drive_service',denied)
     before=runtime.owner.store.transport.read();plan=tmp_path/'scan.json'
-    with pytest.raises(StateError):preparation.execute(dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding'),True)
+    with pytest.raises(StateError):preparation.execute(dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding',
+        RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt),True)
     assert runtime.owner.store.transport.read()==before and not plan.exists() and db.calls==ai.analyze_receipt.call_count==0
 
 
