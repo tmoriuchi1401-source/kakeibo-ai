@@ -5,6 +5,8 @@ The existing materializer writes only synthetic ledgers under its real parent
 authority contract, including post-write readback and same-column publication.
 """
 from copy import deepcopy
+import json
+from types import SimpleNamespace
 from hashlib import sha256
 from unittest.mock import Mock
 
@@ -206,3 +208,59 @@ def test_normal_PDF_parent_change_between_appends_keeps_native_unknown_fence(mon
     with pytest.raises(StateError, match='reconciliation_required'):
         runner.post_normal(key, uid, apply=True, execution_guard=lambda: None)
     assert len(db.writes) == 1 and service.store.load() == before
+
+
+@pytest.mark.parametrize('financial',[False,True])
+def test_intake_preparation_then_normal_factory_writer_and_readback(monkeypatch,tmp_path,financial):
+    from app import receipt_confirmation_production as preparation
+    runtime,_,ai,port,db,_,old,old_request,history,source,raw=opened(monkeypatch,financial=financial)
+    settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
+        receipt_drive_folder_id=port.state['config']['folder_id'],processed_drive_folder_id='synthetic-processed-folder')
+    observed=dict(id=source['source_id'],name='Synthetic normal receipt',mimeType=source['mime_type'],version=source['version'],parents=[settings.receipt_drive_folder_id],trashed=False)
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,lambda *_:deepcopy(observed)))
+    reader=Mock();reader.files().list().execute.return_value=dict(files=[observed])
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
+    monkeypatch.setattr('app.google_clients.download_drive_file',lambda sid,*_:raw if sid==source['source_id'] else pytest.fail('Unexpected source'))
+    monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification='normal',gemini_allowed=True))
+    monkeypatch.setattr('app.receipt_hosted.production_authority',lambda *_:runtime.writer.authority)
+    plan=tmp_path/'scan.json';env=dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding')
+    before=runtime.owner.store.transport.read();result=preparation.execute(env,True)
+    assert result['written']==0 and db.calls==0 and runtime.owner.store.transport.read()==before
+    scan=json.loads(plan.read_text());assert scan['hosted_receipts'] and not scan['multipage_sources'] and len(scan['sources'])==1
+    assert {k:scan['sources'][0][k] for k in source}==source
+    from app import drive_receipts as drive
+    monkeypatch.setattr(drive,'drive_service',lambda:reader)
+    _,answer=drive.process_inbox(settings.receipt_drive_folder_id,runtime,settings.processed_drive_folder_id,approved_sources=scan['sources'])[0]
+    if financial:assert answer['accounting_readback_complete'] is True and db.calls==3
+    else:assert answer['reason']=='financial_write_off' and db.calls==0
+    reader.files().update.assert_not_called()
+    assert runtime.owner.read()['requests'][old['request_id']]==old_request and runtime.owner.store.value['receipt_normal_scope_history']==history
+
+
+def test_intake_preparation_rejects_revoked_parent_before_any_scan_or_native_mutation(monkeypatch,tmp_path):
+    from app import receipt_confirmation_production as preparation
+    runtime,_,ai,port,db,parent,*_=opened(monkeypatch);parent.fail('receipts')
+    settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id)
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,Mock()))
+    monkeypatch.setattr('app.receipt_hosted.production_authority',lambda *_:runtime.writer.authority)
+    def denied():pytest.fail('Revoked parent must stop before intake')
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',denied)
+    before=runtime.owner.store.transport.read();plan=tmp_path/'scan.json'
+    with pytest.raises(StateError):preparation.execute(dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding'),True)
+    assert runtime.owner.store.transport.read()==before and not plan.exists() and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('mode',['metadata_parent','missing_binding'])
+def test_financial_mode_is_not_admitted_by_metadata_parent_or_missing_receiver(monkeypatch,tmp_path,mode):
+    from app import receipt_confirmation_production as preparation
+    runtime,_,ai,_,db,*_=opened(monkeypatch)
+    settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id)
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,Mock()))
+    def denied(*_):pytest.fail('This route must not acquire financial authority or scan')
+    monkeypatch.setattr(hosted,'production_authority',denied)
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',denied)
+    plan=tmp_path/'scan.json';env=dict(RECEIPT_SCAN_PLAN=str(plan))
+    if mode=='metadata_parent':env.update(RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding',RECEIPT_REVIEW_ONLY_PARENT_SHA256='a'*64)
+    before=runtime.owner.store.transport.read()
+    with pytest.raises(StateError):preparation.execute(env,True)
+    assert runtime.owner.store.transport.read()==before and not plan.exists() and db.calls==ai.analyze_receipt.call_count==0

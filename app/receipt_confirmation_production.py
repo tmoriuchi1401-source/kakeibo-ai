@@ -130,6 +130,12 @@ def execute(env,apply,diagnostic=lambda _:None):
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
     hosted_mode='receipt_hosted_v1' in store.value
+    normal_financial_read=(apply is True and bool(env.get('RECEIPT_HOSTED_REVIEW_BINDING'))
+        and not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256'))
+    normal_authority=None
+    if hosted_mode and normal_financial_read and store.value['receipt_hosted_v1'].get('financial_write_enabled') is True:
+        from .receipt_hosted import production_authority
+        normal_authority=production_authority(settings,env);normal_authority.check()
     question_before=deepcopy(store.value.get('confirmation_items',{})) if hosted_mode else None
     if apply and env.get('RECEIPT_HOSTED_REVIEW_BINDING') and 'receipt_hosted_v1' not in store.value:
         # The actual state installation is performed by the existing hosted
@@ -142,7 +148,7 @@ def execute(env,apply,diagnostic=lambda _:None):
         return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
     if apply and 'receipt_hosted_v1' in store.value:
         from .receipt_hosted import ReceiptOwner
-        owner=ReceiptOwner(store).read()  # STOP/UNKNOWN before any legacy/UI/PDF mutation.
+        owner=ReceiptOwner(store,financial_apply=normal_financial_read).read()  # STOP/UNKNOWN before any legacy/UI/PDF mutation.
         if not env.get('RECEIPT_HOSTED_REVIEW_BINDING'):
             raise StateError('receipt_review_binding_required')
         if not env.get('RECEIPT_SCAN_PLAN'):
@@ -299,7 +305,8 @@ def execute(env,apply,diagnostic=lambda _:None):
     hosted = 'receipt_hosted_v1' in store.value
     if hosted:
         from .receipt_hosted import ReceiptOwner
-        ReceiptOwner(store)  # Corrupt/OFF/UNKNOWN new state cannot fall back to legacy posting.
+        if normal_authority is not None:normal_authority.check()
+        ReceiptOwner(store,financial_apply=normal_financial_read)  # No legacy posting fallback.
     if not hosted:
         counts['written']+=review.apply_confirmations()
     counts['archived']+=archive()
