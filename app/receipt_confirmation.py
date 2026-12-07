@@ -12,6 +12,7 @@ from .utils import now_jst_string, canonical_hash
 
 TITLE = "領収書確認"
 SUPERSEDED_REVIEW_REASON = '同じ原本の新しい確認行あり。この旧行への追加判断は不要。'
+INTAKE_CLOSED_NO_EFFECT_REASON = '受付保留の対象外になりました。原本・記帳は変更していません。'
 HEADERS = ["確認ID", "種別", "状態", "原本リンク", "確認する内容", "既存値", "候補（未確定）",
            "支払日（医療）", "発行施設（医療）", "実支払額（医療）", "カテゴリ（医療）",
            "支払方法（医療・任意）", "判断", "統合先支出ID（重複時）", "本人メモ", "反映結果"]
@@ -47,6 +48,29 @@ def _intake_key(items, source):
                 and previous.get('sha256') == source.get('sha256')):
             return key
     return exact
+
+
+def closed_intake_metadata(key, item, source):
+    """Recognize only unchanged kind-only history, never a financial claim.
+
+    The existing intake lookup reuses same-byte metadata history across Drive
+    revisions. Current PDF version/privacy/Unit authority are checked separately;
+    this predicate changes neither that history nor an UNKNOWN/started owner.
+    """
+    required={'kind','source','folder_id','status','reason','gate','inputs'}
+    if (type(item) is not dict or not required<=set(item)<=required|{'presentation'}
+            or item['kind']!='intake' or item['status']!='closed_machine'
+            or item['reason']!=INTAKE_CLOSED_NO_EFFECT_REASON or item['inputs']!=['']*8
+            or type(item['folder_id']) is not str or not re.fullmatch('[A-Za-z0-9_-]{10,150}',item['folder_id'])):
+        return False
+    old=item['source'];gate=item['gate']
+    if (type(old) is not dict or set(old)!={'source_id','version','sha256','mime_type'}
+            or type(old['version']) is not str or not re.fullmatch('[1-9][0-9]*',old['version'])
+            or old['mime_type']!='application/pdf' or source.get('mime_type')!='application/pdf'
+            or type(gate) is not dict or not {'classification'}<=set(gate)<={'classification','reason','extraction'}
+            or gate['classification'] not in {'unknown','sensitive_unknown'}):
+        return False
+    return key==review_id('intake',old) and _intake_key({key:item},source)==key
 
 
 def same_row(title, left, right):
@@ -216,7 +240,7 @@ class ReceiptConfirmation:
         for key,old in list(self.items.items()):
             if old['kind']=='intake' and old['status']=='waiting' and old['source']['source_id'] not in blocked_sources:
                 if any(old['inputs']):continue
-                item=deepcopy(old);item.update(status='closed_machine',reason='受付保留の対象外になりました。原本・記帳は変更していません。')
+                item=deepcopy(old);item.update(status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON)
                 self.save_item(key,item)
 
     def resolve_intake_kind(self, source, folder_id, gate):

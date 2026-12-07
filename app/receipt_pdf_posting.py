@@ -188,9 +188,14 @@ def preflight(native,scope):
         and state['financial_write_enabled'] is False and state['requests'].get(rid)==scope['request']
         and native.transport.read()==native.payload)
     source=entry['source'];sid=source['source_id']
-    require(sid not in native.value.get('records',{}) and not any(
+    from .receipt_confirmation import closed_intake_metadata
+    require(not any(s['source_id']==sid or s['sha256']==source['sha256']
+        for s in native.value['manifest']['sources']) and not any(
         r.get('source',{}).get('source_id')==sid or r.get('source',{}).get('sha256')==source['sha256']
-        for r in [*state['records'].values(),*native.value.get('confirmation_items',{}).values()]))
+        for r in state['records'].values()))
+    for key,record in native.value.get('confirmation_items',{}).items():
+        if record.get('source',{}).get('source_id')==sid or record.get('source',{}).get('sha256')==source['sha256']:
+            require(closed_intake_metadata(key,record,source))
     return state
 
 
