@@ -225,13 +225,17 @@ class PageIntake:
         self.store.save(latest)
         return {'status':'units_observed','units':len(candidates)}
 
-    def post_normal(self,key,uid,*,apply=False):
+    def post_normal(self,key,uid,*,apply=False,execution_guard=None):
         """Human-unknown posting requires a separately sealed posting decision.
 
         This path only auto-posts automatically normal, fully corroborated
         untouched candidates. Partial UI input cannot expand auto authority.
         """
         record=self.store.load()['pages'][key];page=record['page'];unit=record['units'][uid]
+        if execution_guard is not None:
+            execution_guard()
+            if unit['intent'] is not None and unit['intent'].get('status')!='complete':
+                raise StateError('pdf_registered_reconciliation_required')
         if unit['intent'] is not None:
             return self.recover(key,uid,record,apply=apply)
         if unit['status'] in TERMINAL:return {'status':'terminal','write':0}
@@ -245,12 +249,13 @@ class PageIntake:
         expected=plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])
         if plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])!=expected:
             raise StateError('pdf_intake_plan_replay_changed')
-        return self._post(key,uid,record,validation,categories,expected,apply=apply)
+        return self._post(key,uid,record,validation,categories,expected,apply=apply,execution_guard=execution_guard)
 
-    def _post(self,key,uid,record,validation,categories,expected,*,apply,authorized=None,registered=None):
+    def _post(self,key,uid,record,validation,categories,expected,*,apply,authorized=None,registered=None,execution_guard=None):
         page=record['page'];unit=record['units'][uid];candidate=unit['candidate']
         check_duplicates(self.db,ledger_source_id(uid),ReceiptResult.model_validate(validation['parsed']))
         if not apply:return {'status':'ready_to_write','write':0,'plan':expected}
+        if execution_guard is not None:execution_guard()
         if self.written>=self.unit_limit:return {'status':'unit_limit','write':0}
         # Fresh page, source, master and ledger after plan; claim exact plan once.
         if registered is None:
@@ -277,7 +282,7 @@ class PageIntake:
         if registered is not None:registered.after_claim(self,latest)
         from .receipt_pipeline import ReceiptPipeline
         try:
-            guard=None if registered is None else lambda:registered.authorize(self,key,uid,record,expected)
+            guard=execution_guard if registered is None else lambda:registered.authorize(self,key,uid,record,expected)
             scoped=ScopedWriter(self.db,categories,expected,before_digest,guard=guard)
             ReceiptPipeline(scoped,None,clock=lambda:candidate['prepared_at'])._materialize_result(
                 ReceiptResult.model_validate(validation['parsed']),ledger_source_id(uid),
@@ -287,6 +292,7 @@ class PageIntake:
             return {'status':exact_readback(self.db,expected,before_digest),'write_outcome':'unknown','retry_allowed':False}
         actual=exact_readback(self.db,expected,before_digest)
         if actual!='complete':return {'status':actual,'write_outcome':'unknown','retry_allowed':False}
+        if execution_guard is not None:execution_guard()
         if registered is not None:registered.authorize(self,key,uid,record,expected)
         latest=self.store.load();saved=latest['pages'][key]['units'][uid]
         if saved['intent']!=intent:raise StateError('pdf_intake_posting_intent_changed')

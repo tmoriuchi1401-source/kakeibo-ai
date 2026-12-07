@@ -57,8 +57,9 @@ def test_parent_handoff_does_not_adopt_old_questions_or_choices(monkeypatch):
 def test_changed_handoff_or_owner_boundary_stops_before_any_intake(monkeypatch,change):
     runtime,_,_,port,db,_,_,entry,service,rows=rig(monkeypatch)
     if change=='financial':
-        runtime.native_apply=True;runtime.owner.financial_apply=True
-        value=deepcopy(runtime.owner.store.value);value[KEY]['financial_write_enabled']=True;runtime.owner.store.save(value)
+        # A mismatched caller capability is still denied. A fully consistent
+        # normal composition now stages questions without financial authority.
+        runtime.native_apply=True
     elif change=='migration':runtime.legacy_migration=True
     elif change=='fixed_plan':review_only_plan(runtime,entry)
     elif change=='native':rows[0]['native_ref']['snapshot_digest']='0'*64

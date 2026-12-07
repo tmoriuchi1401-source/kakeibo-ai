@@ -341,7 +341,7 @@ function receiptReviewSharedPlan_(c,override=null) {
   const owned=plan?.owned_bindings || [],keys=['schema','actor_email','service_account_email','bindings','digest'];
   if(plan && Object.prototype.hasOwnProperty.call(plan,'owned_bindings'))keys.push('owned_bindings');
   if(root.schema!=='receipt-reimport-v1' || root.manifest?.owner_email!==c.owner_email || !state ||
-     state.schema!=='receipt_hosted_v1' || state.enabled!==true || state.stopped!==false || state.financial_write_enabled!==false ||
+     state.schema!=='receipt_hosted_v1' || state.enabled!==true || state.stopped!==false || typeof state.financial_write_enabled!=='boolean' ||
      !purposeKeys_(plan,keys) || plan.schema!==config.schema ||
      plan.actor_email!==c.owner_email || !plan.service_account_email || plan.service_account_email===c.owner_email ||
      !Array.isArray(plan.bindings) || plan.bindings.length!==5 || !Array.isArray(owned) ||

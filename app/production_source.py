@@ -189,7 +189,10 @@ def receipts(settings, *, apply: bool) -> dict:
             if approved is not None and (scan_plan.get('hosted_receipts') is True or os.environ.get('RECEIPT_HOSTED_REVIEW_BINDING')):
                 hosted=True
                 from .receipt_hosted import open_pipeline
-                pipeline = open_pipeline(settings, pipeline, approved, dict(os.environ))
+                # Normal apply composition still needs the separately approved
+                # Root financial flag and the current pending parent authority.
+                # Review-only/operator branches above retain prepare-only.
+                pipeline = open_pipeline(settings, pipeline, approved, dict(os.environ),native_apply=True)
                 if 'review_only_plan' in pipeline.owner.read():
                     raise ValueError('receipt_review_only_scan_required')
                 if 'native_questions' in scan_plan:

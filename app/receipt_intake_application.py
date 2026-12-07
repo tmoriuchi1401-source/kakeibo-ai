@@ -96,10 +96,13 @@ def context(runtime,entry,row):
     config=checked_config(runtime.intake_application);store=runtime.owner.store;port=runtime.review
     require(type(store) is ReimportStore and type(port) is OwnerReviewPort and type(runtime.writer) is NativeReceiptWriter
         and type(runtime.writer.authority) is ProductionReceiptAuthority and type(runtime.purpose_services) is NativePurposeServices
-        and runtime.native_apply is False and runtime.legacy_migration is False and entry['kind']=='intake'
+        and type(runtime.native_apply) is bool and runtime.owner.financial_apply is runtime.native_apply
+        and runtime.legacy_migration is False and entry['kind']=='intake'
         and entry['purpose']=='METADATA_REVIEW' and not entry['hold_reason'])
     state=store.value['receipt_hosted_v1'];rid=entry['request_id'];request=state['requests'][rid]
-    require(state['enabled'] is True and state['stopped'] is False and state['financial_write_enabled'] is False
+    require(state['enabled'] is True and state['stopped'] is False
+        and type(state['financial_write_enabled']) is bool
+        and (state['financial_write_enabled'] is False or runtime.native_apply is True)
         and 'review_only_plan' not in state and request['state']=='started' and request['phase']=='registration'
         and request['entry_digest']==digest(entry) and request['snapshot_digest']==row[6]
         and store.transport.read()==store.payload)

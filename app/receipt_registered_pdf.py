@@ -30,9 +30,11 @@ def validate(runtime,rid,entry,claimed):
     require(entry['kind']=='pdf_accounting' and entry['purpose']=='ACCOUNTING_POST' and not entry['hold_reason'])
     store=runtime.owner.store;port=runtime.review;services=runtime.purpose_services
     require(type(store) is ReimportStore and type(port) is OwnerReviewPort and type(services) is NativePurposeServices)
-    require(runtime.native_apply is False and store.transport.read()==store.payload)
+    require(type(runtime.native_apply) is bool and store.transport.read()==store.payload)
     state=store.value['receipt_hosted_v1'];request=state['requests'].get(rid)
-    require(state['enabled'] is True and state['stopped'] is False and state['financial_write_enabled'] is False
+    require(state['enabled'] is True and state['stopped'] is False
+        and type(state['financial_write_enabled']) is bool
+        and (state['financial_write_enabled'] is False or runtime.native_apply is True)
         and type(request) is dict and request.get('schema')==SCHEMA and request.get('state') in {'started','complete'}
         and request.get('phase')=='registration' and request.get('kind')==entry['kind'] and 'posting' not in request
         and request.get('entry_digest')==digest(entry) and request.get('native_ref')==entry['native_ref']
@@ -42,7 +44,7 @@ def validate(runtime,rid,entry,claimed):
         require(claimed[7:9]==['検証中',''] and 'result' not in request)
     else:
         from .receipt_hosted import ReceiptOwner
-        ReceiptOwner(store).read() # Completed observations retain every owner fence.
+        ReceiptOwner(store,financial_apply=runtime.native_apply).read() # Observations retain every owner fence.
         result=request.get('result')
         require(type(result) is dict and result.get('state')=='検証済み・未記帳' and result.get('issues')==[]
             and result.get('posting_authority') is False and result.get('financial_write_count')==0

@@ -111,7 +111,9 @@ def check_request(value, rid=None):
     posting = value.get('posting') if type(value) is dict else None
     if posting is not None:
         if value.get('state') != 'complete':raise StateError('review_purpose_owner_request_invalid')
-        if posting.get('schema')=='receipt-pdf-posting-intent-v1':
+        if posting.get('schema')=='receipt-correction-posting-intent-v1':
+            from .receipt_correction_posting import check_intent
+        elif posting.get('schema')=='receipt-pdf-posting-intent-v1':
             from .receipt_pdf_posting import check_intent
         else:
             from .receipt_manual_posting import check_intent
@@ -354,8 +356,12 @@ def make_legacy_hold(case):
         hold_reason='LEGACY_UNMAPPED_HOLD: '+','.join(case['reasons']))
 
 
-def open_services(settings, store, verify, env, *, read_pacer=None):
-    """Use existing bindings and read-only clients. No provisioning or Apply."""
+def open_services(settings, store, verify, env, *, read_pacer=None,financial_db=None):
+    """Existing bindings; readers stay read-only unless composed for normal apply.
+
+    The explicit financial DB is used only by the existing correction service.
+    Callers still need the Root setting and private parent before any effect.
+    """
     from .google_clients import read_only_sheets_service
     from .sheets import SheetsDB
     from .receipt_hosted_writer import ReadOnlyFinancialDB
@@ -364,6 +370,12 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
     from .daily_corrections import DailyCorrections
     from .amazon_money_runtime import money_enabled, money_writer
     from .amazon_money_review import MoneyReviews
+    if financial_db is not None:
+        state=store.value.get('receipt_hosted_v1',{})
+        if (state.get('financial_write_enabled') is not True or state.get('stopped') is not False
+                or state.get('enabled') is not True or 'review_only_plan' in state
+                or financial_db.sid!=settings.spreadsheet_id):
+            raise StateError('review_purpose_native_connection_unavailable')
     cached={}
     def db():
         if 'db' not in cached:
@@ -372,7 +384,7 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
         return cached['db']
     def projection():
         if 'projection' not in cached:
-            cached['projection']=store_from_environment(settings.spreadsheet_id,env,read_only=True)
+            cached['projection']=store_from_environment(settings.spreadsheet_id,env,read_only=financial_db is None)
         if cached['projection'] is None:raise StateError('review_purpose_native_connection_unavailable')
         return cached['projection']
     def legacy():
@@ -400,7 +412,7 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
     if money_enabled(env):factories['money']=lambda:MoneyReviews(money_writer(db(),env,preview_only=True))
     mode=env.get('KAKEIBO_DAILY_CORRECTIONS_MODE','')
     if mode not in {'','fixed-id-v1'}:raise StateError('review_purpose_correction_mode_invalid')
-    if mode:factories['corrections']=lambda:DailyCorrections(projection(),db())
+    if mode:factories['corrections']=lambda:DailyCorrections(projection(),financial_db if financial_db is not None else db())
     if env.get('PDF_INTAKE_CONFIG_FILE_ID'):
         from .receipt_pdf_review import open_reviews
         def pdf():
@@ -412,7 +424,10 @@ def open_services(settings, store, verify, env, *, read_pacer=None):
 def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,selected_money=False):
     from .receipt_hosted_writer import NativeReceiptWriter
     if (any(type(flag) is not bool for flag in (ordinary_question,selected_correction,selected_money))
-            or sum((ordinary_question,selected_correction,selected_money))>1 or runtime.native_apply
+            or sum((ordinary_question,selected_correction,selected_money))>1
+            or type(runtime.native_apply) is not bool
+            or runtime.owner.financial_apply is not runtime.native_apply
+            or runtime.native_apply and not (ordinary_question or selected_correction or selected_money)
             or type(runtime.writer) is not NativeReceiptWriter or type(runtime.purpose_services) is not NativePurposeServices
             or runtime.review is None):
         raise StateError('review_purpose_migration_disabled')
@@ -439,7 +454,8 @@ def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,s
         runtime._fresh(entry['source'])
     elif runtime.legacy_migration is not True:
         raise StateError('review_purpose_migration_disabled')
-    if state['financial_write_enabled']: raise StateError('review_purpose_migration_requires_financial_off')
+    if state['financial_write_enabled'] and not runtime.native_apply:
+        raise StateError('review_purpose_migration_requires_financial_off')
     rid=entry['request_id']
     if rid in state['requests'] or any(r.get('case_id')==entry['case_id'] for r in state['requests'].values()):
         raise StateError('review_purpose_registration_replay')
@@ -540,6 +556,10 @@ def register(runtime, rid, state, frozen):
             publish_unknown(runtime,rid,entry,row,claimed)
             raise
     result.update(request_id=rid,snapshot_digest=row[6],purpose=entry['purpose'],posting_authority=False,financial_write_count=0)
+    if (entry['kind']=='correction' and not result['issues'] and runtime.native_apply
+            and state['financial_write_enabled'] is True):
+        from .receipt_correction_posting import post_claimed
+        return post_claimed(runtime,rid,state,entry,claimed,result,validation)
     finished=runtime.review.finish(rid,claimed,result)
     if (finished[:7]!=row[:7] or finished[7]!=result['state'] or json.loads(finished[8])!=result
             or runtime.review.read(rid)!=dict(entry=entry,row=finished)):

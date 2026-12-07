@@ -41,11 +41,12 @@ def checked(runtime, rows, folder_id):
     require(type(rows) is list and len(rows)<=3 and type(folder_id) is str
         and re.fullmatch('[A-Za-z0-9_-]{10,150}',folder_id))
     require(type(runtime.owner.store) is ReimportStore and runtime.legacy_migration is False
-        and runtime.native_apply is False and type(runtime.writer) is NativeReceiptWriter
+        and type(runtime.native_apply) is bool and runtime.owner.financial_apply is runtime.native_apply
+        and type(runtime.writer) is NativeReceiptWriter
         and type(runtime.writer.authority) is ProductionReceiptAuthority
         and type(runtime.purpose_services) is NativePurposeServices and runtime.review is not None)
     state=runtime.owner.read()
-    require('review_only_plan' not in state and state['financial_write_enabled'] is False)
+    require('review_only_plan' not in state and (state['financial_write_enabled'] is False or runtime.native_apply is True))
     runtime.writer.authority.check()
     result=[];keys=set();sources=set()
     for row in rows:

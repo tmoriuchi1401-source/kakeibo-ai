@@ -397,6 +397,7 @@ class HostedReceiptPipeline:
             record['state'] = 'posted'
             self.owner.save(state)
             return dict(status='imported', accounting_readback_complete=True,
+                        source_action_authority=False,
                         financial_write_count=record['native_readback'].get('write_count', len(plan['rows'])),
                         **record['native_readback'])
         record['state'] = 'writer_started'
@@ -533,7 +534,8 @@ class HostedReceiptPipeline:
 
         Native PDF authority is not converted into whole-source permission.
         An unavailable native connection holds these PDFs only. During this
-        phase native page writes and original archival remain disabled.
+        composition financial apply also requires the current Root setting;
+        original archival remains a separate, disabled capability here.
         """
         from .pdf_intake_production import Context, process
         state = self.owner.read()
@@ -554,7 +556,8 @@ class HostedReceiptPipeline:
             except Exception:
                 counts['needs_review'] += len(safe)
                 return counts
-            native = process(context, settings, safe, apply=True, financial_write=False,unified_runtime=self)
+            native = process(context, settings, safe, apply=True,
+                             financial_write=self.native_apply and state['financial_write_enabled'],unified_runtime=self)
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
         return counts
 
@@ -651,8 +654,16 @@ def ensure_review_namespace(settings,env):
     return True
 
 
-def open_pipeline(settings, pipeline, sources, env):
-    """Existing hosted entry. Owner review connected; native financial apply OFF."""
+def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
+    """Existing hosted entry; production callers retain prepare-only by default.
+
+    The explicit composition option is exercised with isolated native ledgers.
+    It is not read from an environment flag or inferred from a historical
+    archive. Live activation still needs the separately approved entry wiring,
+    Root setting, execution boundary and pending production parent authority.
+    """
+    if type(native_apply) is not bool:
+        raise StateError('receipt_hosted_live_write_disabled')
     from .production_flow import verify_execution_boundary
     verify_execution_boundary(env, env.get('GITHUB_SHA', ''))
     if env.get('RUNNER_ENVIRONMENT') != 'github-hosted' or env.get('RUNNER_OS') != 'Linux':
@@ -677,13 +688,16 @@ def open_pipeline(settings, pipeline, sources, env):
         except StateError:
             return True
     from .receipt_purpose_owner import open_services
-    purposes=open_services(settings,store,verify,env)
+    if native_apply and store.value.get(KEY,{}).get('financial_write_enabled') is True:
+        purposes=open_services(settings,store,verify,env,financial_db=pipeline.db)
+    else:
+        purposes=open_services(settings,store,verify,env)
     from .receipt_hosted_writer import existing_source_owner
     from .receipt_intake_application import configuration as intake_application_configuration
     from .daily_history_correction import open_selection
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
-                                 native_apply=False, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
+                                 native_apply=native_apply, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
                                  legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
                                  intake_application=intake_application_configuration(env),

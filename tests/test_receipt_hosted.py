@@ -320,7 +320,10 @@ def test_production_source_uses_existing_hosted_receipt_entry(monkeypatch, tmp_p
     monkeypatch.setattr(source, 'SheetsDB', lambda *_a, **_k: object())
     monkeypatch.setattr(source, 'make_receipt_pipeline', lambda *_: runtime.pipeline)
     calls = []
-    monkeypatch.setattr(h, 'open_pipeline', lambda *_a: calls.append('hosted') or runtime)
+    def opened(*_a, **kwargs):
+        assert kwargs == dict(native_apply=True)
+        calls.append('hosted');return runtime
+    monkeypatch.setattr(h, 'open_pipeline', opened)
     service = Mock()
     service.files().list().execute.return_value = {'files': [dict(id=SID, name='synthetic',
         mimeType='image/png', version='1', parents=['synthetic-inbox'])]}
