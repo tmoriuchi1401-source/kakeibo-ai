@@ -151,3 +151,13 @@ def test_pending_native_unit_is_not_closed_by_an_unchanged_kind(monkeypatch):
     before=service.store.load()['pages'][entry['native_ref']['key']]
     unit=next(iter(before['units'].values()));unit['intent']=dict(status='started')
     with pytest.raises(StateError,match='unknown_no_retry'):application.change(before,'general_receipt')
+
+
+@pytest.mark.parametrize('sensitive',['medical','payroll'])
+def test_prior_sensitive_kind_cannot_be_erased_via_unknown_then_general(monkeypatch,sensitive):
+    _,_,entry,service,*_=setup(monkeypatch)
+    before=service.store.load()['pages'][entry['native_ref']['key']]
+    before['page']['human_page_kind']=sensitive;before['page']['review_identity']=review_identity(before['page'])
+    for chosen in {'general_receipt','medical','payroll','unknown'}-{sensitive}:
+        with pytest.raises(ValueError):application.change(before,chosen)
+    assert application.change(before,sensitive)==before

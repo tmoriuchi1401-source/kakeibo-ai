@@ -49,6 +49,10 @@ def change(before,chosen):
     if chosen=='general_receipt' and (page['automatic_classification'] in {'medical','payroll'}
             or page['human_page_kind'] in {'medical','payroll'} or page['clearly_sensitive']):
         raise ValueError('pdf_sensitive_kind_cannot_be_generalized')
+    # Retain a prior sensitive decision even through an intermediate UNKNOWN;
+    # otherwise medical -> unknown -> general would erase the sticky boundary.
+    if page['human_page_kind'] in {'medical','payroll'} and chosen!=page['human_page_kind']:
+        raise ValueError('pdf_sensitive_native_kind_reconciliation_required')
     # An unchanged answer must not invalidate existing analysis, IDs or claims.
     if page['human_page_kind']==chosen:return deepcopy(before)
     if before['units'] or before['analysis'] or before['authority'] or before['status']!='observed':
