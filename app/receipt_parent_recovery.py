@@ -127,10 +127,8 @@ def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
         financial_write_requests=0,old_attempt_archived=True,automatic_resume=False)
 
 
-def financial_observation(settings,sheets,*,include_values=False):
-    """Existing bounded seven-table values/formulas/metadata, GET-only."""
-    meta=sheets.spreadsheets().get(spreadsheetId=settings.spreadsheet_id,
-        fields='spreadsheetId,properties,sheets(properties)').execute(num_retries=0)
+def financial_ranges(meta):
+    """The exact bounded partitions used by the seven-table observation."""
     props={s['properties']['title']:s['properties'] for s in meta['sheets']}
     require(TABLES<=props.keys(),'receipt_reconciliation_snapshot_changed')
     ranges=[]
@@ -142,7 +140,15 @@ def financial_observation(settings,sheets,*,include_values=False):
         g=props[title]['gridProperties'];width=g['columnCount'];require(1<=width<=112 and 1<=g['rowCount']<=100000,'receipt_reconciliation_read_bound')
         step=49000//width
         for start in range(1,g['rowCount']+1,step):ranges.append(f"'{title}'!A{start}:{column(width)}{min(g['rowCount'],start+step-1)}")
-    require(len(ranges)<=100,'receipt_reconciliation_read_bound');values={}
+    require(len(ranges)<=100,'receipt_reconciliation_read_bound')
+    return ranges
+
+
+def financial_observation(settings,sheets,*,include_values=False):
+    """Existing bounded seven-table values/formulas/metadata, GET-only."""
+    meta=sheets.spreadsheets().get(spreadsheetId=settings.spreadsheet_id,
+        fields='spreadsheetId,properties,sheets(properties)').execute(num_retries=0)
+    ranges=financial_ranges(meta);values={}
     for render in ('FORMULA','UNFORMATTED_VALUE'):
         values[render]=[]
         for offset in range(0,len(ranges),8):

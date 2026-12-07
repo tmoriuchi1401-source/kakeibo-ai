@@ -17,7 +17,7 @@ from test_receipt_hosted_connection import hosted
 from test_receipt_pdf_review import PDF_RAW
 
 
-def prepared(monkeypatch,count=38):
+def prepared(monkeypatch,count=38,*,edits=None):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     service.read_categories=db.categories
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
@@ -27,12 +27,15 @@ def prepared(monkeypatch,count=38):
     bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
     bridge.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=old.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']
     monkeypatch.setattr('test_receipt_column_layout.RAW',PDF_RAW)
-    runtime.review=bridge;runtime.stage_native(entry);bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100))
+    runtime.review=bridge;runtime.stage_native(entry)
+    values,items=edits(entry) if edits else ({},{})
+    requested=dict(action='原本と全商品を確認',amount=count*100);requested.update(values)
+    bridge.register_case(entry,requested,items)
     # Synthetic Sheets has no calculation engine. Retain actual formula cells;
     # supply their deterministic values, never claim a live Google result.
     from app import receipt_review_layout as layout
     col=bridge.state['column_grid'][0].index(entry['case_id'])
-    for logical,value in ((4,count*100),(5,0)):
+    for logical,value in ((4,requested['amount']),(5,0)):
         index=next(i for i,(_,key) in enumerate(layout.fields()) if key==logical)
         bridge.state['column_grid'][index][col]=value
     class Session:
@@ -64,12 +67,21 @@ def prepared(monkeypatch,count=38):
 def financial(db,accounting):
     from app.sheets import HEADERS
     from app.receipt_parent_recovery import TABLES
+    # Model the existing INSERT_ROWS writer, including API range partition
+    # changes at the 49,000-cell boundary; never assume fixed grid metadata.
+    counts={title:1884+sum(len(rows) for table,rows in db.writes if table==title) for title in TABLES}
+    meta=dict(spreadsheetId='synthetic-sheet',sheets=[dict(properties=dict(title=title,sheetId=i,
+        gridProperties=dict(rowCount=counts[title],columnCount=26))) for i,title in enumerate(sorted(TABLES))])
     values={}
     for render in ('FORMULA','UNFORMATTED_VALUE'):
-        values[render]=[dict(range="'"+title+"'!A1:Z10000",majorDimension='ROWS',values=
-            deepcopy([HEADERS.get(title,['Synthetic retained header'])]+(db.data.get(title,[]) if title in db.data else accounting.rows.get(title,[])[1:])))
-            for title in sorted(TABLES)]
-    meta=dict(spreadsheetId='synthetic-sheet',tables=sorted(TABLES))
+        values[render]=[]
+        for title in sorted(TABLES):
+            rows=deepcopy([HEADERS.get(title,['Synthetic retained header'])]+
+                (db.data.get(title,[]) if title in db.data else accounting.rows.get(title,[])[1:]))
+            for start in range(1,counts[title]+1,1884):
+                end=min(start+1883,counts[title]);part=dict(range=f"'{title}'!A{start}:Z{end}",majorDimension='ROWS')
+                if rows[start-1:end]:part['values']=rows[start-1:end]
+                values[render].append(part)
     return dict(values=values,metadata=meta,financial_sha256=digest(values),financial_metadata_sha256=digest(meta))
 
 
@@ -100,10 +112,10 @@ def test_changed_scope_never_becomes_a_financial_plan(monkeypatch,change):
     assert not db.writes
 
 
-def financial_args(monkeypatch,count=38):
+def financial_args(monkeypatch,count=38,*,edits=None):
     from app.receipt_hosted_writer import ProductionReceiptAuthority
     from app.pdf_intake_runner import PageIntake
-    values=prepared(monkeypatch,count);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    values=prepared(monkeypatch,count,edits=edits);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
         GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
         MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply')
@@ -112,6 +124,145 @@ def financial_args(monkeypatch,count=38):
     runner=PageIntake(service.store,forbidden,db,None,forbidden,unit_limit=1)
     args=dict(db=db,authority=authority,runner=runner,observe_financial=lambda:financial(db,accounting),apply=True)
     return values,args
+
+
+def explicit_tax_edits(entry):
+    cells=json.loads(entry['native_snapshot_json'])['items_view']['cells'][:9]
+    cells[1]=2
+    return dict(amount=4104,memo='原本の外税：税抜3800円／税率8%／税額304円／税込4104円'),{0:cells}
+
+
+def test_external_tax_posts_existing_normalized_rows_and_retains_original_item_identity(monkeypatch):
+    values,args=financial_args(monkeypatch,edits=explicit_tax_edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    ids=json.loads(entry['native_snapshot_json'])['items_view']['item_ids']
+    assert len(ids)==38 and len(bundle['native_snapshot']['items'])==38
+    assert bundle['native_snapshot']['items'][0]['quantity']==2
+    assert scope['effect']['expense_rows']==39 and scope['effect']['total']==4104
+    assert posting.validate_plan(scope)==scope
+    assert posting.post(runtime,scope,**args)['written']==1
+    expenses=db.data['支出明細']
+    assert len(expenses)==39 and sum(r[4] for r in expenses[:38])==3800 and expenses[-1][4]==304
+    request=runtime.owner.read()['requests'][entry['request_id']]
+    assert request['posting']['result']['financial_write_count']==41
+    assert [i['item_id'] for i in request['posting']['plan']['native_snapshot']['items']]==ids
+    assert request['result']['state']=='検証済み・未記帳' and request['result']['financial_write_count']==0
+    assert not runtime.owner.read()['financial_write_enabled']
+    assert accounting.calls==ai.analyze_receipt.call_count==0 and bridge.calls.count('claim')==1
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert len(db.writes)==3
+
+
+def test_only_exact_inserted_rows_and_grid_growth_can_recover_the_frozen_seven_table_hash(monkeypatch):
+    values,args=financial_args(monkeypatch,edits=explicit_tax_edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    assert posting.post(runtime,scope,**args)['written']==1
+    observed=financial(db,accounting)
+    posting.verify_financial(bundle,observed)
+    for change in ['extra_growth','wrong_growth','other_metadata','old_value','old_formula','duplicate_id','missing_tail','new_extra_cell','new_amount']:
+        bad=deepcopy(observed)
+        if change in {'extra_growth','wrong_growth','other_metadata'}:
+            title='収入明細' if change=='other_metadata' else '支出明細'
+            props=next(s['properties'] for s in bad['metadata']['sheets'] if s['properties']['title']==title)
+            props['gridProperties']['rowCount']+=-1 if change=='wrong_growth' else 1
+        elif change=='missing_tail':bad['values']['FORMULA'].pop()
+        else:
+            render='FORMULA' if change=='old_formula' else 'UNFORMATTED_VALUE'
+            region=next(r for r in bad['values'][render] if r['range'].startswith("'支出明細'!A1:"))
+            if change=='duplicate_id':region['values'].append(deepcopy(region['values'][-1]))
+            elif change=='new_extra_cell':region['values'][-1]+=['','Unapproved extra cell']
+            elif change=='new_amount':region['values'][-1][4]+=1
+            else:region['values'][0][0]='=1+1' if change=='old_formula' else 'Changed retained header'
+        bad['financial_sha256']=digest(bad['values'])
+        bad['financial_metadata_sha256']=digest(bad['metadata'])
+        with pytest.raises(StateError):posting.verify_financial(bundle,bad)
+
+
+def test_inserted_expenses_cross_observer_partitions_without_losing_retained_rows(monkeypatch):
+    values,args=financial_args(monkeypatch,edits=explicit_tax_edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    template=deepcopy(bundle['native_plan']['operations'][1]['rows'][0])
+    for i in range(1870):
+        row=deepcopy(template);row[0]=f'retained-synthetic-expense-{i}';row[9]='retained-synthetic-receipt';row[10]='retained-synthetic-source'
+        db.data['支出明細'].append(row)
+    retained=deepcopy(db.data['支出明細'])
+    assert posting.post(runtime,scope,**args)['written']==1
+    assert db.data['支出明細'][:1870]==retained and len(db.data['支出明細'])==1909
+    observation=financial(db,accounting)
+    parts=[r for r in observation['values']['FORMULA'] if r['range'].startswith("'支出明細'!")]
+    assert len(parts)==2 and len(parts[1]['values'])==26
+
+
+def test_existing_pdf_discount_empty_quantity_is_not_imputed_or_rejected_by_duplicate_check(monkeypatch):
+    from test_receipt_pdf_review import pdf_rig
+    from app.receipt_item_review import prepare as prepare_items,card
+    def discounted(*args,**kwargs):
+        runner,key,uid,db=pdf_rig(*args,**kwargs)
+        current=runner.store.load();candidate=current['pages'][key]['units'][uid]['candidate']
+        legacy=deepcopy(candidate['record']['legacy'])
+        legacy['parsed']['items'][-1].update(name='Synthetic discount',quantity=None,amount=-2)
+        legacy['parsed']['total']=3698
+        legacy.pop('candidate_digest');legacy['candidate_digest']=digest(legacy)
+        candidate['record']=prepare_items(legacy,db.categories())
+        candidate['view']=card(candidate['record'],categories=db.categories())
+        current['generation']+=1
+        runner.store.save(current)
+        return runner,key,uid,db
+    monkeypatch.setattr('test_receipt_pdf_review.pdf_rig',discounted)
+    def edits(entry):
+        values,items=explicit_tax_edits(entry)
+        values.update(amount=3993,memo='原本の外税：税抜3698円／税率8%／税額295円／税込3993円')
+        return values,items
+    values,args=financial_args(monkeypatch,edits=edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    assert 'quantity' not in bundle['native_snapshot']['items'][37]
+    assert scope['effect']['expense_rows']==39 and scope['effect']['total']==3993
+    assert posting.post(runtime,scope,**args)['written']==1
+    rows=db.data['支出明細'];assert len(rows)==39
+    assert rows[37][4]==-2 and rows[38][4]==295 and sum(r[4] for r in rows)==3993
+    record=service.store.load()['pages'][bundle['page_key']]['units'][bundle['unit_id']]['candidate']['record']
+    assert record['legacy']['parsed']['items'][37]['quantity'] is None
+    intent=runtime.owner.read()['requests'][entry['request_id']]['posting']
+    assert 'quantity' not in intent['plan']['native_snapshot']['items'][37]
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('changed',['expense_rows','rows_digest','total'])
+def test_changed_normalized_financial_effect_stops_before_intent_or_native_claim(monkeypatch,changed):
+    values,args=financial_args(monkeypatch,edits=explicit_tax_edits)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    scope['effect'][changed]={'expense_rows':38,'rows_digest':'0'*64,'total':3800}[changed]
+    before=deepcopy((runtime.owner.store.payload,service.store.load(),db.data))
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert (runtime.owner.store.payload,service.store.load(),db.data)==before
+    assert not db.writes and bridge.calls.count('manual_post')==0
+
+
+@pytest.mark.parametrize('active',[False,True])
+def test_existing_storage_preserves_capacity_boundary_and_large_retained_history(monkeypatch,active):
+    from app import receipt_storage as storage
+    from app.receipt_hosted import ReceiptOwner
+    from app.receipt_reimport_production import ReimportStore,encoded
+    values,args=financial_args(monkeypatch);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    old=runtime.owner.store;root=deepcopy(old.value)
+    if active:root[storage.MARKER]=dict(schema=storage.SCHEMA)
+    root['retained_synthetic_history']='x'*(950000-len(encoded(root)))
+    old.transport.payload=encoded(storage.encode_root(root))
+    current=ReimportStore(old.transport,old.expected_digest,old.spreadsheet_id)
+    runtime.owner=ReceiptOwner(current)
+    assert len(encoded(current.value))<1000000 and len(current.payload)<1000000
+    if not active:
+        before=current.payload
+        with pytest.raises(StateError,match='receipt_pdf_posting_changed'):posting.post(runtime,scope,**args)
+        assert current.payload==before and current.value==root and not db.writes
+        return
+    assert posting.post(runtime,scope,**args)['written']==1
+    assert len(encoded(current.value))>1000000 and len(current.payload)<1000000
+    assert current.value['retained_synthetic_history']==root['retained_synthetic_history']
+    assert encoded(storage.decode_root(json.loads(current.payload)))==encoded(current.value)
+    assert runtime.owner.read()['requests'][entry['request_id']]['posting']['phase']=='complete'
+    assert bridge.calls.count('claim')==1 and len(db.writes)==3
+    assert accounting.calls==ai.analyze_receipt.call_count==0
 
 
 def test_real_column_rpc_native_cas_and_materializer_preserve_zero_result_and_uuid(monkeypatch):

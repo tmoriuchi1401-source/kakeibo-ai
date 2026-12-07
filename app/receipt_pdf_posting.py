@@ -63,11 +63,14 @@ def validate_plan(plan):
         and row[7]=='検証済み・未記帳' and json.loads(row[8])==request['result'])
     snapshot=json.loads(row[5]);p.validate_snapshot(snapshot,entry)
     require(digest(snapshot)==row[6]==request['snapshot_digest'] and snapshot['inputs']['action']=='原本と全商品を確認')
-    expected=plan['effect'];view=json.loads(entry['native_snapshot_json'])['items_view']
+    # Financial rows come from the existing materializer, including validated
+    # printed tax. Original item IDs stay fixed separately; post() compares the
+    # complete fresh native effect before creating any intent or native claim.
+    expected=plan['effect']
     require(type(expected) is dict and set(expected)=={'rows_digest','receipt_count','expense_rows','import_count','total'}
         and _hash(expected['rows_digest']) and type(expected['receipt_count']) is type(expected['import_count']) is int
         and expected['receipt_count']==expected['import_count']==1 and type(expected['expense_rows']) is int
-        and 1<=expected['expense_rows']<=MAX_ITEMS and expected['expense_rows']==len(view['item_ids'])
+        and 1<=expected['expense_rows']<=MAX_ITEMS
         and type(expected['total']) is int and 1<=expected['total']<=99999999)
     require(type(snapshot['inputs']['amount']) is int and snapshot['inputs']['amount']==expected['total'])
     return plan
@@ -171,9 +174,10 @@ def check_intent(value,request,rid):
 
 
 def save_intent(native,rid,intent):
+    from .receipt_storage import encode_root
     value=deepcopy(native.value);value['receipt_hosted_v1']['requests'][rid]['posting']=deepcopy(intent)
     check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid)
-    require(len(encoded(value))<=1000000);native.save(value)
+    require(len(encoded(encode_root(value)))<=1000000);native.save(value)
 
 
 def preflight(native,scope):
@@ -196,7 +200,7 @@ def prepare(runtime,entry,*,db,observe_financial):
     from .receipt_pdf_review import PDFReviews
     from .pdf_intake_runner import plan as native_plan,ledger_snapshot,ledger_source_id
     from .receipt_plan.planning import check_duplicates
-    from .models import ReceiptResult
+    from .receipt_plan.models import ReceiptResult
     from .receipt_hosted import ReceiptOwner
     from .receipt_hosted_writer import existing_source_owner
     native=runtime.owner.store;ReceiptOwner(native).read();rid=entry['request_id'];frozen=runtime.review.read(rid)
@@ -233,19 +237,56 @@ def prepare(runtime,entry,*,db,observe_financial):
 
 def verify_financial(plan,observation):
     """Existing seven-table values/formulas: only these exact native rows added."""
+    from .receipt_parent_recovery import financial_ranges
     values=deepcopy(observation['values'])
     require(observation['financial_sha256']==digest(values) and observation['financial_metadata_sha256']==digest(observation['metadata'])
-        and observation['financial_metadata_sha256']==plan['before_financial_metadata_digest'])
+        and set(values)=={'FORMULA','UNFORMATTED_VALUE'})
     identities={op['table']:{r[0] for r in op['rows']} for op in plan['native_plan']['operations']}
-    require(set(values)=={'FORMULA','UNFORMATTED_VALUE'})
-    for ranges in values.values():
-        for region in ranges:
-            title=region['range'].split('!')[0].strip("'").replace("''", "'")
-            if title in identities:
-                region['values']=[row for row in region.get('values',[]) if not row or row[0] not in identities[title]]
-                # Sheets omits the values key on an entirely empty range.
-                if not region['values']:region.pop('values')
-    require(digest(values)==plan['before_financial_digest'])
+    wanted_rows={op['table']:{r[0]:r for r in op['rows']} for op in plan['native_plan']['operations']}
+    # The existing INSERT_ROWS writer grows only its three target grids.
+    # Undo that exact growth, not arbitrary metadata differences or old hashes.
+    before_meta=deepcopy(observation['metadata'])
+    for sheet in before_meta['sheets']:
+        props=sheet['properties'];title=props['title']
+        if title in identities:props['gridProperties']['rowCount']-=len(identities[title])
+    require(digest(before_meta)==plan['before_financial_metadata_digest'])
+    after_ranges=financial_ranges(observation['metadata']);before_ranges=financial_ranges(before_meta)
+    restored={}
+    def address(region):
+        match=re.fullmatch(r"'((?:[^']|'')+)'!A([1-9][0-9]*):([A-Z]+)([1-9][0-9]*)",region)
+        require(match is not None)
+        return match[1].replace("''", "'"),int(match[2]),int(match[4])
+    for render,regions in values.items():
+        require([r['range'] for r in regions]==after_ranges)
+        tables={}
+        for region in regions:
+            require(set(region) in ({'range','majorDimension'},{'range','majorDimension','values'}) and region['majorDimension']=='ROWS')
+            title,start,end=address(region['range']);rows=region.get('values',[])
+            require(type(rows) is list and len(rows)<=end-start+1 and all(type(r) is list for r in rows))
+            tables.setdefault(title,{}).update((start+i,row) for i,row in enumerate(rows))
+        for title,ids in identities.items():
+            rows=tables[title];removed=[n for n,row in rows.items() if row and row[0] in ids]
+            require(len(removed)==len(ids) and {rows[n][0] for n in removed}==ids)
+            for n in removed:
+                row=rows[n];wanted=wanted_rows[title][row[0]];width=len(wanted)
+                require(row[:width]+['']*max(0,width-len(row))==wanted)
+                tail=row[width:]
+                if title=='支出明細' and render=='FORMULA' and tail and tail[0]:
+                    from .category_navigation import return_formula,WORKFLOW
+                    workflow=next(s['properties']['sheetId'] for s in before_meta['sheets'] if s['properties']['title']==WORKFLOW)
+                    require(width==13 and tail[0]==return_formula(before_meta['spreadsheetId'],workflow))
+                    tail=tail[1:]
+                require(all(cell=='' for cell in tail))
+            tables[title]={n-sum(i<n for i in removed):row for n,row in rows.items() if n not in removed}
+        restored[render]=[]
+        for region in before_ranges:
+            title,start,end=address(region)
+            rows=[tables[title].get(n,[]) for n in range(start,end+1)]
+            while rows and not rows[-1]:rows.pop()
+            item=dict(range=region,majorDimension='ROWS')
+            if rows:item['values']=rows
+            restored[render].append(item)
+    require(digest(restored)==plan['before_financial_digest'])
 
 
 def post(runtime,scope,*,db,authority,runner,observe_financial,apply):
