@@ -129,7 +129,10 @@ class NativeReceiptWriter:
         if legacy is not None:
             from .receipt_legacy_posting import prepare
             return prepare(self.db, self.readers, parsed, source, legacy, stamp=self.clock())
-        check_duplicates(self.db, source['source_id'], parsed)
+        from . import receipt_purchase_link as purchase_link
+        payment = purchase_link.check(self.db, source, parsed)
+        if payment is not None:
+            return purchase_link.prepare(self.db, self.readers, parsed, source, payment, stamp=self.clock())
         before = read_ledger(self.readers)
         stamp = self.clock()
         planning = PlanningDB(categories)
@@ -141,7 +144,7 @@ class NativeReceiptWriter:
 
     def reconcile(self, plan):
         self._binding(plan)
-        if plan.get('mode') == 'receipt-legacy-confirmation-v1':
+        if plan.get('mode') in {'receipt-legacy-confirmation-v1', 'receipt-existing-purchase-link-v1'}:
             from .receipt_legacy_posting import outcome as legacy_outcome
             return legacy_outcome(self.readers, plan)
         return outcome(self.readers, plan, plan)
@@ -168,7 +171,7 @@ class NativeReceiptWriter:
         self._binding(plan)
         self.authority.check()
         verify_intent(plan)
-        if plan.get('mode') == 'receipt-legacy-confirmation-v1':
+        if plan.get('mode') in {'receipt-legacy-confirmation-v1', 'receipt-existing-purchase-link-v1'}:
             return self._apply_legacy(plan, verify_intent)
         if self.reconcile(plan)[0] != 'not_written':
             raise StateError('receipt_native_reconciliation_required')
@@ -222,7 +225,14 @@ class NativeReceiptWriter:
         if (categories != [tuple(c) for c in plan['categories']]
                 or not validate_receipt_result(parsed, categories)[0]):
             raise StateError('receipt_native_categories_changed')
-        if 'manual_entry' in plan or 'manual_snapshot' in plan:
+        from . import receipt_purchase_link as purchase_link
+        linked = plan.get('mode') == purchase_link.MODE
+        if linked:
+            payment = purchase_link.check(self.db, plan['source'], parsed)
+            if payment is None:
+                raise StateError('receipt_purchase_link_owner_required')
+            fresh = purchase_link.prepare(self.db, self.readers, parsed, plan['source'], payment, stamp=plan['stamp'])
+        elif 'manual_entry' in plan or 'manual_snapshot' in plan:
             if not {'manual_entry', 'manual_snapshot'} <= plan.keys():
                 raise StateError('receipt_legacy_plan_changed')
             fresh = legacy.prepare_manual(self.db, self.readers, plan['manual_entry'], plan['manual_snapshot'], stamp=plan['stamp'])
@@ -236,7 +246,12 @@ class NativeReceiptWriter:
             try:
                 self.authority.check()
                 verify_intent(plan)
-                legacy.verify_review(self.db, self.readers, plan['legacy'])
+                if linked:
+                    if purchase_link.existing_purchase(self.db, parsed,
+                            receipt_import_id='receipt:' + plan['source']['source_id']) != plan['payment']:
+                        raise StateError('receipt_purchase_link_owner_changed')
+                else:
+                    legacy.verify_review(self.db, self.readers, plan['legacy'])
             except Exception:
                 guard_failed = True
                 raise
@@ -254,5 +269,9 @@ class NativeReceiptWriter:
         state, fingerprint = self.reconcile(plan)
         if state != 'written':
             raise StateError('receipt_native_exact_readback_required')
-        return dict(ledger_digest=fingerprint, plan_digest=plan['digest'], exact_readback=True,
-                    write_count=len(plan['steps']))
+        result = dict(ledger_digest=fingerprint, plan_digest=plan['digest'], exact_readback=True,
+                      write_count=len(plan['steps']))
+        if linked:
+            result.update(linked_expense_id=plan['payment']['expense_row'][0], additional_expense_rows=0,
+                          spending_delta=0)
+        return result
