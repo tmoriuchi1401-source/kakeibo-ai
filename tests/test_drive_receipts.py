@@ -1,10 +1,27 @@
 import pytest
 
 from app.drive_receipts import (
+    receipt_intake_exclusions,
     is_supported_receipt_mime,
     normalize_folder_id,
     should_archive_result,
 )
+
+
+@pytest.mark.parametrize('raw',[None,'','[]'])
+def test_no_operator_exclusions_by_default(raw):
+    assert receipt_intake_exclusions(raw)==set()
+
+
+@pytest.mark.parametrize('raw',['invalid private text','{}','null','[1]',
+    '["short"]','["../../private-source"]','["synthetic-excluded-source","synthetic-excluded-source"]'])
+def test_operator_exclusions_reject_invalid_configuration_without_echoing_it(raw):
+    with pytest.raises(ValueError,match='^receipt_intake_exclusions_invalid$'):
+        receipt_intake_exclusions(raw)
+
+
+def test_operator_exclusions_are_only_valid_unique_drive_ids():
+    assert receipt_intake_exclusions('["synthetic-excluded-source"]')=={'synthetic-excluded-source'}
 
 
 def test_normalize_drive_folder_id():
