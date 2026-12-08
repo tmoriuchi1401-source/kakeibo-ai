@@ -251,7 +251,7 @@ jobs:
           RECEIPT_MANIFEST: ${{ inputs.receipt_manifest }}
           RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}
           RECEIPT_LIMIT: ${{ inputs.receipt_limit || '1' }}
-          RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ vars.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}
+          RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}
           REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}
         run: |
           set -euo pipefail

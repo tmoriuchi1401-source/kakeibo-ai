@@ -301,7 +301,8 @@ still requires its original version and all STOP/UNKNOWN/ownership checks.
 This does not accept a changed original or create a replacement request.
 
 `RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS` is an optional JSON list of at most 100
-unique Drive file IDs, supplied by the existing production workflow variable.
+unique Drive file IDs, supplied by an existing-workflow GitHub Secret rather
+than a public run-step variable. No credential or authentication is added.
 It suppresses those IDs before source download in ordinary preparation and
 preview. The empty default excludes nothing. Invalid configuration stops;
 the list grants no analysis, registration, posting or original-action authority.
