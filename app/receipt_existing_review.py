@@ -22,13 +22,15 @@ def require(value):
 def context(runtime,name='corrections'):
     from .receipt_hosted_writer import NativeReceiptWriter,ProductionReceiptAuthority
     from .receipt_purpose_owner import NativePurposeServices
-    require(name in {'corrections','money'} and runtime.native_apply is False and runtime.legacy_migration is False
+    require(name in {'corrections','money'} and type(runtime.native_apply) is bool and runtime.legacy_migration is False
+        and runtime.owner.financial_apply is runtime.native_apply
         and type(runtime.writer) is NativeReceiptWriter
         and type(runtime.writer.authority) is ProductionReceiptAuthority
         and type(runtime.purpose_services) is NativePurposeServices and runtime.review is not None)
     runtime.writer.authority.check()
     state=runtime.owner.read()
-    require(state['financial_write_enabled'] is False and 'review_only_plan' not in state)
+    require((state['financial_write_enabled'] is False or runtime.native_apply is True)
+        and 'review_only_plan' not in state)
     return state,runtime.purpose_services._get(name)
 
 

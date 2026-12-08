@@ -199,7 +199,7 @@ def preflight(native,scope):
     return state
 
 
-def prepare(runtime,entry,*,db,observe_financial):
+def prepare(runtime,entry,*,db,observe_financial,normal_claimed=None):
     """Read-only planning with actual registered/native evidence and materializer."""
     from .receipt_registered_pdf import validate as registered
     from .receipt_pdf_review import PDFReviews
@@ -208,17 +208,30 @@ def prepare(runtime,entry,*,db,observe_financial):
     from .receipt_plan.models import ReceiptResult
     from .receipt_hosted import ReceiptOwner
     from .receipt_hosted_writer import existing_source_owner
-    native=runtime.owner.store;ReceiptOwner(native).read();rid=entry['request_id'];frozen=runtime.review.read(rid)
+    native=runtime.owner.store;rid=entry['request_id'];frozen=runtime.review.read(rid)
+    if normal_claimed is None:
+        ReceiptOwner(native).read()
+        require(frozen['entry']==entry and frozen['row'][7]=='検証済み・未記帳')
+    else:
+        from .receipt_normal_pdf_posting import normal_context
+        normal_context(runtime)
+        request=native.value['receipt_hosted_v1']['requests'][rid]
+        require(frozen==dict(entry=entry,row=normal_claimed) and normal_claimed[7:9]==['検証中','']
+            and request['state']=='started' and request['phase']=='registration' and 'posting' not in request)
     financial=observe_financial()
     require(financial['financial_sha256']==digest(financial['values']) and financial['financial_metadata_sha256']==digest(financial['metadata']))
-    require(frozen['entry']==entry and frozen['row'][7]=='検証済み・未記帳')
     validated=registered(runtime,rid,entry,frozen['row'])
     require(validated['state']=='検証済み・未記帳' and validated['issues']==[])
     service=runtime.purpose_services._get('pdf');require(type(service) is PDFReviews)
     from .receipt_shared_sources import SharedSourceBindings
     bound=service.shared_sources
-    require(type(bound) is SharedSourceBindings and bound.stage_enabled is False
-        and bound.native_file_id==native.transport.binding.file_id and bound.contains_source(entry['source']['source_id']))
+    if normal_claimed is None:
+        require(type(bound) is SharedSourceBindings and bound.stage_enabled is False
+            and bound.native_file_id==native.transport.binding.file_id and bound.contains_source(entry['source']['source_id']))
+        source_digest=bound.expected_digest
+    else:
+        from .receipt_normal_pdf_posting import source_fingerprint
+        source_digest=source_fingerprint(runtime,entry)
     observed=service.observe(entry);before=service.store.load();record=before['pages'][observed['page_key']]
     require(record['status']!='privacy_observation_changed')
     unit=record['units'][observed['unit_id']];proposal=validated['native_proposal'];categories=db.categories();ledger=ledger_snapshot(db)
@@ -230,7 +243,7 @@ def prepare(runtime,entry,*,db,observe_financial):
         unit_id=observed['unit_id'],unit_digest=digest(unit),page=deepcopy(record['page']),native_plan=planned,
         native_snapshot=deepcopy(proposal['snapshot']),confirmation=deepcopy(proposal['registration_evidence']['confirmation']),
         categories=deepcopy(categories),before_registry_digest=digest(before),before_ledger_digest=digest(ledger),
-        registry_binding_digest=digest(service.store.io.config),source_binding_digest=bound.expected_digest,
+        registry_binding_digest=digest(service.store.io.config),source_binding_digest=source_digest,
         before_financial_digest=financial['financial_sha256'],before_financial_metadata_digest=financial['financial_metadata_sha256'],
         review_binding=deepcopy(runtime.review.binding))
     result['digest']=digest(result);check_bundle(result)
@@ -409,7 +422,12 @@ def preview_from_environment(env):
 
 class RegisteredPDFExecution:
     """Checks existing private parent + exact financial intent, never issues authority."""
-    def __init__(self,native,scope,plan,*,port,bound,authority):
+    def __init__(self,native,scope,plan,*,port,bound,authority,normal_runtime=None):
+        self.normal_runtime=normal_runtime
+        if normal_runtime is not None:
+            from .receipt_normal_pdf_posting import initialize_execution
+            initialize_execution(self,normal_runtime,native,scope,plan,port,bound,authority)
+            return
         from .receipt_hosted_writer import ProductionReceiptAuthority
         from .receipt_hosted_review import OwnerReviewPort
         from .receipt_shared_sources import SharedSourceBindings
@@ -425,6 +443,10 @@ class RegisteredPDFExecution:
         self.request_id=plan['entry']['request_id'];self.claimed_registry_digest=None;self.expected_claim=None
 
     def guard(self):
+        if self.normal_runtime is not None:
+            from .receipt_normal_pdf_posting import execution_guard
+            execution_guard(self)
+            return
         from .receipt_manual_posting import execution_request
         from .receipt_review_layout import supported_status
         execution_request(self.authority.env,self.scope,apply=True);self.authority.check()

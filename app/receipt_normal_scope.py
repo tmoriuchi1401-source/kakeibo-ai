@@ -100,7 +100,13 @@ def checked(root, phase):
         require(archived==bases)
         require((state.get('review_only_plan') == plan if phase == 'started' else 'review_only_plan' not in state)
                 and state['enabled'] is True
-                and state['financial_write_enabled'] is False and state['stopped'] is False
+                # The completed archive proves the old metadata-only cutover,
+                # not the current runtime's financial permission. Maintenance
+                # phases still require OFF; ReceiptOwner and the native writer
+                # separately admit the current execution/parent authority.
+                and type(state['financial_write_enabled']) is bool
+                and (phase == 'complete' or state['financial_write_enabled'] is False)
+                and state['stopped'] is False
                 and config['legacy_plan_digest'] == plan['digest']
                 and config['legacy_requests_digest'] == digest(bases))
         for entry in plan['entries']:

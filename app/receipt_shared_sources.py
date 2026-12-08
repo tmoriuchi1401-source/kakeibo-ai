@@ -171,7 +171,7 @@ def open_existing(env,settings):
         # resuming any started/UNKNOWN attempt remains forbidden.
         state=fresh.value.get('receipt_hosted_v1')
         require(type(state) is dict and state.get('schema')=='receipt_hosted_v1' and state.get('enabled') is True
-            and state.get('stopped') is False and state.get('financial_write_enabled') is False)
+            and state.get('stopped') is False and type(state.get('financial_write_enabled')) is bool)
         require(KEY in fresh.value);return fresh.value[KEY]
     plan=installed()
     def identities():

@@ -20,7 +20,8 @@ def should_archive_result(result: dict) -> bool:
     status = result.get("status")
     # Import IDs and needs_review are NOT proof of final accounting. Legacy
     # originals stay safely in place until independently reconciled.
-    return status == 'imported' and result.get('accounting_readback_complete') is True
+    return (status == 'imported' and result.get('accounting_readback_complete') is True
+            and result.get('source_action_authority', True) is True)
 
 
 def is_supported_receipt_mime(mime_type: str) -> bool:

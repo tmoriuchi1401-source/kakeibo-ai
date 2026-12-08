@@ -208,7 +208,10 @@ class Projection:
 
 def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
     if unified_runtime is not None:
-        if apply is not True or financial_write is not False:raise StateError('receipt_scan_pdf_review_changed')
+        state=unified_runtime.owner.read()
+        if (apply is not True or type(financial_write) is not bool
+                or financial_write is not (unified_runtime.native_apply and state['financial_write_enabled'])):
+            raise StateError('receipt_scan_pdf_review_changed')
         from .receipt_scan_pdf_reviews import UnifiedPDFProjection
         from .sheets import SheetsReadPacer
         projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61))
@@ -262,7 +265,11 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 counts['found']+=1
                 try:
                     unit=context.store.load()['pages'][key]['units'][uid]
-                    if unified_runtime is not None and unit['candidate'].get('ui_projected'):
+                    if unified_runtime is not None and unit['status'] in TERMINAL:
+                        # Retained native completion is not a new registration
+                        # or a reason to replay the old projection's inputs.
+                        outcome={'status':'terminal','write':0}
+                    elif unified_runtime is not None and unit['candidate'].get('ui_projected'):
                         # Legacy input/confirmation belongs to its native owner.
                         # Display its native hold; never read/adopt old UI cells.
                         outcome={'status':'posting_authority_required','write':0}
@@ -272,7 +279,21 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                         if outcome.get('status')=='posting_authority_required' and apply and financial_write:
                             prepared=runner.prepare_manual(key,uid,snapshot)
                             if prepared['status']=='awaiting_authenticated_confirmation':projection.confirmation_link(key,uid)
-                    else:outcome=runner.post_normal(key,uid,apply=apply and financial_write)
+                    else:
+                        if unified_runtime is not None and financial_write:
+                            def execution_guard():
+                                unified_runtime.writer.authority.check()
+                                current=unified_runtime.owner.read()
+                                if (current['financial_write_enabled'] is not True or unified_runtime.native_apply is not True
+                                        or unified_runtime.owner.store.transport.read()!=unified_runtime.owner.store.payload):
+                                    raise StateError('receipt_hosted_unknown_no_retry')
+                                unified_runtime._fresh(source)
+                            execution_guard()
+                            outcome=runner.post_normal(key,uid,apply=True,execution_guard=execution_guard)
+                        else:outcome=runner.post_normal(key,uid,apply=apply and financial_write)
+                    if (unified_runtime is not None and financial_write
+                            and (outcome.get('retry_allowed') is False or outcome.get('write_outcome')=='unknown')):
+                        raise StateError('pdf_registered_reconciliation_required')
                     status=outcome['status']
                     if status=='imported':counts['written']+=1;projection.hide(key,uid)
                     elif status in {'complete','terminal'}:
@@ -285,11 +306,16 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                     else:
                         counts['needs_review']+=1
                         if apply:projection.unit(key,uid)
-                except StateError:
+                except StateError as error:
+                    if (unified_runtime is not None and financial_write
+                            and str(error)=='pdf_registered_reconciliation_required'):
+                        raise  # Stop before another Unit, never auto-complete an uncertain attempt.
                     counts['needs_review']+=1
                     if apply:projection.unit(key,uid)
                 except Exception:counts['failure']+=1
-        if apply and financial_write:
+        # Unified financial activation is not original-move authority. Keep its
+        # all-member completion/original operation separately approved.
+        if apply and financial_write and unified_runtime is None:
             try:
                 current=context.store.load();pages=[r for r in current['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
                 if len(pages)==source['page_count'] and all(r['units'] and all(u['status'] in TERMINAL for u in r['units'].values()) for r in pages):

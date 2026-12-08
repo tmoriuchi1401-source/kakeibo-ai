@@ -64,7 +64,20 @@ def test_native_factory_is_connected_but_apply_cannot_be_enabled_by_environment(
     assert any(isinstance(n.func, ast.Name) and n.func.id == 'NativeReceiptWriter' for n in calls)
     assert any(isinstance(n.func, ast.Name) and n.func.id == 'open_review' for n in calls)
     assembly = next(n for n in calls if isinstance(n.func, ast.Name) and n.func.id == 'HostedReceiptPipeline')
-    assert next(k.value for k in assembly.keywords if k.arg == 'native_apply').value is False
+    # Normal execution now opts in explicitly; all other callers keep OFF.
+    # Neither an environment flag nor an old migration archive selects apply.
+    options=dict(zip((a.arg for a in factory.args.kwonlyargs),factory.args.kw_defaults))
+    assert isinstance(options['native_apply'],ast.Constant) and options['native_apply'].value is False
+    selected=next(k.value for k in assembly.keywords if k.arg == 'native_apply')
+    assert isinstance(selected,ast.Name) and selected.id=='native_apply'
+    assert not any(isinstance(n,ast.Name) and n.id=='native_apply' and isinstance(n.ctx,ast.Store)
+                   for n in ast.walk(factory))
+    production=tree('app/production_source.py')
+    compositions=[n for n in ast.walk(production) if isinstance(n,ast.Call)
+                  and isinstance(n.func,ast.Name) and n.func.id=='open_pipeline']
+    assert len(compositions)==2
+    opt_in=[k.value for call in compositions for k in call.keywords if k.arg=='native_apply']
+    assert len(opt_in)==1 and isinstance(opt_in[0],ast.Constant) and opt_in[0].value is True
     migration=next(k.value for k in assembly.keywords if k.arg == 'legacy_migration')
     expected=ast.parse("'review_only_plan' in store.value.get(KEY,{})",mode='eval').body
     assert ast.dump(migration,include_attributes=False)==ast.dump(expected,include_attributes=False)

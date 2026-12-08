@@ -18,12 +18,13 @@ class UnifiedPDFProjection:
         from .receipt_pdf_review import PDFReviews
         from .pdf_intake_registry import RegistryStore
         from .page_receipt_model import digest
-        require(type(runtime) is HostedReceiptPipeline and runtime.native_apply is False
+        require(type(runtime) is HostedReceiptPipeline and type(runtime.native_apply) is bool
+            and runtime.owner.financial_apply is runtime.native_apply
             and runtime.legacy_migration is False and type(runtime.writer) is NativeReceiptWriter
             and type(runtime.writer.authority) is ProductionReceiptAuthority
             and type(runtime.purpose_services) is NativePurposeServices and runtime.review is not None)
         state=runtime.owner.read()
-        require(state['financial_write_enabled'] is False and 'review_only_plan' not in state)
+        require((state['financial_write_enabled'] is False or runtime.native_apply is True) and 'review_only_plan' not in state)
         runtime.writer.authority.check()
         service=runtime.purpose_services._get('pdf')
         require(type(service) is PDFReviews and type(context.store) is RegistryStore

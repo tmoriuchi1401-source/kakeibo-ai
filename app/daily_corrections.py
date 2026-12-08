@@ -53,22 +53,27 @@ class DailyCorrections:
         if row[12] not in ("","active"):raise ProjectionError("correction_expense_inactive")
         return number,row[:13]
 
-    def prepare(self, request_id, expense_id, changes,*,form_digest=None):
+    def prepare(self, request_id, expense_id, changes,*,form_digest=None,receipt_request_id=None):
         if not re.fullmatch(r"REQ-[a-f0-9]{32}",request_id):
             raise ProjectionError("correction_request_id_invalid")
         if not expense_id or not changes or not set(changes)<=set(FIELDS)|{"category_id"}:
             raise ProjectionError("correction_fields_invalid")
+        if receipt_request_id is not None and (type(receipt_request_id) is not str
+                or not re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}",receipt_request_id)
+                or request_id != 'REQ-'+receipt_request_id.replace('-','')):
+            raise ProjectionError("correction_request_id_invalid")
         before=self.store.read("corrections")
         inbox=self._requests()
         old=inbox["requests"].get(request_id)
         if old:
-            if old["expense_id"]!=expense_id or old["changes"]!=changes:
+            if old["expense_id"]!=expense_id or old["changes"]!=changes or old.get('receipt_request_id')!=receipt_request_id:
                 raise ProjectionError("correction_request_reused")
             return deepcopy(old)
         item=self.preview(expense_id,changes)
         now=stamp()
         item.update(state="queued",error="",created_at=now,updated_at=now)
         if form_digest is not None:item["form_digest"]=form_digest
+        if receipt_request_id is not None:item['receipt_request_id']=receipt_request_id
         inbox["requests"][request_id]=item
         replace_document(self.store,"corrections",before,inbox)
         return deepcopy(item)
@@ -113,10 +118,15 @@ class DailyCorrections:
         replace_document(self.store,"corrections",before,inbox)
         return deepcopy(item)
 
-    def apply(self, request_id):
+    def apply(self, request_id, *, before_write=None):
         before=self._requests()
         if request_id not in before["requests"]:raise ProjectionError("correction_request_not_found")
         item=deepcopy(before["requests"][request_id])
+        # Unified attempts retain their receipt-store UNKNOWN fence. Ordinary
+        # periodic correction polling must never resume those native intents.
+        if 'receipt_request_id' in item and (not callable(before_write)
+                or request_id != 'REQ-'+str(item['receipt_request_id']).replace('-','')):
+            raise ProjectionError('correction_unified_owner_required')
         if item["state"] in {"applied","failed"}:return item
         if item["state"] not in {"queued","pending"}:raise ProjectionError("correction_state_invalid")
         try:
@@ -148,6 +158,8 @@ class DailyCorrections:
                     item=deepcopy(item)
                     item.update(state="failed",updated_at=stamp(),error="latest_values_changed")
                 else:
+                    if before_write is not None:
+                        before_write()
                     self.db.update_expense_fields(number,item["cells"])
                     _,latest=self._read_target(item["expense_id"])
                     if fingerprint(latest)!=item["after"]:
@@ -163,6 +175,7 @@ class DailyCorrections:
         if type(limit) is not int or not 1<=limit<=100:raise ProjectionError("correction_limit_invalid")
         result={"corrections_applied":0,"corrections_failed":0}
         for key,item in self._requests()["requests"].items():
+            if 'receipt_request_id' in item:continue
             if item["state"] not in {"queued","pending"}:continue
             if sum(result.values())>=limit:break
             outcome=self.apply(key)

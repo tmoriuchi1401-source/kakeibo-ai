@@ -1,8 +1,8 @@
 """Native receipt writer adapter using existing production and ledger contracts.
 
-The production factory always selects prepare-only. No environment flag or
-synthetic result can turn this adapter into financial permission. The apply
-method also requires the existing private production attempt and source intent.
+Normal composition also requires the current Root financial setting. No
+environment flag or synthetic result supplies financial permission. The apply
+method requires the existing private production attempt and source intent.
 """
 from copy import deepcopy
 

@@ -135,7 +135,7 @@ def test_actual_pipeline_factory_uses_normal_receiver_and_retains_exact_old_sour
 
 
 @pytest.mark.parametrize('change', ['started', 'empty', 'key', 'plan', 'manifest', 'request',
-    'native_request', 'readback', 'folder', 'principal', 'live_plan', 'financial', 'stopped','malformed_posting','null_posting'])
+    'native_request', 'readback', 'folder', 'principal', 'live_plan', 'invalid_financial', 'stopped','malformed_posting','null_posting'])
 def test_incomplete_or_altered_archive_fences_owner_and_script_before_source_read(monkeypatch, change):
     runtime, _, ai, port, db, _, entry, settings, record = rig(monkeypatch)
     value = deepcopy(runtime.owner.store.value)
@@ -151,7 +151,7 @@ def test_incomplete_or_altered_archive_fences_owner_and_script_before_source_rea
     if change == 'folder': r['config']['after_binding']['folder_id'] = r['config']['before_binding']['folder_id']
     if change == 'principal': r['config']['after_binding']['owner_email'] = 'other@synthetic.invalid'
     if change == 'live_plan': value[KEY]['review_only_plan'] = record['legacy_plan']
-    if change == 'financial': value[KEY]['financial_write_enabled'] = True
+    if change == 'invalid_financial': value[KEY]['financial_write_enabled'] = 'true'
     if change == 'stopped': value[KEY]['stopped'] = True
     if change == 'malformed_posting': value[KEY]['requests'][entry['request_id']]['posting']=dict(schema='arbitrary',phase='complete')
     if change == 'null_posting': value[KEY]['requests'][entry['request_id']]['posting']=None

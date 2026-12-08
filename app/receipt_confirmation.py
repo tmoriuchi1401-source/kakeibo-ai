@@ -24,6 +24,23 @@ def medical_categories(categories):
     return [tuple(c) for c in categories if c[0]=='医療・保険' and c[1] in {'病院','薬','その他'}]
 
 
+def parse_medical_inputs(inputs,categories):
+    """The existing fully manual parser, shared with durable intent checking."""
+    v=list(inputs)
+    day=_date(v[0]);amount=_money(str(v[2]).replace(',',''));category=str(v[3]).split('｜')
+    if not day:
+        match=re.fullmatch(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})',str(v[0]))
+        if match:
+            try:day=date(*map(int,match.groups())).isoformat()
+            except ValueError:pass
+    if not day or not str(v[1]).strip() or amount is None or amount<=0 or len(category)!=2:
+        raise ValueError('支払日・発行施設・本人の実支払額・カテゴリを入力してください')
+    if tuple(category) not in medical_categories(categories):
+        raise ValueError('既存マスタの医療費カテゴリを選択してください')
+    return ReceiptResult(date=day,merchant=str(v[1]).strip(),total=int(amount),payment_method=str(v[4]),
+        items=[ReceiptItem(name='医療費（本人確認）',amount=int(amount),major_category=category[0],minor_category=category[1])])
+
+
 def review_id(kind, source):
     return "review-" + digest([kind, source["source_id"], source["version"], source["sha256"]])[:24]
 
@@ -358,6 +375,7 @@ class ReceiptConfirmation:
         for key,(_,row) in self.ui_rows().items():
             if key not in self.items:raise StateError('confirmation_unknown_ui_identity')
             old=self.items[key]
+            if old.get('receipt_request_id'):continue
             if old['status'] in {'applied','closed_user','closed_machine','superseded'}:continue
             inputs=row[INPUT_START:INPUT_END]
             if inputs!=old.get('inputs'):
@@ -369,20 +387,7 @@ class ReceiptConfirmation:
     def _parsed(self,item):
         if item['kind']=='normal':
             return ReceiptResult.model_validate(self.store.value['records'][item['source']['source_id']]['parsed'])
-        v=list(item['inputs'])
-        day=_date(v[0]);amount=_money(str(v[2]).replace(',',''));category=str(v[3]).split('｜')
-        if not day:
-            import re
-            match=re.fullmatch(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})',str(v[0]))
-            if match:
-                try:day=date(*map(int,match.groups())).isoformat()
-                except ValueError:pass
-        if not day or not str(v[1]).strip() or amount is None or amount<=0 or len(category)!=2:
-            raise ValueError('支払日・発行施設・本人の実支払額・カテゴリを入力してください')
-        if tuple(category) not in medical_categories(self.db.categories()):
-            raise ValueError('既存マスタの医療費カテゴリを選択してください')
-        return ReceiptResult(date=day,merchant=str(v[1]).strip(),total=int(amount),payment_method=str(v[4]),
-            items=[ReceiptItem(name='医療費（本人確認）',amount=int(amount),major_category=category[0],minor_category=category[1])])
+        return parse_medical_inputs(item['inputs'],self.db.categories())
 
     def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None,
               protected_review_rows=None,manual_legacy_evidence=None):
@@ -464,6 +469,8 @@ class ReceiptConfirmation:
         self.close_keep_existing()
         written=0
         for key,old in list(self.items.items()):
+            if old.get('receipt_request_id'):
+                continue  # The unified owner alone may finish its durable intent.
             if kinds is not None and old['kind'] not in kinds:
                 continue
             if old['kind']=='medical' and old.get('decision_origin')=='automatic' and old['status']=='pending':
@@ -547,7 +554,9 @@ class ReceiptConfirmation:
             self._write_accounting_plan(key,item);written+=1
         return written
 
-    def _write_accounting_plan(self,key,item):
+    def _write_accounting_plan(self,key,item,*,before_write=None):
+        if item.get('receipt_request_id') and before_write is None:
+            raise StateError('confirmation_unified_owner_required')
         if item['kind']=='medical':
             action=str(item.get('inputs',['']*8)[5])
             if (item.get('decision_origin')=='automatic'
@@ -558,6 +567,7 @@ class ReceiptConfirmation:
         from .medical_local_duplicate import verify_saved_targets
         verify_saved_targets(item,self.tables)
         for title,row in item['plan']:
+            if before_write is not None:before_write()
             matches=[(n,r) for n,r in enumerate(_rows(self.db,title),2) if r and r[0]==row[0]]
             if len(matches)>1:raise StateError('confirmation_duplicate_accounting_identity')
             try:
@@ -565,17 +575,21 @@ class ReceiptConfirmation:
                     if not same_row(title,matches[0][1],row):self.db.update_row_raw(title,matches[0][0],row)
                 else:self.db.append_raw(title,[row])
             except Exception:
+                if before_write is not None:
+                    raise StateError('confirmation_write_unknown') from None
                 actual=[r for r in _rows(self.db,title) if r and r[0]==row[0]]
                 if len(actual)!=1 or not same_row(title,actual[0],row):raise StateError('confirmation_write_unknown') from None
         if not self._complete(item['plan']):raise StateError('confirmation_readback_mismatch')
         verify_saved_targets(item,self.tables)
+        if before_write is not None:before_write()
         item['status']='applied';self.save_item(key,item)
 
     def refresh_needed(self):
-        return any(x['status']=='applied' and not x.get('display_refreshed') for x in self.items.values())
+        return any(not x.get('receipt_request_id') and x['status']=='applied' and not x.get('display_refreshed') for x in self.items.values())
 
     def mark_refreshed(self):
         for key,old in list(self.items.items()):
+            if old.get('receipt_request_id'):continue
             if old['status']=='applied' and not old.get('display_refreshed'):
                 item=deepcopy(old);item['display_refreshed']=True;self.save_item(key,item)
 
@@ -589,6 +603,7 @@ class ReceiptConfirmation:
         # INSERT_ROWS may shift displayed rows. Finish every positional update
         # before appending so captured row numbers cannot target a new identity.
         for key,item in sorted(self.items.items(),key=lambda pair:pair[0] not in existing):
+            if item.get('receipt_request_id'):continue
             if item['status']=='closed_machine' and key not in existing:continue
             medical=item['kind']=='medical'
             if item['kind']=='intake':
