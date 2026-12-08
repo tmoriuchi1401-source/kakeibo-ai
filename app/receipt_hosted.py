@@ -680,10 +680,10 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
     def fresh(source):
         verify(source,review_source_folder(settings,store,env,source))
         return True
-    from .receipt_plan.planning import check_duplicates
+    from .receipt_purchase_link import check as check_purchase
     def duplicate(source, parsed):
         try:
-            check_duplicates(pipeline.db, source['source_id'], parsed)
+            check_purchase(pipeline.db, source, parsed)
             return False
         except StateError:
             return True

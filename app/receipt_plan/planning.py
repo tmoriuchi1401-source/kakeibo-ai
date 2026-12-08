@@ -8,7 +8,7 @@ def table_rows(db,title):
     width={'レシート':'I','支出明細':'M','取込データ':'L'}[title]
     return db.get_raw(f"'{title}'!A2:{width}")
 
-def check_duplicates(db,source_id,result,*,verified_distinct=frozenset()):
+def check_duplicates(db,source_id,result,*,verified_distinct=frozenset(),linked_expense_id=''):
     """Same identity is handled by exact replay; other matching totals are held."""
     rid='R-'+source_id;iid='receipt:'+source_id
     if any(r and r[0] in {rid,iid} for title in ('レシート','取込データ') for r in table_rows(db,title)):
@@ -21,6 +21,7 @@ def check_duplicates(db,source_id,result,*,verified_distinct=frozenset()):
             raise StateError('canary_possible_duplicate')
     for row in table_rows(db,'支出明細'):
         if len(row)<5:continue
+        if linked_expense_id and row[0]==linked_expense_id:continue
         if len(row)>12 and row[12] in {'superseded','excluded'}:continue
         if len(row)>9 and row[9] in verified_distinct:continue
         day=_date(row[1])
