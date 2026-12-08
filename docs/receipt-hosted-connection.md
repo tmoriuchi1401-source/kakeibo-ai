@@ -291,3 +291,23 @@ already validated nonmedical manual entries. This does not replace v1 or
 authorize activation; its fixed deployment/financial approval remains separate.
 Actions concurrency does not serialize direct external edits: fresh source,
 native and input checks plus the existing ScriptLock are still required.
+
+## Suppressing originals from new intake
+
+An existing hosted native review or receipt record keeps its source ID
+out of new intake even when the current metadata version changes. Its frozen
+source, input and history remain unchanged; processing that existing request
+still requires its original version and all STOP/UNKNOWN/ownership checks.
+This does not accept a changed original or create a replacement request.
+
+`RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS` is an optional JSON list of at most 100
+unique Drive file IDs, supplied by an existing-workflow GitHub Secret rather
+than a public run-step variable. No credential or authentication is added.
+It suppresses those IDs before source download in ordinary preparation and
+preview. The empty default excludes nothing. Invalid configuration stops;
+the list grants no analysis, registration, posting or original-action authority.
+An operator may separately approve it for owner-confirmed existing purchases
+that must remain in the inbox without being read or registered again. Preserve
+their existing purchase IDs and unresolved original-version/privacy conditions.
+Code presence is not approval to set the variable or enable receipt finance
+or schedules. No Script deployment, new UI, writer or authentication is needed.

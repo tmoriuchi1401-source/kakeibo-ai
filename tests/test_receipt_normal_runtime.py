@@ -211,20 +211,31 @@ def test_normal_PDF_parent_change_between_appends_keeps_native_unknown_fence(mon
 
 
 @pytest.mark.parametrize('financial',[False,True])
-def test_intake_preparation_then_normal_factory_writer_and_readback(monkeypatch,tmp_path,financial):
+@pytest.mark.parametrize('protected',[False,True])
+def test_intake_preparation_then_normal_factory_writer_and_readback(monkeypatch,tmp_path,financial,protected):
     from app import receipt_confirmation_production as preparation
     runtime,_,ai,port,db,_,old,old_request,history,source,raw=opened(monkeypatch,financial=financial)
     settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
         receipt_drive_folder_id=port.state['config']['folder_id'],processed_drive_folder_id='synthetic-processed-folder')
     observed=dict(id=source['source_id'],name='Synthetic normal receipt',mimeType=source['mime_type'],version=source['version'],parents=[settings.receipt_drive_folder_id],trashed=False)
     monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,lambda *_:deepcopy(observed)))
-    reader=Mock();reader.files().list().execute.return_value=dict(files=[observed])
+    files=[observed]
+    if protected:
+        from app.receipt_confirmation import medical_waiting_item,review_id
+        held=dict(source_id='synthetic-frozen-medical',version='14',mime_type='image/png',sha256='a'*64)
+        whole=deepcopy(runtime.owner.store.value)
+        whole.setdefault('confirmation_items',{})[review_id('medical',held)]=medical_waiting_item(held,settings.receipt_drive_folder_id)
+        runtime.owner.store.save(whole)
+        files=[dict(id=held['source_id'],version='15',mimeType=held['mime_type']),
+            dict(id='synthetic-closed-purchase',version='5',mimeType='application/pdf'),observed]
+    reader=Mock();reader.files().list().execute.return_value=dict(files=files)
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
     monkeypatch.setattr('app.google_clients.download_drive_file',lambda sid,*_:raw if sid==source['source_id'] else pytest.fail('Unexpected source'))
     monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification='normal',gemini_allowed=True))
     monkeypatch.setattr('app.receipt_hosted.production_authority',lambda *_:runtime.writer.authority)
     plan=tmp_path/'scan.json';env=dict(RECEIPT_SCAN_PLAN=str(plan),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding',
         RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt)
+    if protected:env['RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS']='["synthetic-closed-purchase"]'
     before=runtime.owner.store.transport.read();result=preparation.execute(env,True)
     assert result['written']==0 and db.calls==0 and runtime.owner.store.transport.read()==before
     scan=json.loads(plan.read_text());assert scan['hosted_receipts'] and not scan['multipage_sources'] and len(scan['sources'])==1
@@ -236,6 +247,12 @@ def test_intake_preparation_then_normal_factory_writer_and_readback(monkeypatch,
     else:assert answer['reason']=='financial_write_off' and db.calls==0
     reader.files().update.assert_not_called()
     assert runtime.owner.read()['requests'][old['request_id']]==old_request and runtime.owner.store.value['receipt_normal_scope_history']==history
+    native=runtime.owner.store.transport.read();rows=deepcopy(db.rows);calls=ai.analyze_receipt.call_count
+    result=runtime.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['reason']=='durable_receipt_exists'
+    assert runtime.owner.store.transport.read()==native and db.rows==rows and ai.analyze_receipt.call_count==calls
+    if protected:
+        assert runtime.owner.store.value['confirmation_items'][review_id('medical',held)]['source']==held
 
 
 def test_intake_preparation_rejects_revoked_parent_before_any_scan_or_native_mutation(monkeypatch,tmp_path):

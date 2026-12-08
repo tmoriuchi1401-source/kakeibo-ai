@@ -1,5 +1,6 @@
 from __future__ import annotations
 import re
+import json
 from datetime import datetime, timezone
 from .google_clients import drive_service, download_drive_file
 from .receipt_pipeline import ReceiptPipeline
@@ -34,6 +35,19 @@ def receipt_batch(files, limit="1", *, excluded=()):
         raise RuntimeError("receipt_intake_limit_invalid")
     return [f for f in files if is_supported_receipt_mime(f["mimeType"])
             and f["id"] not in excluded][:int(limit)]
+
+
+def receipt_intake_exclusions(raw):
+    """Operator-configured suppression only; never admits or completes a source."""
+    try:
+        values=json.loads(raw or '[]')
+        if (type(values) is not list or len(values)>100 or
+                any(type(v) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{10,150}',v) for v in values) or
+                len(set(values))!=len(values)):
+            raise ValueError()
+    except (ValueError,TypeError):
+        raise ValueError('receipt_intake_exclusions_invalid') from None
+    return set(values)
 
 
 def process_inbox(folder_id:str,pipeline:ReceiptPipeline,processed_folder_id:str="", *,

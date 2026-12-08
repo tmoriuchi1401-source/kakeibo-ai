@@ -114,6 +114,7 @@ def test_parent_is_disabled_by_default_and_only_runs_validated_main():
     assert "'47 21 * * *') scope=drive_bank; args+=(--bank-apply) ;;" in script
     assert 'args+=(--scope "$scope")' in script
     execute = next(step for step in job["steps"] if step.get("name") == "Execute sources and dependent accounting serially")
+    assert execute['env']['RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS']=='${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}'
     assert execute["env"]["EVENT_SCHEDULE"] == "${{ github.event.schedule }}"
     uses = [step.get("uses", "") for step in job["steps"]]
     assert not any("cache/save" in value for value in uses)

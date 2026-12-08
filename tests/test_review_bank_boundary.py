@@ -40,6 +40,11 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 def without_existing_review_delta(path, source):
+    if path=='.github/workflows/kakeibo-production.yml':
+        line='          RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}\n'
+        assert source.count(line)==1,'fixed receipt suppression Secret changed'
+        source=source.replace(line,'',1)
+        assert sha(source)=='228865856cea83f8e186513bb8c58a2097a71f9ec1c8b859645fc6ad3da069d4','unreviewed main263 execution change'
     fixed=json.loads((ROOT/'tests/fixtures/receipt_existing_review_shared_delta.json').read_text(encoding='utf-8'))
     assert fixed['base_git_sha']=='62d65a0c4159af578e62cbab4f031f2739fdb6bd'
     expected={
@@ -198,6 +203,7 @@ def test_shared_mutation_cannot_hide_inside_or_outside_fixed_receipt_blocks(path
     ('.github/workflows/kakeibo-production.yml','inputs.review_existing_only != true','inputs.review_existing_only == true'),
     ('.github/workflows/kakeibo-production.yml','REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}','REVIEW_EXISTING_ONLY: true'),
     ('.github/workflows/kakeibo-production.yml',"'31 22 * * *'","'31 21 * * *'"),
+    ('.github/workflows/kakeibo-production.yml','secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS','vars.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),
 ])
 def test_existing_review_delta_rejects_scope_owner_and_schedule_mutations(path,old,new):
     source=(ROOT/path).read_text(encoding='utf-8');changed=source.replace(old,new)

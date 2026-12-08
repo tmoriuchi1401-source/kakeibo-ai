@@ -238,9 +238,11 @@ def receipts(settings, *, apply: bool) -> dict:
         raise RuntimeError("receipt_inbox_collection_incomplete")
     identities = db.import_ids()
     counts["new_eligible"] = 0
-    from .drive_receipts import receipt_batch
+    from .drive_receipts import receipt_batch,receipt_intake_exclusions
     files=response.get("files", [])
     existing={f['id'] for f in files if f"receipt:{f['id']}" in identities}
+    suppressed=receipt_intake_exclusions(os.environ.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
+    existing.update(f['id'] for f in files if f['id'] in suppressed)
     counts['unchanged']=len(existing)
     for file in receipt_batch(files,os.environ.get('RECEIPT_INTAKE_LIMIT','1'),excluded=existing):
         if not is_supported_receipt_mime(file["mimeType"]):

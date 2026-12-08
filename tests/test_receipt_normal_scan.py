@@ -59,6 +59,72 @@ def test_ordinary_normal_scan_still_prepares_real_parent_child_plan(monkeypatch,
     assert db.rows==before[1] and store.value==before[0]
 
 
+@pytest.mark.parametrize('kind',['medical','intake'])
+def test_changed_native_hold_and_closed_purchase_are_not_downloaded_or_reclassified(monkeypatch,tmp_path,kind):
+    new=dict(id='synthetic-new-normal',version='1',mimeType='image/png')
+    closed=dict(id='synthetic-closed-purchase',version='5',mimeType='application/pdf')
+    store,db,api,downloads,path,env,_=scanner(monkeypatch,tmp_path)
+    held=next(v['source'] for v in store.value['confirmation_items'].values() if v['kind']=='medical')
+    if kind=='intake':
+        from app.receipt_confirmation import review_id
+        item=store.value['confirmation_items'].pop(review_id('medical',held))
+        item.update(kind='intake',inputs=['']*7+['一般の買物'])
+        store.value['confirmation_items'][review_id('intake',held)]=item
+    changed=dict(id=held['source_id'],version=str(int(held['version'])+1),mimeType=held['mime_type'])
+    api.files().list().execute.return_value=dict(files=[changed,closed,new])
+    env['RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS']=json.dumps([closed['id']])
+    gate=Mock(return_value=SimpleNamespace(classification='normal',gemini_allowed=True))
+    monkeypatch.setattr(runtime,'evaluate_receipt_privacy',gate)
+    before=deepcopy((store.value,db.rows))
+    result=runtime.execute(env,True)
+    assert result['found']==1 and downloads.call_count==gate.call_count==1
+    assert downloads.call_args.args[0]==new['id']
+    assert [s['source_id'] for s in json.loads(path.read_text())['sources']]==[new['id']]
+    assert (store.value,db.rows)==before
+
+
+@pytest.mark.parametrize('failure',['stop','unknown'])
+def test_source_suppression_cannot_hide_a_global_stop_or_unknown(monkeypatch,tmp_path,failure):
+    file=dict(id='synthetic-closed-purchase',version='5',mimeType='application/pdf')
+    store,db,api,downloads,path,env,_=scanner(monkeypatch,tmp_path,[file])
+    env['RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS']=json.dumps([file['id']])
+    if failure=='stop':store.value[KEY]['stopped']=True
+    else:store.value[KEY]['requests']['ecf72e94-ecb8-46a6-b4b6-aaeec7af69c9']=dict(state='started',source_id=file['id'],snapshot_digest='0'*64)
+    before=deepcopy(store.value)
+    with pytest.raises(StateError):runtime.execute(env,True)
+    api.files.assert_not_called()
+    downloads.assert_not_called()
+    assert store.value==before and not path.exists()
+
+
+def test_invalid_suppression_stops_before_google_context(monkeypatch,tmp_path):
+    store,db,api,downloads,path,env,_=scanner(monkeypatch,tmp_path)
+    env['RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS']='invalid private text'
+    opened=Mock(side_effect=AssertionError('Invalid configuration must stop before context'))
+    monkeypatch.setattr(runtime,'open_context',opened)
+    with pytest.raises(ValueError,match='^receipt_intake_exclusions_invalid$'):runtime.execute(env,True)
+    opened.assert_not_called();downloads.assert_not_called()
+
+
+def test_plain_preview_does_not_download_an_explicitly_closed_purchase(monkeypatch):
+    from app import production_source as source
+    closed=dict(id='synthetic-closed-purchase',mimeType='application/pdf')
+    new=dict(id='synthetic-new-normal',mimeType='image/png')
+    api=Mock();api.files().list().execute.return_value=dict(files=[closed,new])
+    db=Mock();db.import_ids.return_value=set()
+    monkeypatch.setattr(source,'SheetsDB',lambda *a,**kw:db)
+    monkeypatch.setattr(source,'read_only_sheets_service',lambda:None)
+    monkeypatch.setattr(source,'read_only_drive_service',lambda:api)
+    downloads=Mock(return_value=b'synthetic new normal')
+    monkeypatch.setattr(source,'download_drive_file',downloads)
+    monkeypatch.setattr(source,'evaluate_receipt_privacy',lambda *a:SimpleNamespace(classification='normal',gemini_allowed=True))
+    monkeypatch.setenv('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS',json.dumps([closed['id']]))
+    settings=SimpleNamespace(spreadsheet_id='synthetic-ledger',receipt_drive_folder_id='synthetic-inbox',validate=lambda **kw:None)
+    answer=source.receipts(settings,apply=False)
+    assert answer['found']==answer['new_eligible']==1 and answer['written']==0
+    downloads.assert_called_once_with(new['id'],service=api)
+
+
 @pytest.mark.parametrize('classification,kind',[('medical','medical'),('unknown','intake')])
 def test_new_sensitive_or_unknown_source_keeps_native_manual_question_only(monkeypatch,tmp_path,classification,kind):
     file=dict(id='synthetic-new-question',version='1',mimeType='image/png')

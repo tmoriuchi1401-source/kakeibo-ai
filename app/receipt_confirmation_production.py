@@ -125,8 +125,9 @@ def execute(env,apply,diagnostic=lambda _:None):
     mark('context')
     diagnostic('confirmation_context')
     if env.get('GEMINI_API_KEY'):raise StateError('medical_process_must_not_receive_ai_key')
-    from .drive_receipts import receipt_batch
+    from .drive_receipts import receipt_batch,receipt_intake_exclusions
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
+    suppressed=receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
     hosted_mode='receipt_hosted_v1' in store.value
@@ -223,15 +224,16 @@ def execute(env,apply,diagnostic=lambda _:None):
           if x['kind']=='medical' or (x['kind']=='intake' and x['status']=='waiting' and not any(x['inputs']))}
     excluded={f['id'] for f in files if (f['id'],f.get('version')) in held}
     if hosted_mode:
-        # Preserve old normal owners/inputs; a known legacy hold is not an
-        # ambiguous new attempt and must not monopolize the new intake slot.
-        excluded.update(x['source']['source_id'] for x in review.items.values() if x['kind']=='normal')
+        # Existing native reviews own these originals, including changed holds
+        # and answered kind questions. Their own version/UNKNOWN gates remain.
+        excluded.update(x['source']['source_id'] for x in review.items.values())
     # Durable review/unposted holds have their own polling path. They must not
     # occupy every bounded inbox slot and starve independent normal originals.
     hosted_records=store.value.get('receipt_hosted_v1',{}).get('records',{})
     excluded.update(f['id'] for f in files if f['id'] in hosted_records
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
-        and hosted_records[f['id']]['source']['version']==f.get('version'))
+        and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
+    excluded.update(suppressed)
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.
