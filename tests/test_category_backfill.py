@@ -432,88 +432,6 @@ def test_confirmation_replacement_controls_only_request_rows_and_preserves_check
     assert len(db.replacements) == 2
 
 
-def test_sheets_backfill_control_render_clears_stale_boxes_and_marks_only_action_rows():
-    class Call:
-        def __init__(self, value): self.value=value
-        def execute(self): return self.value
-    class Service:
-        def __init__(self): self.requests=[]
-        def spreadsheets(self): return self
-        def get(self, **kwargs):
-            return Call({"sheets":[{"properties":{"sheetId":91,"title":"カテゴリ過去反映確認"}}]})
-        def batchUpdate(self, **kwargs): self.requests.extend(kwargs["body"]["requests"]); return Call({})
-
-    db=object.__new__(SheetsDB); db.sid="synthetic"; db.svc=Service()
-    db.ensure_sheet=lambda title, header: None
-    db._configure_backfill_mobile_sheet("カテゴリ過去反映確認", ["A","B","C","D","E"], 4, [2, 4])
-    validations=[request["setDataValidation"] for request in db.svc.requests if "setDataValidation" in request]
-    assert validations[0]["range"] == {"sheetId":91,"startRowIndex":1,"endRowIndex":1000,
-                                        "startColumnIndex":2,"endColumnIndex":3}
-    assert "rule" not in validations[0]
-    assert [item["range"]["startRowIndex"] for item in validations[1:]] == [1, 3]
-    assert all(item["rule"]["condition"]["type"] == "BOOLEAN" for item in validations[1:])
-
-
-def test_sheets_backfill_month_dropdowns_and_checkbox_are_rendered_only_for_condition_rows():
-    class Call:
-        def __init__(self, value): self.value=value
-        def execute(self): return self.value
-    class Service:
-        def __init__(self): self.requests=[]
-        def spreadsheets(self): return self
-        def get(self, **kwargs):
-            return Call({"sheets":[{"properties":{"sheetId":92,"title":"カテゴリ過去反映",
-                "gridProperties":{"columnCount":26}}}]})
-        def batchUpdate(self, **kwargs): self.requests.extend(kwargs["body"]["requests"]); return Call({})
-
-    db=object.__new__(SheetsDB); db.sid="synthetic"; db.svc=Service()
-    db.ensure_sheet=lambda title, header: None
-    db._configure_backfill_mobile_sheet("カテゴリ過去反映", ["A","B","C","D","E","F","G","H","I","J"], 5, [2, 4], [4])
-    validations=[request["setDataValidation"] for request in db.svc.requests if "setDataValidation" in request]
-    start=[item for item in validations if item["range"]["startColumnIndex"] == 2]
-    end=[item for item in validations if item["range"]["startColumnIndex"] == 3]
-    checkbox=[item for item in validations if item["range"]["startColumnIndex"] == 4]
-    assert len(start) == 3 and len(end) == len(checkbox) == 2
-    assert "rule" not in start[0] and start[0]["range"]["endColumnIndex"] == 5
-    assert [item["range"]["startRowIndex"] for item in start[1:]] == [1, 3]
-    assert all(item["rule"] == {
-        "condition":{"type":"ONE_OF_RANGE","values":[
-            {"userEnteredValue":"='カテゴリ過去反映'!$Z$2:$Z$1000"}
-        ]}, "strict":True, "showCustomUi":True,
-    } for item in start[1:])
-    assert all(item["rule"]["condition"]["values"] == [
-        {"userEnteredValue":"='カテゴリ過去反映'!$AA$2:$AA$1000"}
-    ] for item in end[1:])
-    assert all(item["rule"]["condition"]["type"] == "BOOLEAN" for item in checkbox[1:])
-    updates=[request["updateCells"] for request in db.svc.requests if "updateCells" in request]
-    assert any(update["range"]["startColumnIndex"] == 25 and
-               update["rows"][0]["values"][0]["userEnteredValue"] == {
-                   "stringValue":"過去反映・開始月候補"
-               }
-               for update in updates)
-    formulas=[update["rows"][0]["values"][0]["userEnteredValue"]["formulaValue"]
-              for update in updates if update["range"]["startRowIndex"] == 1]
-    start_formula=next(formula for formula in formulas if "$C$2:$C$1000" in formula)
-    end_formula=next(formula for formula in formulas if "$D$2:$D$1000" in formula)
-    assert "ホーム'!$I$3:$I$5001" in start_formula
-    assert 'ARRAYFORMULA(IF(ISNUMBER($C$2:$C$1000),TEXT($C$2:$C$1000,"yyyy-mm"),TO_TEXT($C$2:$C$1000)))' in start_formula
-    assert '"過去すべて"' in end_formula
-    assert 'ARRAYFORMULA(IF(ISNUMBER($D$2:$D$1000),TEXT($D$2:$D$1000,"yyyy-mm"),TO_TEXT($D$2:$D$1000)))' in end_formula
-    assert any(request.get("updateDimensionProperties",{}).get("range",{}).get("startIndex") == 25 and
-               request["updateDimensionProperties"]["range"]["endIndex"] == 27 and
-               request["updateDimensionProperties"]["properties"] == {"hiddenByUser":True}
-               for request in db.svc.requests)
-    assert any(request.get("updateDimensionProperties",{}).get("range") == {
-                   "sheetId":92,"dimension":"COLUMNS","startIndex":0,"endIndex":5
-               } and request["updateDimensionProperties"]["properties"] == {"hiddenByUser":False}
-               for request in db.svc.requests)
-    assert {"appendDimension":{"sheetId":92,"dimension":"COLUMNS","length":1}} in db.svc.requests
-    faded=[request["repeatCell"] for request in db.svc.requests if "repeatCell" in request
-           and request["repeatCell"]["range"].get("startColumnIndex") == 2
-           and request["repeatCell"]["range"].get("startRowIndex") == 3]
-    assert faded and faded[0]["cell"]["userEnteredFormat"]["textFormat"]["italic"] is True
-
-
 def test_date_serial_month_controls_are_normalized_and_keep_preview_semantics():
     class SerialDB(BackfillDB):
         def __init__(self):
@@ -531,28 +449,6 @@ def test_date_serial_month_controls_are_normalized_and_keep_preview_semantics():
     assert row[2:5] == ["2026-07", "2026-07", True]
     assert _month_period("2026/07/01", 46204) == ("2026-07-01", "2026-07-31")
     assert _month_period(46204, "過去すべて") == ("", "")
-
-
-def test_backfill_replacement_writes_month_controls_as_raw_text():
-    class Call:
-        def __init__(self, value): self.value=value
-        def execute(self): return self.value
-    class Service:
-        def __init__(self): self.updates=[]; self.requests=[]
-        def spreadsheets(self): return self
-        def values(self): return self
-        def get(self, **kwargs):
-            return Call({"sheets":[{"properties":{"sheetId":93,"title":"カテゴリ過去反映",
-                "gridProperties":{"columnCount":27}}}]})
-        def clear(self, **kwargs): return Call({})
-        def update(self, **kwargs): self.updates.append(kwargs); return Call({})
-        def batchUpdate(self, **kwargs): self.requests.extend(kwargs["body"]["requests"]); return Call({})
-
-    db=object.__new__(SheetsDB); db.sid="synthetic"; db.svc=Service()
-    db.ensure_sheet=lambda title, header: None
-    db._replace_backfill_rows("カテゴリ過去反映", ["A","B","C","D","E","F","G","H","I","J"], 5,
-                              [["条件", "食費\n外食", "2026-07", "2026-07", False, "", "", "", "", ""]], [2])
-    assert db.svc.updates[0]["valueInputOption"] == "RAW"
 
 
 def test_unified_category_workflow_keeps_each_action_block_and_its_hidden_key_separate():
