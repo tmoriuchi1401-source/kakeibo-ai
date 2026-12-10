@@ -45,6 +45,22 @@ def catalog_observation(catalog,rid=None):
     return result
 
 
+def source_baselines(root,record):
+    selected=list(record['baselines']);r=record['registration']
+    if r is not None and not any(b['source']==r['entry']['source'] for b in selected):
+        baseline=identity.lookup(root,r['entry']['source']);require(baseline is not None);selected.append(baseline)
+    return selected
+
+
+def check_observations(root,record):
+    selected=source_baselines(root,record)
+    require(set(record['observed_sources'])=={digest(b['source']) for b in selected})
+    for b in selected:
+        proof=record['observed_sources'][digest(b['source'])]
+        require(identity.verify(b,[proof['owner']]*2,[proof['service_account']]*2)==proof)
+        if b in record['baselines']:require(proof['owner']==b['owner'] and proof['service_account']==b['service_account'])
+
+
 def require(value):
     if not value:raise StateError('receipt_source_restoration_changed')
 
@@ -52,14 +68,22 @@ def require(value):
 def checked(record):
     try:
         require(type(record) is dict and set(record)=={'schema','native_file_id','review_spreadsheet_id','before_native_sha256','before_root_digest',
-            'baselines','registration','observations','approval_reference'} and record['schema']==SCHEMA
+            'baselines','registration','observations','observed_sources','approval_reference'} and record['schema']==SCHEMA
             and all(re.fullmatch('[A-Za-z0-9_-]{10,150}',record[k]) for k in ('native_file_id','review_spreadsheet_id'))
             and record['native_file_id']!=record['review_spreadsheet_id']
             and type(record['approval_reference']) is str and 1<=len(record['approval_reference'])<=1000
             and set(record['observations'])==OBSERVATIONS
             and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in
                     [record['before_native_sha256'],record['before_root_digest'],*record['observations'].values()])
-            and type(record['baselines']) is list and 1<=len(record['baselines'])<=10)
+            and type(record['baselines']) is list and 0<=len(record['baselines'])<=10
+            and (record['baselines'] or record['registration'] is not None))
+        require(type(record['observed_sources']) is dict and 1<=len(record['observed_sources'])<=10
+                and digest(record['observed_sources'])==record['observations']['originals_sha256'])
+        for key,proof in record['observed_sources'].items():
+            require(re.fullmatch('[a-f0-9]{64}',key) and set(proof)=={'baseline_digest','owner','service_account'}
+                    and re.fullmatch('[a-f0-9]{64}',proof['baseline_digest'])
+                    and identity.observation(proof['owner'])==proof['owner']
+                    and identity.observation(proof['service_account'])==proof['service_account'])
         for baseline in record['baselines']:identity.check(baseline)
         require(len({digest(b['source']) for b in record['baselines']})==len(record['baselines']))
         r=record['registration']
@@ -74,7 +98,7 @@ def checked(record):
             (validate_snapshot if entry.get('schema')=='receipt-review-purpose-v1' else general_snapshot)(r['snapshot'],entry)
             require((entry.get('kind')=='pdf_accounting' or entry['schema']=='receipt-review-b1')
                     and not entry.get('hold_reason') and re.fullmatch('[a-f0-9]{64}',r['trigger_evidence_digest'])
-                    and any(b['source']==entry['source'] for b in record['baselines']))
+                    and (not record['baselines'] or any(b['source']==entry['source'] for b in record['baselines'])))
     except (KeyError,TypeError,ValueError):raise StateError('receipt_source_restoration_changed') from None
     return record
 
@@ -95,8 +119,10 @@ def preflight(native,record):
         require(any(b['metadata']==baseline['legacy_metadata'] for b in bindings)
                 or known is not None and known['source']==source)
         value=identity.add_baseline(value,baseline)
+    check_observations(value,record)
     r=record['registration']
     if r is not None:
+        require(identity.lookup(value,r['entry']['source']) is not None)
         rid=r['entry']['request_id'];request=state['requests'].get(rid)
         if r['entry']['schema']=='receipt-review-b1':
             require(request is None and r['before_request'] is None and state['records'][r['entry']['source']['source_id']]['entry']==r['entry'])
@@ -118,7 +144,9 @@ def guard_history(root):
             require(archive['phase']=='complete' and key==digest(record) and archive['verified'] is True
                     and set(archive)=={'phase','record_packed','verified','row_digest'})
             for b in record['baselines']:require(identity.lookup(root,b['source'])==b)
+            check_observations(root,record)
             if r is not None:
+                require(identity.lookup(root,r['entry']['source']) is not None)
                 rid=r['entry']['request_id'];require(rid not in seen and re.fullmatch('[a-f0-9]{64}',archive['row_digest']));seen.add(rid)
             else:require(archive['row_digest'] is None)
         except (KeyError,TypeError,ValueError,StateError):raise StateError('receipt_hosted_unknown_no_retry') from None
@@ -170,7 +198,8 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
         registry=open_reviews(authority.env,settings).store
     def sources():
         result={}
-        for baseline in record['baselines']:
+        baselines=source_baselines(native.value,record)
+        for baseline in baselines:
             sid=baseline['source']['source_id'];owners=[];accounts=[]
             for _ in range(2):
                 reply=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,
@@ -178,8 +207,7 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
                 require(reply.status_code==200);owners.append(reply.json())
                 accounts.append(reader.files().get(fileId=sid,fields=identity.FIELDS).execute(num_retries=0))
             proof=identity.verify(baseline,owners,accounts)
-            # Adoption is fixed to these observations, not a moving target.
-            require(proof['owner']==baseline['owner'] and proof['service_account']==baseline['service_account'])
+            require(proof==record['observed_sources'][digest(baseline['source'])])
             result[digest(baseline['source'])]=proof
         return result
     def observe():

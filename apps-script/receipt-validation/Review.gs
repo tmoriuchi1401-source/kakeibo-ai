@@ -11,7 +11,9 @@ const REVIEW_REGISTER_ALLOWED='RECEIPT_REVIEW_REGISTER_ENABLED';
 const REVIEW_APPROVAL_METHOD='register_all_displayed_v1';
 const REVIEW_APPROVAL_EVIDENCE='登録による表示内容の一括承認（原本の目視確認・本人認証を証明しない）';
 const REVIEW_IDENTITY_KEY='receipt_source_identity_baselines_v1';
-const REVIEW_IDENTITY_FIELDS='id,mimeType,parents,version,trashed,size,sha256Checksum,headRevisionId,owners(emailAddress),permissions,properties,appProperties,inheritedPermissionsDisabled';
+// ScriptApp is a DIFFERENT OAuth client from the owner API credential. Only
+// the backend's two existing clients compare their own app-private properties.
+const REVIEW_IDENTITY_FIELDS='id,mimeType,parents,version,trashed,size,sha256Checksum,headRevisionId,owners(emailAddress),permissions,properties,inheritedPermissionsDisabled';
 const REVIEW_IDENTITY_PINS=new Map();
 const REVIEW_FAILURE_CODES=['review_source_identity_changed','review_shared_source_binding_changed','review_shared_source_unknown','review_source_unknown',
   'review_source_changed','review_source_mismatch','review_editor_unverified','review_editor_not_authorized','review_book_mismatch',
@@ -443,11 +445,12 @@ function receiptIdentityRecord_(root,source) {
   const found=records[hash(source)];if(found && !same(found.source,source))fail();return found || null;
 }
 function receiptIdentityVersionAtLeast_(a,b) {return a.length>b.length || a.length===b.length && a>=b;}
+function receiptIdentityReceiverMetadata_(m) {const result=receiptIdentityObservation_(m);delete result.appProperties;return result;}
 function receiptIdentityVerify_(record,read) {
   const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),without=v=>Object.fromEntries(Object.entries(v).filter(([k])=>k!=='version'));
-  const first=receiptIdentityObservation_(read()),second=receiptIdentityObservation_(read());
-  const proof={baseline_digest:record.digest,reader:'owner',metadata:first},key=receiptSheetsHash_(receiptCanonical_(record.source));
-  if(!same(first,second) || !same(without(first),without(record.owner)) || !receiptIdentityVersionAtLeast_(first.version,record.owner.version) ||
+  const first=receiptIdentityReceiverMetadata_(read()),second=receiptIdentityReceiverMetadata_(read());
+  const proof={baseline_digest:record.digest,reader:'receiver-public',metadata:first},key=receiptSheetsHash_(receiptCanonical_(record.source));
+  if(!same(first,second) || !same(without(first),without(receiptIdentityReceiverMetadata_(record.owner))) || !receiptIdentityVersionAtLeast_(first.version,record.owner.version) ||
      REVIEW_IDENTITY_PINS.has(key) && !same(REVIEW_IDENTITY_PINS.get(key),proof))throw Error('review_source_identity_changed');
   REVIEW_IDENTITY_PINS.set(key,proof);return proof;
 }

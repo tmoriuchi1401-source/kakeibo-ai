@@ -58,19 +58,24 @@ function receiptHostedRestoreRegistration(command) {
     if(!purposeKeys_(command,['record_digest','file_id','payload_sha256']) ||
        ![command.record_digest,command.payload_sha256].every(v=>/^[a-f0-9]{64}$/.test(v)) ||
        !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id))fail();
-    const response=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
-      {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
-    if(response.getResponseCode()!==200)fail();
-    const text=response.getContentText();if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)fail();
-    const root=receiptStorageDecodeRoot_(text),archive=root.receipt_source_restoration_history?.[command.record_digest],
+    const active=receiptReviewSharedPlan_(c);
+    if(!active || active.config.native_file_id!==command.file_id || active.payload_sha256!==command.payload_sha256)fail();
+    const root=active.root,archive=root.receipt_source_restoration_history?.[command.record_digest],
       record=archive?.record_packed?receiptColumnArchiveUnpack_(archive.record_packed):null,r=record?.registration;
     if(archive?.phase!=='started' || record?.schema!=='receipt-source-restoration-v1' || hash(record)!==command.record_digest ||
        record.native_file_id!==command.file_id || record.review_spreadsheet_id!==c.spreadsheet_id || !r ||
        !/^[a-f0-9]{64}$/.test(r.trigger_evidence_digest || '') || typeof record.approval_reference!=='string' || !record.approval_reference ||
        root.receipt_hosted_v1?.financial_write_enabled!==false || root.receipt_hosted_v1?.stopped!==false || root.receipt_hosted_v1?.enabled!==true)fail();
     const entry=receiptReviewCase_(r.entry),rid=entry.request_id,fence='RECEIPT_REVIEW_RECOVERED:'+rid;
-    if(props.getProperty(fence) || entry.hold_reason || !Array.isArray(record.baselines) || !record.baselines.length || record.baselines.length>10)fail();
-    const active=receiptReviewSharedPlan_(c);if(!active || active.config.native_file_id!==command.file_id || active.payload_sha256!==command.payload_sha256)fail();
+    if(props.getProperty(fence) || entry.hold_reason || !Array.isArray(record.baselines) || record.baselines.length>10 ||
+       !receiptIdentityRecord_(root,entry.source))fail();
+    if(!record.observed_sources || hash(record.observed_sources)!==record.observations.originals_sha256)fail();
+    const baseline=receiptIdentityRecord_(root,entry.source),observation=record.observed_sources[hash(entry.source)];
+    if(!observation || observation.baseline_digest!==baseline.digest ||
+       !same(receiptIdentityObservation_(observation.owner),observation.owner))fail();
+    const pin={baseline_digest:baseline.digest,reader:'receiver-public',metadata:receiptIdentityReceiverMetadata_(observation.owner)},pinKey=hash(entry.source);
+    if(REVIEW_IDENTITY_PINS.has(pinKey) && !same(REVIEW_IDENTITY_PINS.get(pinKey),pin))fail();
+    REVIEW_IDENTITY_PINS.set(pinKey,pin); // Pin the worker's pre-reservation observation BEFORE any append.
     const restored=JSON.parse(receiptCanonical_(root));delete restored.receipt_source_restoration_history[command.record_digest];
     for(const b of record.baselines) {
       if(!same(receiptIdentityRecord_(root,b.source),b))fail();

@@ -65,7 +65,7 @@ def opened(monkeypatch, *, mismatch=False, financial=True):
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
     if mismatch:
         ai.analyze_receipt.return_value.items[0].amount = 80
-    verify = Mock()
+    verify = Mock(side_effect=lambda *_a:deepcopy(metadata))
     monkeypatch.setattr('app.production_flow.verify_execution_boundary', Mock())
     monkeypatch.setattr('app.receipt_confirmation_production.open_context',
         lambda *_a, **_kw: (settings, runtime.owner.store, db, verify))

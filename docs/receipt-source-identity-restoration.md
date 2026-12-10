@@ -18,6 +18,10 @@ owner/location/complete returned private permission security attributes,
 inheritance settings and application properties. Public/unsupported permissions,
 incomplete metadata, unknown permission attributes and changed security refuse.
 Each client compares app-private properties to its own prior observation.
+The receiver's ScriptApp token is a third OAuth client: it checks the complete
+public/content tuple and the worker's pinned version, not another client's
+private property map. The owner API and SA check their own private maps before
+backend effects; no ScriptApp private property is used to grant authority.
 Only a complete baseline can admit a between-execution noncontent version
 increase. Two fresh reads and later guard calls pin the execution's actual
 version. Privacy, native ownership and financial authority remain separate.
@@ -32,6 +36,8 @@ Legacy cases lacking a complete baseline remain held until explicit adoption.
 An adopted legacy baseline is added to the existing Root, preserving the old
 source version, native snapshots/refs, binding plan and its installation history.
 The current revision must never be recorded as if observed at the old version.
+Adoption and recovery can run together or separately; recovery reuses an
+already installed complete baseline without adopting it again.
 Validation reports the immutable source and actual observation separately.
 Source bytes, grants, privacy classifications and original metadata are unchanged.
 
@@ -45,8 +51,9 @@ an unchanged READY parent. The existing ReviewOnly authority cannot write the
 ledger. The config/archive reuse the existing bounded gzip proof container.
 No schedule or ordinary intake can select this operation.
 
-The approved record fixes the native preimage, current observations, baselines,
-case/UUID/input snapshot and owner-reported real edit evidence. Preflight denies
+The approved record fixes the native preimage, baselines, current observations
+(including the exact worker-observed versions pinned by the receiver before
+registration), case/UUID/input snapshot and owner-reported real edit evidence. Preflight denies
 late/duplicate requests, native intents, target accounting rows and active work.
 The existing native save/readback records `started` BEFORE the owner RPC. The
 existing owner-only Hosted endpoint rechecks the exact preimage and source,

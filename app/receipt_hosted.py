@@ -687,8 +687,19 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
     from .receipt_hosted_writer import NativeReceiptWriter
     writer=NativeReceiptWriter(pipeline.db,production_authority(settings,env),clock=pipeline.clock)
     by_id = {s['source_id']: s for s in sources}
+    owner_identity_pins={}
     def fresh(source):
-        verify(source,review_source_folder(settings,store,env,source))
+        observed=verify(source,review_source_folder(settings,store,env,source))
+        from .receipt_source_identity import lookup,verify_reader,FIELDS,require
+        baseline=lookup(store.value,source)
+        if baseline is not None:
+            owners=[]
+            for _ in range(2):
+                response=review.session.get('https://www.googleapis.com/drive/v3/files/'+source['source_id'],params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
+                require(response.status_code==200);owners.append(response.json())
+            key=digest(source);proof=verify_reader(baseline,owners,'owner',pin=owner_identity_pins.get(key))
+            require(type(observed) is dict and observed.get('version')==proof['metadata']['version'])
+            owner_identity_pins[key]=proof
         return True
     from .receipt_purchase_link import check as check_purchase
     def duplicate(source, parsed):

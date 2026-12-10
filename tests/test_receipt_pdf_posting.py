@@ -41,7 +41,7 @@ def prepared(monkeypatch,count=38,*,edits=None,recovery=False):
     if recovery:
         from test_receipt_source_restoration import recover_fixture
         recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
-                        register=lambda:bridge.register_case(entry,requested,items))
+                        register=lambda:bridge.register_case(entry,requested,items),separate=recovery=='separate')
     else:bridge.register_case(entry,requested,items)
     # Synthetic Sheets has no calculation engine. Retain actual formula cells;
     # supply their deterministic values, never claim a live Google result.

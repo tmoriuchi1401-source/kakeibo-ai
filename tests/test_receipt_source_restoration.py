@@ -21,7 +21,7 @@ def baseline(source,metadata,old=None):
     value['digest']=digest(value);return identity.check(value)
 
 
-def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault=None):
+def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault=None,separate=False):
     from app.receipt_shared_sources import KEY
     from app.receipt_review_layout import from_column
     native=runtime.owner.store;bound=service.shared_sources
@@ -47,16 +47,33 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
         before_root_digest=digest(native.value),baselines=[current],
         registration=dict(entry=entry,snapshot=snapshot,before_request=deepcopy(native.value['receipt_hosted_v1']['requests'][rid]),
                           trigger_evidence_digest=digest('Synthetic real trigger failure evidence')),observations={},
+        observed_sources={digest(entry['source']):identity.verify(current,[metadata]*2,[metadata]*2)},
         approval_reference='Synthetic fixed one-shot restoration approval')
     def observe():
-        return {k:(bridge.status()['source_binding_operator']['peer_properties_sha256'] if k=='script_peer_sha256' else 'a'*64)
+        return {k:(bridge.status()['source_binding_operator']['peer_properties_sha256'] if k=='script_peer_sha256' else
+                   digest({digest(entry['source']):identity.verify(current,[metadata]*2,[metadata]*2)}) if k=='originals_sha256' else 'a'*64)
                 for k in restoration.OBSERVATIONS}
     record['observations']=observe();restoration.checked(record)
     bridge.restoration_record=record
     def inspect():
         restoration.require(bridge.pending()==[] and bridge.registration_status(rid)['target_request_count']==0)
+    if separate:
+        adoption=deepcopy(record);adoption['registration']=None
+        assert restoration.operate(native,adoption,guard=lambda:None,observe=observe,inspect=inspect,port=bridge,apply=True)['registrations']==0
+        record.update(baselines=[],before_native_sha256=sha256(native.payload).hexdigest(),before_root_digest=digest(native.value))
+        record['observations']=observe();restoration.checked(record);bridge.restoration_record=record
     bridge.restore_registration=lambda key,fid,payload:bridge.call(dict(action='restore_registration',
         command=dict(record_digest=key,file_id=fid,payload_sha256=payload)))
+    if fault=='wrong_root':
+        invoke=bridge.restore_registration
+        bridge.restore_registration=lambda key,fid,payload:invoke(key,'unapproved-synthetic-root',payload)
+    if fault=='source_after_reservation':
+        invoke=bridge.restore_registration
+        def source_race(*args):
+            changed=deepcopy(metadata);changed['version']=str(int(changed['version'])+1)
+            flags['drive_metadata_by_id'][changed['id']]=changed
+            return invoke(*args)
+        bridge.restore_registration=source_race
     before=deepcopy(native.value);calls=len(bridge.calls)
     assert restoration.operate(native,record,guard=lambda:None,observe=observe,inspect=inspect,port=bridge,apply=False)['registrations']==0
     assert native.value==before and 'restore_registration' not in bridge.calls[calls:]
@@ -74,7 +91,7 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
     def guard():restoration.require(fault!='writer')
     result=restoration.operate(native,record,guard=guard,observe=observe,inspect=inspect,port=bridge,apply=True)
     assert result['registrations']==1 and result['financial_write_count']==0
-    assert {k:v for k,v in native.value.items() if k not in {identity.KEY,restoration.HISTORY}}==before
+    assert {k:v for k,v in native.value.items() if k not in {identity.KEY,restoration.HISTORY}}=={k:v for k,v in before.items() if k not in {identity.KEY,restoration.HISTORY}}
     assert bridge.registration_status(rid)['target_request_count']==1
     bridge.restoration_record=record;bridge.restoration_result=result
     with pytest.raises(StateError):restoration.operate(native,record,guard=lambda:None,observe=observe,inspect=inspect,port=bridge,apply=True)
@@ -95,7 +112,7 @@ def test_safe_noncontent_version_admits_same_source_without_authority_and_pins_e
     with pytest.raises(StateError):service.verify(ref,source)
 
 
-@pytest.mark.parametrize('fault',['hash','revision','size','owner','folder','permissions','expiry','inheritance','unknown_attribute','private_property','public','missing','race','rollback'])
+@pytest.mark.parametrize('fault',['hash','revision','size','owner','folder','permissions','expiry','inheritance','unknown_attribute','private_property','public_property','public','missing','race','rollback'])
 def test_content_security_missing_baseline_and_concurrency_refuse_in_both_validators(fault):
     from test_receipt_shared_sources import fixture
     service,plan,source,ref,_,_,_=fixture();logical=service.verify(ref,source)['source'];old=plan['bindings'][0]['metadata']
@@ -110,6 +127,7 @@ def test_content_security_missing_baseline_and_concurrency_refuse_in_both_valida
     if fault=='inheritance':changed['inheritedPermissionsDisabled']=True
     if fault=='unknown_attribute':changed['permissions'][0]['new_security_attribute']='unknown'
     if fault=='private_property':changed['appProperties']={'state':'changed'}
+    if fault=='public_property':changed['properties']={'privacy':'changed'}
     if fault=='public':changed['permissions'].append(dict(type='anyone',role='reader'))
     if fault=='missing':changed.pop('headRevisionId')
     if fault=='rollback':changed['version']='1'
@@ -117,7 +135,9 @@ def test_content_security_missing_baseline_and_concurrency_refuse_in_both_valida
     values=[changed,second or deepcopy(changed)]
     with pytest.raises(StateError):identity.verify_reader(record,values,'owner')
     reply=script([dict(action='identity_verify',record=record,metadata=values)])
-    assert reply['errors'] and reply['writes']==0
+    assert reply['writes']==0
+    if fault=='private_property':assert not reply['errors'] and 'appProperties' not in reply['outputs'][0]['metadata']
+    else:assert reply['errors']
 
 
 def test_missing_adoption_cannot_be_inferred_from_equal_hash_or_current_revision():
@@ -129,11 +149,11 @@ def test_missing_adoption_cannot_be_inferred_from_equal_hash_or_current_revision
 
 
 @pytest.mark.parametrize('preview',[False,True])
-@pytest.mark.parametrize('storage',[False,True])
+@pytest.mark.parametrize('storage',[False,True,'separate'])
 def test_recovery_reaches_existing_validator_writer_readback_and_same_case_result(monkeypatch,preview,storage):
     from test_receipt_pdf_posting import financial_args
     from app import receipt_pdf_posting as posting
-    values,args=financial_args(monkeypatch,2,recovery='storage' if storage else True)
+    values,args=financial_args(monkeypatch,2,recovery='separate' if storage=='separate' else 'storage' if storage else True)
     runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     from app import receipt_source_operation as operation
     record=bridge.restoration_record
@@ -165,7 +185,7 @@ def test_recovery_reaches_existing_validator_writer_readback_and_same_case_resul
     assert len(db.writes)==calls
 
 
-@pytest.mark.parametrize('fault',['lost','late','input','writer'])
+@pytest.mark.parametrize('fault',['lost','late','input','writer','source_after_reservation','wrong_root'])
 def test_recovery_unknown_or_late_effect_never_retries_or_posts(monkeypatch,fault):
     from test_shared_original_script_boundary import rig
     from test_receipt_column_layout import ColumnScriptReview
@@ -183,7 +203,7 @@ def test_recovery_unknown_or_late_effect_never_retries_or_posts(monkeypatch,faul
                         register=lambda:bridge.register_case(entry,dict(action='原本と全商品を確認',amount=100)),fault=fault)
     assert not db.writes and ai.analyze_receipt.call_count==0
     from app.receipt_hosted import ReceiptOwner
-    if fault in {'lost','input'}:
+    if fault in {'lost','input','source_after_reservation','wrong_root'}:
         assert bridge.registration_status(entry['request_id'])['target_request_count']==int(fault=='lost')
         with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(runtime.owner.store)
         calls=len(bridge.calls)
@@ -232,6 +252,9 @@ def test_each_client_checks_its_own_private_properties_without_cross_client_subs
     record['digest']=digest({k:v for k,v in record.items() if k!='digest'})
     identity.verify(record,[record['owner']]*2,[record['service_account']]*2)
     with pytest.raises(StateError):identity.verify_reader(record,[record['service_account']]*2,'owner')
+    receiver=deepcopy(record['owner']);receiver['appProperties']={'private':'third ScriptApp client'}
+    reply=script([dict(action='identity_verify',record=record,metadata=[receiver,receiver])])
+    assert not reply['errors'] and 'appProperties' not in reply['outputs'][0]['metadata']
 
 
 def test_independent_catalog_comparison_allows_only_the_one_target_request_addition():
