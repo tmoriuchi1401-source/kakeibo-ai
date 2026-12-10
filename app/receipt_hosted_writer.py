@@ -95,10 +95,14 @@ class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
             # A typed financial target may be observed without resurrecting
             # the retired legacy plan. This remains PREVIEW/GET only; the
             # native writer still rejects this exact read-only authority.
-            from .receipt_pdf_posting import configuration,execution_request
-            preview=configuration(self.env)
-            if preview is None:raise StateError('receipt_review_metadata_authority_required')
-            execution_request(self.env,preview,apply=False)
+            from .receipt_source_operation import selected_configuration,execution_request as source_execution
+            source=selected_configuration(self.env)
+            if source is not None and source['mode']=='restore':source_execution(self.env)
+            else:
+                from .receipt_pdf_posting import configuration,execution_request
+                preview=configuration(self.env)
+                if preview is None:raise StateError('receipt_review_metadata_authority_required')
+                execution_request(self.env,preview,apply=False)
         if self.env.get('RECEIPT_PARENT_ATTEMPT'):
             raise StateError('receipt_review_metadata_authority_required')
         expected=self.env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256','')

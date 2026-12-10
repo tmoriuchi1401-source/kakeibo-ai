@@ -17,7 +17,7 @@ from test_receipt_hosted_connection import hosted
 from test_receipt_pdf_review import PDF_RAW
 
 
-def prepared(monkeypatch,count=38,*,edits=None):
+def prepared(monkeypatch,count=38,*,edits=None,recovery=False):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     service.read_categories=db.categories
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
@@ -27,10 +27,22 @@ def prepared(monkeypatch,count=38,*,edits=None):
     bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
     bridge.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=old.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']
     monkeypatch.setattr('test_receipt_column_layout.RAW',PDF_RAW)
-    runtime.review=bridge;runtime.stage_native(entry)
+    runtime.review=bridge
+    if recovery=='storage':
+        from app import receipt_storage as storage
+        from app.receipt_hosted import ReceiptOwner
+        from app.receipt_reimport_production import ReimportStore,encoded
+        old=runtime.owner.store;root=deepcopy(old.value);root[storage.MARKER]=dict(schema=storage.SCHEMA)
+        old.transport.payload=encoded(storage.encode_root(root))
+        runtime.owner=ReceiptOwner(ReimportStore(old.transport,old.expected_digest,old.spreadsheet_id))
+    runtime.stage_native(entry)
     values,items=edits(entry) if edits else ({},{})
     requested=dict(action='原本と全商品を確認',amount=count*100);requested.update(values)
-    bridge.register_case(entry,requested,items)
+    if recovery:
+        from test_receipt_source_restoration import recover_fixture
+        recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
+                        register=lambda:bridge.register_case(entry,requested,items))
+    else:bridge.register_case(entry,requested,items)
     # Synthetic Sheets has no calculation engine. Retain actual formula cells;
     # supply their deterministic values, never claim a live Google result.
     from app import receipt_review_layout as layout
@@ -112,10 +124,10 @@ def test_changed_scope_never_becomes_a_financial_plan(monkeypatch,change):
     assert not db.writes
 
 
-def financial_args(monkeypatch,count=38,*,edits=None):
+def financial_args(monkeypatch,count=38,*,edits=None,recovery=False):
     from app.receipt_hosted_writer import ProductionReceiptAuthority
     from app.pdf_intake_runner import PageIntake
-    values=prepared(monkeypatch,count,edits=edits);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    values=prepared(monkeypatch,count,edits=edits,recovery=recovery);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
         GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
         MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply')

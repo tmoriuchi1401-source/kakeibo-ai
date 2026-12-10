@@ -1,0 +1,204 @@
+"""Explicit one-shot source adoption/registration through the existing owner.
+
+No retry, fake edit event, request-row writer, financial authority or new UUID.
+Only the existing common-lock workflow selects this temporary operator action.
+"""
+from copy import deepcopy
+from hashlib import sha256
+import re
+import json
+
+from . import receipt_source_identity as identity
+from .page_receipt_model import digest
+from .receipt_reimport_production import encoded
+from .drive_run_state import StateError
+
+SCHEMA='receipt-source-restoration-v1'
+HISTORY='receipt_source_restoration_history'
+OBSERVATIONS={'financial_sha256','financial_metadata_sha256','ui_sha256','other_sheets_sha256','originals_sha256','script_peer_sha256','registry_sha256'}
+
+
+def packed(record):
+    from .receipt_review_column_cutover import pack_archive
+    result=pack_archive(checked(record));require(len(encoded(result))<=40000);return result
+
+
+def from_config(value):
+    from .receipt_review_column_cutover import unpack_archive
+    return checked(unpack_archive(value) if type(value) is dict and value.get('schema')=='receipt-column-ui-archive-gzip-v1' else value)
+
+
+def stable_ui(value):
+    if isinstance(value,(list,tuple)):return [stable_ui(v) for v in value]
+    if type(value) is not dict:return value
+    warning=value.get('description')=='KakeiboAI 確認: 固定項目・原本・計算結果の誤編集警告'
+    return {k:stable_ui(v) for k,v in value.items() if k not in {'effectiveValue','formattedValue','effectiveFormat'}
+            and not (warning and k=='unprotectedRanges')}
+
+
+def require(value):
+    if not value:raise StateError('receipt_source_restoration_changed')
+
+
+def checked(record):
+    try:
+        require(type(record) is dict and set(record)=={'schema','native_file_id','review_spreadsheet_id','before_native_sha256','before_root_digest',
+            'baselines','registration','observations','approval_reference'} and record['schema']==SCHEMA
+            and all(re.fullmatch('[A-Za-z0-9_-]{10,150}',record[k]) for k in ('native_file_id','review_spreadsheet_id'))
+            and record['native_file_id']!=record['review_spreadsheet_id']
+            and type(record['approval_reference']) is str and 1<=len(record['approval_reference'])<=1000
+            and set(record['observations'])==OBSERVATIONS
+            and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in
+                    [record['before_native_sha256'],record['before_root_digest'],*record['observations'].values()])
+            and type(record['baselines']) is list and 1<=len(record['baselines'])<=10)
+        for baseline in record['baselines']:identity.check(baseline)
+        require(len({digest(b['source']) for b in record['baselines']})==len(record['baselines']))
+        r=record['registration']
+        if r is not None:
+            from .receipt_review_cases import check_case,request_id
+            require(type(r) is dict and set(r)=={'entry','snapshot','before_request','trigger_evidence_digest'})
+            entry=r['entry'];request_id(entry['request_id'])
+            from .receipt_review_purposes import check_case as purpose_case
+            (purpose_case if entry.get('schema')=='receipt-review-purpose-v1' else check_case)(entry)
+            from .receipt_review_purposes import validate_snapshot
+            from .receipt_review_cases import validate_snapshot as general_snapshot
+            (validate_snapshot if entry.get('schema')=='receipt-review-purpose-v1' else general_snapshot)(r['snapshot'],entry)
+            require((entry.get('kind')=='pdf_accounting' or entry['schema']=='receipt-review-b1')
+                    and not entry.get('hold_reason') and re.fullmatch('[a-f0-9]{64}',r['trigger_evidence_digest'])
+                    and any(b['source']==entry['source'] for b in record['baselines']))
+    except (KeyError,TypeError,ValueError):raise StateError('receipt_source_restoration_changed') from None
+    return record
+
+
+def preflight(native,record):
+    from .receipt_hosted import ReceiptOwner
+    checked(record);state=ReceiptOwner(native).read()
+    require(state['financial_write_enabled'] is False and state['stopped'] is False
+            and native.transport.binding.file_id==record['native_file_id']
+            and sha256(native.payload).hexdigest()==record['before_native_sha256']
+            and digest(native.value)==record['before_root_digest']
+            and digest(record) not in native.value.get(HISTORY,{}))
+    value=deepcopy(native.value)
+    from .receipt_shared_sources import KEY,all_bindings
+    bindings=all_bindings(value[KEY]) if KEY in value else []
+    for baseline in record['baselines']:
+        source=baseline['source'];known=state['records'].get(source['source_id'])
+        require(any(b['metadata']==baseline['legacy_metadata'] for b in bindings)
+                or known is not None and known['source']==source)
+        value=identity.add_baseline(value,baseline)
+    r=record['registration']
+    if r is not None:
+        rid=r['entry']['request_id'];request=state['requests'].get(rid)
+        if r['entry']['schema']=='receipt-review-b1':
+            require(request is None and r['before_request'] is None and state['records'][r['entry']['source']['source_id']]['entry']==r['entry'])
+        else:
+            require(request==r['before_request'] and request['state']=='draft' and request['phase']=='intake'
+                    and request['entry_digest']==digest(r['entry']) and 'posting' not in request)
+        previous=[from_config(h['record_packed']) for h in value.get(HISTORY,{}).values()]
+        require(not any(p['registration']['entry']['request_id']==rid for p in previous if p['registration'] is not None))
+    return value
+
+
+def guard_history(root):
+    history=root.get(HISTORY,{})
+    if type(history) is not dict:raise StateError('receipt_hosted_unknown_no_retry')
+    seen=set()
+    for key,archive in history.items():
+        try:
+            record=from_config(archive['record_packed']);r=record['registration']
+            require(archive['phase']=='complete' and key==digest(record) and archive['verified'] is True
+                    and set(archive)=={'phase','record_packed','verified','row_digest'})
+            for b in record['baselines']:require(identity.lookup(root,b['source'])==b)
+            if r is not None:
+                rid=r['entry']['request_id'];require(rid not in seen and re.fullmatch('[a-f0-9]{64}',archive['row_digest']));seen.add(rid)
+            else:require(archive['row_digest'] is None)
+        except (KeyError,TypeError,ValueError,StateError):raise StateError('receipt_hosted_unknown_no_retry') from None
+
+
+def operate(native,record,*,guard,observe,inspect,port,apply):
+    value=preflight(native,record);key=digest(record);before=deepcopy(native.value)
+    def check():
+        guard();require(native.transport.read()==native.payload and observe()==record['observations']);inspect()
+    check();check()
+    if not apply:return dict(found=len(record['baselines']),written=0,registrations=0,financial_write_count=0)
+    value.setdefault(HISTORY,{})[key]=dict(phase='started',record_packed=packed(record))
+    native.save(value)  # The existing durable write/readback, before the RPC.
+    guard();require(native.transport.read()==native.payload)
+    row=None
+    if record['registration'] is not None:
+        r=record['registration'];rid=r['entry']['request_id']
+        answer=port.restore_registration(key,record['native_file_id'],sha256(native.payload).hexdigest())
+        require(answer==dict(record_digest=key,request_id=rid,registered=True,financial_write_count=0,
+                            peer_properties_sha256=record['observations']['script_peer_sha256']))
+        actual=port.read(rid);require(actual['entry']==r['entry']);row=actual['row']
+        require(port.pending()==[rid] and port.status()['processing_count']==0)
+        require(row[:5]==[rid,r['entry']['case_id'],r['entry']['source']['source_id'],r['entry']['source']['version'],r['entry']['source']['sha256']]
+                and len(row)==10 and row[5]==json.dumps(r['snapshot'],sort_keys=True,separators=(',',':'),ensure_ascii=True)
+                and row[6]==digest(r['snapshot']) and row[7:9]==['受付済み',''])
+    guard();actual=observe()
+    if row is None:require(actual==record['observations'])
+    # The Script independently verifies that only its one-shot fence property
+    # changed. Accounting, original identity, registry, UI inputs stay exact.
+    require({k:v for k,v in actual.items() if k!='script_peer_sha256'}==
+            {k:v for k,v in record['observations'].items() if k!='script_peer_sha256'})
+    require(native.value==value and native.transport.read()==native.payload)
+    result=deepcopy(value);result[HISTORY][key]=dict(phase='complete',record_packed=packed(record),verified=True,row_digest=digest(row) if row else None)
+    require({k:v for k,v in result.items() if k not in {HISTORY,identity.KEY}}==
+            {k:v for k,v in before.items() if k not in {HISTORY,identity.KEY}})
+    native.save(result);guard_history(native.value);guard()
+    return dict(found=len(record['baselines']),written=0,registrations=int(row is not None),financial_write_count=0)
+
+
+def run_context(settings,native,record,*,authority,port,observer,apply):
+    """Reuse existing read-only observers; selected only by source_operation."""
+    from .google_clients import read_only_drive_service,read_only_sheets_service
+    from .receipt_parent_recovery import financial_observation
+    from .receipt_review_column_cutover import read_grid
+    reader=read_only_drive_service();sheets=read_only_sheets_service()
+    r=record['registration'];registry=None
+    if r is not None and r['entry'].get('kind')=='pdf_accounting':
+        from .receipt_pdf_review import open_reviews
+        registry=open_reviews(authority.env,settings).store
+    def sources():
+        result={}
+        for baseline in record['baselines']:
+            sid=baseline['source']['source_id'];owners=[];accounts=[]
+            for _ in range(2):
+                reply=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,
+                    params=dict(fields=identity.FIELDS),timeout=30,allow_redirects=False)
+                require(reply.status_code==200);owners.append(reply.json())
+                accounts.append(reader.files().get(fileId=sid,fields=identity.FIELDS).execute(num_retries=0))
+            proof=identity.verify(baseline,owners,accounts)
+            # Adoption is fixed to these observations, not a moving target.
+            require(proof['owner']==baseline['owner'] and proof['service_account']==baseline['service_account'])
+            result[digest(baseline['source'])]=proof
+        return result
+    def observe():
+        financial=financial_observation(settings,sheets)
+        book=observer.book_metadata();grid=read_grid(observer)
+        return dict(financial,ui_sha256=digest(stable_ui(grid)),
+            other_sheets_sha256=digest([s for s in book['sheets'] if s['properties']['title']!='確認']),
+            originals_sha256=digest(sources()),script_peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'],
+            registry_sha256=digest(registry.load()) if registry else digest(None))
+    def inspect():
+        require(port.pending()==[] and port.status()['processing_count']==0)
+        if r is None:return
+        entry=r['entry'];rid=entry['request_id'];status=port.registration_status(rid)
+        require(status['target_request_count']==0 and status['registration_enabled'] is True and status['stopped'] is False
+                and port.lookup_case(entry['case_id'],rid)==entry)
+        if registry:
+            from .receipt_purpose_owner import observe_pdf
+            require(observe_pdf(registry,'pdf_accounting',entry['native_ref']['key'])==json.loads(entry['native_snapshot_json']))
+            matches=[u for page in registry.load()['pages'].values() for key,u in page['units'].items() if key==entry['native_ref']['key']]
+            require(len(matches)==1 and 'intent' not in matches[0] and matches[0]['status']!='imported')
+            from .pdf_intake_runner import ledger_source_id
+            sid=ledger_source_id(entry['native_ref']['key'])
+        else:sid=entry['source']['source_id']
+        financial=financial_observation(settings,sheets)
+        require(financial=={k:record['observations'][k] for k in ('financial_sha256','financial_metadata_sha256')})
+        from .sheets import SheetsDB
+        db=SheetsDB(settings.spreadsheet_id,service=sheets,read_retry_attempts=1)
+        ids={sid,'receipt:'+sid,'R-'+sid}
+        for title in ('レシート','支出明細','取込データ'):
+            require(not any(any(type(v) is str and v in ids for v in row) for row in db.get_raw("'"+title+"'!A:Z")))
+    return operate(native,record,guard=authority.check,observe=observe,inspect=inspect,port=port,apply=apply)

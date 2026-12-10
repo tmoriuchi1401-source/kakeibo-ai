@@ -10,6 +10,13 @@ const REVIEW_STOP='RECEIPT_REVIEW_STOPPED';
 const REVIEW_REGISTER_ALLOWED='RECEIPT_REVIEW_REGISTER_ENABLED';
 const REVIEW_APPROVAL_METHOD='register_all_displayed_v1';
 const REVIEW_APPROVAL_EVIDENCE='登録による表示内容の一括承認（原本の目視確認・本人認証を証明しない）';
+const REVIEW_IDENTITY_KEY='receipt_source_identity_baselines_v1';
+const REVIEW_IDENTITY_FIELDS='id,mimeType,parents,version,trashed,size,sha256Checksum,headRevisionId,owners(emailAddress),permissions,properties,appProperties,inheritedPermissionsDisabled';
+const REVIEW_IDENTITY_PINS=new Map();
+const REVIEW_FAILURE_CODES=['review_source_identity_changed','review_shared_source_binding_changed','review_shared_source_unknown','review_source_unknown',
+  'review_source_changed','review_source_mismatch','review_editor_unverified','review_editor_not_authorized','review_book_mismatch',
+  'review_layout_controls_unconfirmed','review_replay_or_duplicate','review_capture_changed','review_readback_unknown','review_capacity','registration_failed'];
+const REVIEW_FAILURE_STAGES=['lock','configuration','editor','controls','capture','source','append','decoration','unknown'];
 
 function receiptReviewConfig_() {
   const c=JSON.parse(PropertiesService.getScriptProperties().getProperty('RECEIPT_REVIEW_CONFIG_JSON') || 'null');
@@ -62,7 +69,11 @@ function receiptReviewRegistrationStatus(requestId,verifySource) {
     const entry=entries.find(x=>x.request_id===requestId);
     if(!entry)throw Error('review_request_missing');
     if(verifySource && entry.source)receiptReviewSourceAtRegistration_(entry.source,c,entry,true);
-    return {registration_enabled:props.getProperty(REVIEW_REGISTER_ALLOWED)==='true',
+    let failure=null;
+    try {const d=JSON.parse(props.getProperty('RECEIPT_REVIEW_REGISTRATION_FAILURE:'+requestId) || 'null');
+      if(d && REVIEW_FAILURE_CODES.includes(d.code) && REVIEW_FAILURE_STAGES.includes(d.stage) &&
+         /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(d.at))failure={stage:d.stage,code:d.code,at:d.at};}catch(_){}
+    return {...(failure && !requests.some(r=>r[0]===requestId)?{registration_failure:failure}:{}),registration_enabled:props.getProperty(REVIEW_REGISTER_ALLOWED)==='true',
       backend_enabled:c.enabled,stopped:!!props.getProperty(REVIEW_STOP),
       target_request_count:requests.filter(x=>x[0]===requestId).length,
       source_verified:verifySource && !!entry.source,financial_write_count:0};
@@ -390,6 +401,56 @@ function receiptReviewSharedMetadata_(m) {
   return {id:m.id,mimeType:m.mimeType,parents:m.parents,version:m.version,trashed:false,size:m.size,
     sha256Checksum:m.sha256Checksum,owners:m.owners,permissions};
 }
+function receiptIdentityObservation_(m) {
+  const fail=()=>{throw Error('review_source_identity_changed');};
+  const old=receiptReviewSharedMetadata_(m);
+  if(typeof m.headRevisionId!=='string' || !m.headRevisionId || m.headRevisionId.length>200)fail();
+  const security=['id','type','emailAddress','domain','role','deleted','allowFileDiscovery','expirationTime','pendingOwner','permissionDetails','teamDrivePermissionDetails','view','inheritedPermissionsDisabled'];
+  if(m.permissions.some(p=>typeof p.id!=='string' || !p.id || p.id.length>200 || Object.keys(p).some(k=>![...security,'kind','displayName','photoLink'].includes(k))) ||
+     new Set(m.permissions.map(p=>p.id)).size!==m.permissions.length)fail();
+  const permissions=m.permissions.map(p=>Object.fromEntries(Object.entries(p).filter(([k])=>security.includes(k))))
+    .sort((a,b)=>a.emailAddress<b.emailAddress?-1:a.emailAddress>b.emailAddress?1:0);
+  const result={...old,permissions,headRevisionId:m.headRevisionId};
+  const inherited=m.inheritedPermissionsDisabled ?? false;if(typeof inherited!=='boolean')fail();result.inheritedPermissionsDisabled=inherited;
+  for(const k of ['properties','appProperties']) {
+    const v=m[k] || {};
+    if(typeof v!=='object' || Array.isArray(v) || Object.entries(v).some(([a,b])=>typeof a!=='string' || typeof b!=='string'))fail();
+    result[k]=v;
+  }
+  return result;
+}
+function receiptIdentityRecord_(root,source) {
+  const records={...(root[REVIEW_IDENTITY_KEY] || {})},same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),
+    hash=v=>receiptSheetsHash_(receiptCanonical_(v)),without=v=>Object.fromEntries(Object.entries(v).filter(([k])=>k!=='version'));
+  const fail=()=>{throw Error('review_source_identity_changed');};
+  if(root[REVIEW_IDENTITY_KEY] && (typeof root[REVIEW_IDENTITY_KEY]!=='object' || Array.isArray(root[REVIEW_IDENTITY_KEY])))fail();
+  for(const hosted of Object.values(root.receipt_hosted_v1?.records || {}))if(Object.hasOwn(hosted,'source_identity')) {
+    const r=hosted.source_identity,key=hash(r?.source);
+    if(!same(r?.source,hosted.source) || Object.hasOwn(records,key))fail();records[key]=r;
+  }
+  for(const [key,r] of Object.entries(records)) {
+    if(!purposeKeys_(r,['schema','source','legacy_metadata','owner','service_account','approval_reference','evidence_digest','digest']) ||
+       r.schema!=='receipt-source-identity-v1' || key!==hash(r.source) || r.digest!==hash(Object.fromEntries(Object.entries(r).filter(([k])=>k!=='digest'))) ||
+       typeof r.approval_reference!=='string' || !r.approval_reference || r.approval_reference.length>1000 || !/^[a-f0-9]{64}$/.test(r.evidence_digest) ||
+       !['normal','unknown','medical'].includes(r.source?.classification))fail();
+    const old=receiptReviewSharedMetadata_(r.legacy_metadata),owner=receiptIdentityObservation_(r.owner),sa=receiptIdentityObservation_(r.service_account);
+    if(!same(old,r.legacy_metadata) || !same(owner,r.owner) || !same(sa,r.service_account) ||
+       !same(without(receiptReviewSharedMetadata_(owner)),without(old)) ||
+       !same(Object.fromEntries(Object.entries(owner).filter(([k])=>k!=='appProperties')),Object.fromEntries(Object.entries(sa).filter(([k])=>k!=='appProperties'))) ||
+       !receiptIdentityVersionAtLeast_(owner.version,old.version) || r.source.source_id!==old.id || r.source.version!==old.version ||
+       r.source.sha256!==old.sha256Checksum || r.source.mime_type!==old.mimeType)fail();
+  }
+  const found=records[hash(source)];if(found && !same(found.source,source))fail();return found || null;
+}
+function receiptIdentityVersionAtLeast_(a,b) {return a.length>b.length || a.length===b.length && a>=b;}
+function receiptIdentityVerify_(record,read) {
+  const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),without=v=>Object.fromEntries(Object.entries(v).filter(([k])=>k!=='version'));
+  const first=receiptIdentityObservation_(read()),second=receiptIdentityObservation_(read());
+  const proof={baseline_digest:record.digest,reader:'owner',metadata:first},key=receiptSheetsHash_(receiptCanonical_(record.source));
+  if(!same(first,second) || !same(without(first),without(record.owner)) || !receiptIdentityVersionAtLeast_(first.version,record.owner.version) ||
+     REVIEW_IDENTITY_PINS.has(key) && !same(REVIEW_IDENTITY_PINS.get(key),proof))throw Error('review_source_identity_changed');
+  REVIEW_IDENTITY_PINS.set(key,proof);return proof;
+}
 function receiptReviewSharedSource_(e,c,observeOnly) {
   if(e?.schema!==PURPOSE_SCHEMA || !['medical','intake','pdf_structure','pdf_metadata','pdf_accounting'].includes(e.kind))return false;
   const observed=receiptReviewSharedPlan_(c);if(!observed)return false;
@@ -421,16 +482,21 @@ function receiptReviewSharedSource_(e,c,observeOnly) {
   };
   verify(observed);
   const read=()=>{
-    const fields='id,mimeType,parents,version,trashed,size,sha256Checksum,owners(emailAddress),permissions(type,emailAddress,role,deleted)';
+    const fields=REVIEW_IDENTITY_FIELDS;
     let reply;
     try {reply=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+source.source_id+'?fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});}
     catch(_) {throw Error('review_shared_source_unknown');}
     if(reply.getResponseCode()!==200)throw Error('review_shared_source_unknown');
-    return receiptReviewSharedMetadata_(JSON.parse(reply.getContentText()));
+    return JSON.parse(reply.getContentText());
   };
-  if(!same(read(),b.metadata) || !same(read(),b.metadata))throw Error('review_shared_source_binding_changed');
-  verify(receiptReviewSharedPlan_(c));return true;
+  const identity=receiptIdentityRecord_(observed.root,source);
+  if(identity) {
+    if(!same(identity.legacy_metadata,b.metadata))throw Error('review_source_identity_changed');
+    receiptIdentityVerify_(identity,read);
+  } else if(!same(receiptReviewSharedMetadata_(read()),b.metadata) || !same(receiptReviewSharedMetadata_(read()),b.metadata))throw Error('review_shared_source_binding_changed');
+  const fresh=receiptReviewSharedPlan_(c);verify(fresh);
+  if(!same(receiptIdentityRecord_(fresh.root,source),identity))throw Error('review_source_identity_changed');return true;
 }
 /** Read-only historical scope. No plan retirement, receiver change or grant. */
 function receiptReviewNormalScopeRecord_(root,c,phase='complete',binding='after_binding') {
@@ -573,6 +639,15 @@ function receiptReviewSourceAtRegistration_(source,c,entry,observeOnly=false) {
     if(reply.getResponseCode()!==200)throw Error('review_source_unknown');
     return reply;
   };
+  const installed=receiptReviewSharedPlan_(c),identity=installed && receiptIdentityRecord_(installed.root,source);
+  if(identity) {
+    const m=identity.legacy_metadata;
+    if(receiptCanonical_(m.parents)!==receiptCanonical_([folder]) || m.owners[0].emailAddress!==c.owner_email)
+      throw Error('review_source_identity_changed');
+    receiptIdentityVerify_(identity,()=>JSON.parse(get(root+'?fields='+encodeURIComponent(REVIEW_IDENTITY_FIELDS)).getContentText()));
+    if(receiptCanonical_(receiptIdentityRecord_(receiptReviewSharedPlan_(c).root,source))!==receiptCanonical_(identity))throw Error('review_source_identity_changed');
+    return;
+  }
   const metadata=()=>{
     let m;
     try {m=JSON.parse(get(root+'?fields=id,version,mimeType,trashed,parents,owners(emailAddress)').getContentText());}
@@ -627,7 +702,8 @@ function receiptReviewReadback_(actual,expected,code,table) {
   throw Error(code);
 }
 
-function receiptReviewRegister_(rid,ports) {
+function receiptReviewRegister_(rid,ports,stage=()=>{}) {
+  stage('capture');
   const {entries}=receiptReviewCatalog_(ports),table=receiptReviewRequests_(ports,entries);
   const e=entries.find(x=>x.request_id===rid);
   if(!e || entries.slice().reverse().find(x=>x.case_id===e.case_id)!==e || table.slice(1).some(r=>r[0]===rid ||
@@ -643,6 +719,7 @@ function receiptReviewRegister_(rid,ports) {
   if(text!==receiptCanonical_(capture()) || receiptCanonical_(table)!==receiptCanonical_(ports.readRequests()))throw Error('review_capture_changed');
   // Registration permission is independent of backend enabled and GitHub.
   const c=receiptReviewConfig_();receiptReviewRegisterAllowed_();
+  stage('source');
     try {if(e.source)receiptReviewSourceAtRegistration_(e.source,c,e);}
   catch(error) {
     if(['review_source_unknown','review_source_changed','review_shared_source_unknown'].includes(error.message))
@@ -650,11 +727,12 @@ function receiptReviewRegister_(rid,ports) {
     throw error;
   }
   const row=[rid,...purposeSourceFields_(e),text,hash,'受付済み','',new Date().toISOString()];
+  stage('append');
   receiptReviewChange_(ports,[{tab:RECEIPT_SHEETS_TAB,row:table.length+1,values:row}],()=>{
     const actual=receiptReviewRequests_(ports,entries);
     receiptReviewReadback_(actual,[...table,row],'review_readback_unknown',RECEIPT_SHEETS_TAB);
   });
-  if(ports.updateWarning)ports.updateWarning();
+  stage('decoration');if(ports.updateWarning)ports.updateWarning();
   return {request_id:rid,state:'受付済み'};
 }
 
@@ -664,21 +742,38 @@ function receiptReviewEdited(e) {
       e.range.getRow()<2 || e.range.getColumn()!==9)return null;
   const match=/^register:([a-f0-9-]{36})$/.exec(e.value);
   if(!match || e.oldValue!=='ready:'+match[1])return null;
-  return receiptSheetsLocked_(()=>{
+  let stage='lock';
+  try {return receiptSheetsLocked_(()=>{
+    stage='configuration';
     const c=receiptReviewConfig_();receiptReviewRegisterAllowed_();
+    const current=receiptReviewSharedPlan_(c);
+    if(current && Object.values(current.root.receipt_source_restoration_history || {}).some(v=>v.phase!=='complete'))
+      throw Error('review_registration_maintenance');
     const triggers=ScriptApp.getProjectTriggers();
     if(e.range.getSheet().getParent().getId()!==c.spreadsheet_id || e.source?.getId()!==c.spreadsheet_id ||
        triggers.length!==1 || triggers[0].getHandlerFunction()!=='receiptReviewEdited' ||
        triggers[0].getTriggerSourceId()!==c.spreadsheet_id ||
        triggers[0].getEventType()!==ScriptApp.EventType.ON_EDIT ||
        String(triggers[0].getUniqueId())!==String(e.triggerUid))throw Error('review_book_mismatch');
-    receiptReviewEditor_(e,c);
+    stage='editor';receiptReviewEditor_(e,c);
     if(receiptColumnActive_()) {
       const ss=SpreadsheetApp.openById(c.spreadsheet_id);
-      receiptColumnVerifyControls_(ss,receiptReviewPorts_(c));
+      stage='controls';receiptColumnVerifyControls_(ss,receiptReviewPorts_(c));
     }
-    return receiptReviewRegister_(match[1],receiptReviewPorts_(c));
-  });
+    const result=receiptReviewRegister_(match[1],receiptReviewPorts_(c),value=>{stage=value;});
+    receiptReviewFailure_(match[1],null,null);return result;
+  });}catch(error){receiptReviewFailure_(match[1],stage,error);throw error;}
+}
+function receiptReviewFailure_(rid,stage,error) {
+  // Diagnostics are not acceptance, retry permission, or a STOP reset.
+  try {
+    const props=PropertiesService.getScriptProperties(),key='RECEIPT_REVIEW_REGISTRATION_FAILURE:'+rid;
+    if(!error){props.deleteProperty(key);return;}
+    const code=REVIEW_FAILURE_CODES.includes(error.message)?error.message:'registration_failed';
+    const phase=REVIEW_FAILURE_STAGES.includes(stage)?stage:'unknown';
+    props.setProperty(key,JSON.stringify({stage:phase,code,at:new Date().toISOString()}));
+    console.warn(JSON.stringify({event:'registration_failed',stage:phase,code}));
+  }catch(_){} // Preserve the original error and every durable fence.
 }
 
 /** Execution API entry, NOT doGet/doPost. Owner OAuth only; no HTTP endpoint. */
