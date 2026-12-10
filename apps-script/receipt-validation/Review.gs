@@ -408,7 +408,8 @@ function receiptIdentityObservation_(m) {
   const old=receiptReviewSharedMetadata_(m);
   if(typeof m.headRevisionId!=='string' || !m.headRevisionId || m.headRevisionId.length>200)fail();
   const security=['id','type','emailAddress','domain','role','deleted','allowFileDiscovery','expirationTime','pendingOwner','permissionDetails','teamDrivePermissionDetails','view','inheritedPermissionsDisabled'];
-  if(m.permissions.some(p=>typeof p.id!=='string' || !p.id || p.id.length>200 || Object.keys(p).some(k=>![...security,'kind','displayName','photoLink'].includes(k))) ||
+  if(m.permissions.some(p=>typeof p.id!=='string' || !p.id || p.id.length>200 || (p.pendingOwner ?? false)!==false || Object.hasOwn(p,'expirationTime') ||
+       Object.keys(p).some(k=>![...security,'kind','displayName','photoLink'].includes(k))) ||
      new Set(m.permissions.map(p=>p.id)).size!==m.permissions.length)fail();
   const permissions=m.permissions.map(p=>Object.fromEntries(Object.entries(p).filter(([k])=>security.includes(k))))
     .sort((a,b)=>a.emailAddress<b.emailAddress?-1:a.emailAddress>b.emailAddress?1:0);

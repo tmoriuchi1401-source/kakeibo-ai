@@ -47,6 +47,7 @@ Display names/photos are not security identity. Unsupported/public roles refuse.
             require(type(p) is dict and p.get('type') == 'user' and p.get('deleted',False) is False
                     and set(p) <= PERMISSION | {'kind','displayName','photoLink'}
                     and type(p.get('id')) is str and 1<=len(p['id'])<=200
+                    and p.get('pendingOwner',False) is False and 'expirationTime' not in p
                     and p.get('role') in {'owner','writer','reader'} and type(p.get('emailAddress')) is str
                     and re.fullmatch(r'[^@\s]+@[^@\s]+',p['emailAddress']))
             cleaned.append({k:deepcopy(v) for k,v in p.items() if k in PERMISSION})

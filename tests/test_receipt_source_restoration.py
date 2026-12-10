@@ -275,3 +275,12 @@ def test_independent_catalog_comparison_allows_only_the_one_target_request_addit
     assert restoration.catalog_observation(old,'target-request')!=restoration.catalog_observation(after,'target-request')
     after['valueRanges'][1]['values'].append(['target-request','duplicate'])
     with pytest.raises(StateError):restoration.catalog_observation(after,'target-request')
+
+
+@pytest.mark.parametrize('attribute,value',[('pendingOwner',True),('expirationTime','2026-12-31T00:00:00Z')])
+def test_initial_baseline_never_adopts_pending_owner_or_expiring_access(attribute,value):
+    from test_receipt_shared_sources import fixture
+    service,plan,source,ref,_,_,_=fixture();logical=service.verify(ref,source)['source'];logical['classification']='normal'
+    current=baseline(dict(logical,classification='unknown'),plan['bindings'][0]['metadata'])['owner']
+    current['permissions'][0][attribute]=value
+    with pytest.raises(StateError):identity.initial_capture(logical,[current]*2,[current]*2)
