@@ -40,8 +40,17 @@ def prepared(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
     requested=dict(action='原本と全商品を確認',amount=count*100);requested.update(values)
     if recovery:
         from test_receipt_source_restoration import recover_fixture
-        recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
-                        register=lambda:bridge.register_case(entry,requested,items),separate=recovery=='separate',numeric=numeric)
+        def recover():
+            return recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
+                register=lambda:bridge.register_case(entry,requested,items),separate=recovery=='separate',numeric=numeric,
+                fault='lost' if recovery=='delivered' else None)
+        if recovery=='delivered':
+            from app.receipt_source_restoration import complete_delivered
+            from test_receipt_source_delivered_completion import completion_for,checks
+            with pytest.raises(TimeoutError):recover()
+            record=bridge.restoration_record;c=completion_for(runtime.owner.store,bridge,record)
+            complete_delivered(runtime.owner.store,c,**checks(bridge,record,c),apply=True)
+        else:recover()
     else:bridge.register_case(entry,requested,items)
     # Synthetic Sheets has no calculation engine. Retain actual formula cells;
     # supply their deterministic values, never claim a live Google result.
@@ -170,6 +179,22 @@ def test_registered_legacy_candidate_without_reading_annotations_posts_once_with
     assert accounting.calls==ai.analyze_receipt.call_count==0
     with pytest.raises(StateError):posting.post(runtime,scope,**args)
     assert len(db.writes)==3
+
+
+def test_delivered_registration_completion_uses_existing_validator_writer_and_exact_readback(monkeypatch):
+    values,args=financial_args(monkeypatch,2,recovery='delivered')
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    before=deepcopy(runtime.owner.store.value['receipt_source_restoration_history'])
+    assert bridge.calls.count('restore_registration')==1 and bridge.calls.count('claim')==1
+    assert posting.post(runtime,scope,**args)['written']==1
+    request=runtime.owner.read()['requests'][entry['request_id']]
+    assert request['posting']['phase']=='complete' and request['posting']['readback']['exact_readback'] is True
+    assert runtime.owner.store.value['receipt_source_restoration_history']==before
+    assert [len(db.data[t]) for t in ('レシート','支出明細','取込データ')]==[1,2,1]
+    assert len(db.writes)==3 and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.read(entry['request_id'])['row'][7]=='記帳済み'
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert len(db.writes)==3 and bridge.calls.count('restore_registration')==1
 
 
 def closed_intake(runtime,entry,db):
