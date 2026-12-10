@@ -1,0 +1,101 @@
+"""A restriction on the existing intake; never source or money authority."""
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from app.drive_receipts import receipt_intake_exclusions, receipt_batch
+
+
+def scope():
+    return dict(schema='receipt-intake-suppression-v1',excluded=['synthetic-closed-source'],
+        only=[dict(id='synthetic-fixed-source',version='9',sha256Checksum='a'*64,size='123',mimeType='image/png')])
+
+
+def test_newly_arriving_source_is_suppressed_without_becoming_authority():
+    selected=scope();target=selected['only'][0]
+    files=[dict(id='synthetic-arrived-before-target',mimeType='image/png'),deepcopy(target),
+           dict(id='synthetic-arrived-after-target',mimeType='application/pdf')]
+    suppressed=receipt_intake_exclusions(json.dumps(selected),files=files)
+    assert receipt_batch(files,'3',excluded=suppressed)==[target]
+    assert receipt_intake_exclusions('["synthetic-closed-source"]',files=files)=={'synthetic-closed-source'}
+
+
+@pytest.mark.parametrize('field,value',[('version','10'),('sha256Checksum','b'*64),('size','124'),('mimeType','application/pdf')])
+def test_changed_target_is_not_read_or_substituted(field,value):
+    selected=scope();target=deepcopy(selected['only'][0]);target[field]=value
+    with pytest.raises(ValueError,match='^receipt_intake_scope_changed$'):
+        receipt_intake_exclusions(json.dumps(selected),files=[target])
+
+
+@pytest.mark.parametrize('files',[[],[scope()['only'][0],scope()['only'][0]]])
+def test_missing_or_duplicate_target_stops(files):
+    with pytest.raises(ValueError,match='^receipt_intake_scope_changed$'):
+        receipt_intake_exclusions(json.dumps(scope()),files=files)
+
+
+@pytest.mark.parametrize('fault',['schema','empty','extra','duplicate','excluded','version','size','checksum'])
+def test_invalid_restriction_is_rejected_before_intake(fault):
+    value=scope()
+    if fault=='schema':value['schema']='unknown'
+    elif fault=='empty':value['only']=[]
+    elif fault=='extra':value['only'][0]['authority']=True
+    elif fault=='duplicate':value['only']*=2
+    elif fault=='excluded':value['excluded'].append(value['only'][0]['id'])
+    elif fault=='version':value['only'][0]['version']='0'
+    elif fault=='size':value['only'][0]['size']=123
+    elif fault=='checksum':value['only'][0]['sha256Checksum']='invalid'
+    with pytest.raises(ValueError,match='^receipt_intake_exclusions_invalid$'):
+        receipt_intake_exclusions(json.dumps(value))
+
+
+@pytest.mark.parametrize('changed',[False,True])
+@pytest.mark.parametrize('classification',['normal','medical','sensitive_unknown'])
+def test_existing_preflight_then_normal_link_writer_and_readback(monkeypatch,tmp_path,changed,classification):
+    from test_receipt_purchase_link import ready
+    from app import receipt_confirmation_production as preparation,drive_receipts as drive
+    runtime,ai,port,db,source,raw,expense,payment=ready(monkeypatch)
+    settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
+        receipt_drive_folder_id=port.state['config']['folder_id'],processed_drive_folder_id='synthetic-processed-folder')
+    observed=dict(id=source['source_id'],name='Synthetic fixed receipt',mimeType=source['mime_type'],version=source['version'],
+        sha256Checksum=source['sha256'],size=str(len(raw)),parents=[settings.receipt_drive_folder_id],trashed=False)
+    expected={k:observed[k] for k in ('id','version','sha256Checksum','size','mimeType')}
+    files=[dict(id='synthetic-new-unapproved-source',mimeType='image/png'),deepcopy(observed)]
+    if changed:files[1]['version']='2'
+    reader=Mock();reader.files().list().execute.return_value=dict(files=files)
+    reader.files().get().execute.side_effect=lambda **kw:deepcopy(port.flags['drive_metadata_by_id'][source['source_id']])
+    download=Mock(side_effect=lambda sid,*_:raw if sid==source['source_id'] else pytest.fail('Unexpected source read'))
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
+    monkeypatch.setattr('app.google_clients.download_drive_file',download)
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,lambda *_:deepcopy(observed)))
+    monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification=classification,gemini_allowed=classification=='normal'))
+    monkeypatch.setattr('app.receipt_hosted.production_authority',lambda *_:runtime.writer.authority)
+    path=tmp_path/'scan.json'
+    env=dict(RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding',
+        RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt,
+        RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS=json.dumps(dict(schema='receipt-intake-suppression-v1',excluded=[],only=[expected])))
+    before=runtime.owner.store.transport.read();ledger=deepcopy(db.rows)
+    if changed:
+        with pytest.raises(ValueError,match='^receipt_intake_scope_changed$'):preparation.execute(env,True)
+        assert not path.exists() and not download.called and db.calls==ai.analyze_receipt.call_count==0
+        assert runtime.owner.store.transport.read()==before and db.rows==ledger
+        return
+    result=preparation.execute(env,True);assert result['written']==0 and db.calls==0
+    download.assert_called_once()
+    if classification!='normal':
+        assert json.loads(path.read_text())['sources']==[] and ai.analyze_receipt.call_count==0
+        assert db.rows==ledger
+        reader.files().update.assert_not_called()
+        return
+    scan=json.loads(path.read_text());assert [s['source_id'] for s in scan['sources']]==[source['source_id']]
+    monkeypatch.setattr(drive,'drive_service',lambda:reader)
+    _,answer=drive.process_inbox(settings.receipt_drive_folder_id,runtime,settings.processed_drive_folder_id,approved_sources=scan['sources'])[0]
+    assert answer['status']=='imported' and answer['exact_readback'] and answer['linked_expense_id']==expense[0]
+    assert answer['spending_delta']==answer['additional_expense_rows']==0 and db.calls==2
+    assert db.rows['支出明細']==ledger['支出明細']
+    reader.files().update.assert_not_called()
+    before=deepcopy(db.rows);calls=ai.analyze_receipt.call_count
+    assert runtime.process_bytes(raw,source['mime_type'],source['source_id'])['reason']=='durable_receipt_exists'
+    assert db.rows==before and db.calls==2 and ai.analyze_receipt.call_count==calls

@@ -37,16 +37,40 @@ def receipt_batch(files, limit="1", *, excluded=()):
             and f["id"] not in excluded][:int(limit)]
 
 
-def receipt_intake_exclusions(raw):
+def receipt_intake_exclusions(raw, *, files=None):
     """Operator-configured suppression only; never admits or completes a source."""
     try:
         values=json.loads(raw or '[]')
+        only=None
+        if type(values) is dict:
+            if set(values)!={'schema','excluded','only'} or values['schema']!='receipt-intake-suppression-v1':
+                raise ValueError()
+            only=values['only'];values=values['excluded']
+            if type(only) is not list or not 1<=len(only)<=3:
+                raise ValueError()
+            for item in only:
+                if (type(item) is not dict or set(item)!={'id','version','sha256Checksum','size','mimeType'} or
+                    any(type(v) is not str for v in item.values()) or
+                    not re.fullmatch(r'[A-Za-z0-9_-]{10,150}',item['id']) or
+                    not re.fullmatch(r'[1-9][0-9]*',item['version']) or
+                    not re.fullmatch(r'[a-f0-9]{64}',item['sha256Checksum']) or
+                    not re.fullmatch(r'[1-9][0-9]*',item['size']) or not is_supported_receipt_mime(item['mimeType'])):
+                    raise ValueError()
+            if len({item['id'] for item in only})!=len(only):
+                raise ValueError()
         if (type(values) is not list or len(values)>100 or
                 any(type(v) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{10,150}',v) for v in values) or
-                len(set(values))!=len(values)):
+                len(set(values))!=len(values) or only is not None and any(item['id'] in values for item in only)):
             raise ValueError()
     except (ValueError,TypeError):
         raise ValueError('receipt_intake_exclusions_invalid') from None
+    if only is not None and files is not None:
+        for item in only:
+            matches=[f for f in files if f['id']==item['id']]
+            if len(matches)!=1 or any(matches[0].get(key)!=value for key,value in item.items()):
+                raise ValueError('receipt_intake_scope_changed')
+        selected={item['id'] for item in only}
+        return set(values)|{f['id'] for f in files if f['id'] not in selected}
     return set(values)
 
 

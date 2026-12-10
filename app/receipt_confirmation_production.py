@@ -144,7 +144,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     if env.get('GEMINI_API_KEY'):raise StateError('medical_process_must_not_receive_ai_key')
     from .drive_receipts import receipt_batch,receipt_intake_exclusions
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
-    suppressed=receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
+    receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
     hosted_mode='receipt_hosted_v1' in store.value
@@ -230,7 +230,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     resumed_archives=archive()
     folder=normalize_folder_id(settings.receipt_drive_folder_id)
     result=reader.files().list(q=f"'{folder}' in parents and trashed=false",pageSize=100,orderBy='createdTime',
-        fields='nextPageToken,files(id,mimeType,version)',supportsAllDrives=True,includeItemsFromAllDrives=True).execute(num_retries=0)
+        fields='nextPageToken,files(id,mimeType,version,sha256Checksum,size)',supportsAllDrives=True,includeItemsFromAllDrives=True).execute(num_retries=0)
     if result.get('nextPageToken'):raise StateError('receipt_inbox_collection_incomplete')
     plans=[];multipage_plans=[];pdf_context=None;blocked_sources=set();counts={'found':0,'medical_detected':0,'blocked':0,'written':0,'medical_local_written':0,'failure':0,'archived':resumed_archives}
     previous_medical={x['source']['source_id'] for x in review.items.values() if x['kind']=='medical'}
@@ -250,7 +250,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     excluded.update(f['id'] for f in files if f['id'] in hosted_records
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
         and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
-    excluded.update(suppressed)
+    excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.
