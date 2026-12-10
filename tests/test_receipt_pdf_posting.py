@@ -138,6 +138,40 @@ def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=Fals
     return values,args
 
 
+@pytest.mark.parametrize('issue',['reread_item_structure_changed','replay_item_structure_changed'])
+def test_registered_legacy_candidate_without_reading_annotations_posts_once_with_same_ids(monkeypatch,issue):
+    import test_pdf_intake_runner as intake_fixture
+    original=intake_fixture.prepare
+    def legacy_candidate(draft,categories,**kwargs):
+        draft=deepcopy(draft);draft['hard_issues']=[issue]
+        draft.pop('candidate_digest');draft['candidate_digest']=digest(draft)
+        return original(draft,categories,**kwargs)
+    monkeypatch.setattr(intake_fixture,'prepare',legacy_candidate)
+    def categories(entry):
+        cells=json.loads(entry['native_snapshot_json'])['items_view']['cells']
+        items={i:cells[i*9:i*9+9] for i in range(2)}
+        for item in items.values():item[3:5]=['食費','食料品']
+        return {},items
+    values,args=financial_args(monkeypatch,2,edits=categories)
+    runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    unit=next(u for page in service.store.load()['pages'].values() for u in page['units'].values())
+    record=deepcopy(unit['candidate']['record']);uid=entry['request_id']
+    assert 'review_evidence' not in record and record['legacy']['hard_issues']==[issue]
+    ids=[i['item_id'] for i in record['items']]
+    assert {k:scope['effect'][k] for k in ('receipt_count','expense_rows','import_count','total')}==dict(receipt_count=1,expense_rows=2,import_count=1,total=200)
+    assert posting.post(runtime,scope,**args)['written']==1
+    after=next(u for page in service.store.load()['pages'].values() for u in page['units'].values())
+    assert after['candidate']['record']==record
+    assert [i['item_id'] for i in bundle['native_snapshot']['items']]==ids
+    assert runtime.review.read(uid)['entry']==entry
+    assert runtime.owner.read()['requests'][uid]['posting']['readback']['exact_readback'] is True
+    assert bridge.calls.count('claim')==1 and len(db.writes)==3
+    assert len(db.data['支出明細'])==2 and sum(r[4] for r in db.data['支出明細'])==200
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+    with pytest.raises(StateError):posting.post(runtime,scope,**args)
+    assert len(db.writes)==3
+
+
 def closed_intake(runtime,entry,db):
     from app.receipt_confirmation import ReceiptConfirmation,review_id
     source={k:entry['source'][k] for k in ['source_id','version','sha256','mime_type']}
