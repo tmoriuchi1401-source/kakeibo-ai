@@ -1,6 +1,7 @@
 """Actual existing Script/transport; installation has no financial/UI effect."""
 from copy import deepcopy
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 import json
 import pytest
@@ -184,6 +185,63 @@ def test_lost_source_configuration_cannot_fall_back_to_original_scan_or_ai(monke
     monkeypatch.setattr(source,'make_receipt_pipeline',lambda *_:pytest.fail('AI fallback'))
     with pytest.raises(ValueError,match='receipt_review_only_scan_invalid'):
         source.receipts(SimpleNamespace(spreadsheet_id='synthetic-financial',validate=lambda **_:None),apply=apply)
+
+
+@pytest.mark.parametrize('apply',[False,True])
+@pytest.mark.parametrize('fault',[None,'actor','attempt','sha','parent'])
+def test_restore_without_legacy_plan_binds_ready_parent_before_real_scan(monkeypatch,tmp_path,apply,fault):
+    from app import production_flow as flow,receipt_source_restoration as restore,receipt_source_identity as identity
+    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    from app.production_ledger import ProductionLedger,initial_ledger
+    from test_receipt_reimport_production import MemoryTransport
+    from test_shared_original_script_boundary import rig as shared_rig
+    from test_receipt_source_restoration import baseline
+    boundary=flow.verify_execution_boundary
+    runtime,transport,ai,port,accounting,_,old_parent,_,entry,db,meta,_=shared_rig(
+        monkeypatch,'pdf_accounting',item_count=1,classification='normal')
+    monkeypatch.setattr(flow,'verify_execution_boundary',boundary)
+    native=runtime.owner.store;plan=native.value[shared.KEY]
+    old=next(b['metadata'] for b in shared.all_bindings(plan) if b['metadata']['id']==entry['source']['source_id'])
+    base=baseline(entry['source'],meta,old)
+    proofs={digest(base['source']):identity.verify(base,[base['owner']]*2,[base['service_account']]*2)}
+    record=dict(schema=restore.SCHEMA,native_file_id=transport.binding.file_id,review_spreadsheet_id='synthetic-review-book',
+        before_native_sha256=sha256(native.payload).hexdigest(),before_root_digest=digest(native.value),before_receiver_root_digest='c'*64,
+        baselines=[base],registration=None,observations={k:'a'*64 for k in restore.OBSERVATIONS},observed_sources=proofs,
+        approval_reference='Synthetic parent composition regression')
+    record['observations']['originals_sha256']=digest(proofs)
+    pointer=dict(schema=shared.KEY,native_file_id=transport.binding.file_id,digest=plan['digest'])
+    env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
+        GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',MANUAL_SCOPE='drive_receipts',
+        MANUAL_MODE='apply' if apply else 'preview',RECEIPT_CONFIRMATION_BINDING='synthetic-bound-native',
+        RECEIPT_HOSTED_REVIEW_BINDING='synthetic-bound-owner',GEMINI_API_KEY='SYNTHETIC_NO_AI',GOOGLE_GMAIL_TOKEN_JSON='SYNTHETIC_NO_MAIL',
+        GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_source_binding_installation=restore.packed(record),review_shared_sources=pointer)))
+    env.pop('RECEIPT_PARENT_ATTEMPT',None)
+    parent=ProductionLedger(MemoryTransport(initial_ledger(old_parent.binding)),old_parent.binding)
+    if fault=='actor':env['GITHUB_ACTOR']='other'
+    if fault=='attempt':env['GITHUB_RUN_ATTEMPT']='2'
+    if fault=='sha':env['KAKEIBO_VALIDATED_MAIN_SHA']='0'*40
+    if fault=='parent':parent.begin('bank','b'*32)
+    before=deepcopy((native.value,db.data,parent.payload));seen=[]
+    monkeypatch.setattr('app.receipt_confirmation_production.open_context',lambda *_:(None,native,None,None))
+    node=flow.subprocess.run
+    def child(command,**kw):
+        if command[0]=='node':return node(command,**kw)
+        current=kw['env'];ReviewOnlyReceiptAuthority(current,parent).check();op.execution_request(current)
+        assert current['RECEIPT_REVIEW_ONLY_PARENT_SHA256']==sha256(parent.payload).hexdigest()
+        assert 'RECEIPT_PARENT_ATTEMPT' not in current and not set(current)&{'GEMINI_API_KEY','GOOGLE_GMAIL_TOKEN_JSON'}
+        assert json.loads(Path(current['RECEIPT_SCAN_PLAN']).read_text())==dict(
+            sources=[],multipage_sources=[],hosted_receipts=True,review_only=True,source_operation=op.SCHEMA)
+        seen.append(command)
+        return SimpleNamespace(returncode=0,stdout=json.dumps(dict(found=1,written=0)),stderr='')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    call=lambda:flow.assemble(env,tmp_path,apply=apply,bank_apply=False,ledger=parent)['receipts']()
+    if fault:
+        with pytest.raises(StateError):call()
+        assert not seen
+    else:
+        result=call();assert result['written']==0 and result['found']==1 and len(seen)==1
+    assert (native.value,db.data,parent.payload)==before
+    assert ai.analyze_receipt.call_count==accounting.calls==0
 
 
 def test_unknown_initial_native_save_stops_before_script_rpc_and_preserves_started_evidence(monkeypatch):
