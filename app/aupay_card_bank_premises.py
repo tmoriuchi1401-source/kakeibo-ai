@@ -19,6 +19,9 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # PR269: typed receipt restore uses the existing read-only parent only.
+    # Exact reversal to main268 is enforced; bank/card execution stays exact.
+    '4c4a611543d8db37b5c5fb4dfeb584878e4fdce5e7d290708cf40397d4c6dc64',
     # PR264 Draft: one receipt suppression Secret line reverses exactly to
     # approved main263; all other bank/card contract bytes remain unchanged.
     # Recognition is not deployment, configuration or financial approval.

@@ -40,6 +40,14 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 def without_existing_review_delta(path, source):
+    if path=='app/production_flow.py':
+        before="            if posting_plan is None and pdf_plan is None and review_only_configuration(env) is not None:\n"
+        after=("            source_operation = source_configuration(env)\n"
+               "            if posting_plan is None and pdf_plan is None and (review_only_configuration(env) is not None\n"
+               "                    or source_operation is not None and source_operation['mode'] == 'restore'):\n")
+        assert source.count(after)==1,'fixed restore parent delta changed'
+        source=source.replace(after,before,1)
+        assert sha(source)=='16c2f2c80cf9162ab08d0b4574b2d074dcac9c5b6415c0b15dcd8a549bddd014','unreviewed main268 execution change'
     if path=='.github/workflows/kakeibo-production.yml':
         line='          RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}\n'
         assert source.count(line)==1,'fixed receipt suppression Secret changed'
@@ -198,6 +206,8 @@ def test_shared_mutation_cannot_hide_inside_or_outside_fixed_receipt_blocks(path
 
 
 @pytest.mark.parametrize('path,old,new',[
+    ('app/production_flow.py',"source_operation['mode'] == 'restore'","source_operation['mode'] in {'restore','install'}"),
+    ('app/production_flow.py','posting_plan is None and pdf_plan is None','posting_plan is None or pdf_plan is None'),
     ('app/production_flow.py',"args.scope != 'drive_receipts'","args.scope != 'drive_bank'"),
     ('app/production_flow.py','prepare_existing_review(prepared,apply=apply)','prepare_existing_review(env,apply=apply)'),
     ('.github/workflows/kakeibo-production.yml','inputs.review_existing_only != true','inputs.review_existing_only == true'),
