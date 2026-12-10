@@ -87,7 +87,8 @@ function receiptHostedRestoreRegistration(command) {
     for(const key of ['receipt_source_restoration_history',REVIEW_IDENTITY_KEY])for(const candidate of [...candidates]) {
       if(candidate[key] && !Object.keys(candidate[key]).length){const copy=JSON.parse(receiptCanonical_(candidate));delete copy[key];candidates.push(copy);}
     }
-    if(!candidates.some(v=>hash(v)===record.before_root_digest))fail();
+    if(!/^[a-f0-9]{64}$/.test(record.before_receiver_root_digest || '') ||
+       !candidates.some(v=>hash(v)===record.before_receiver_root_digest))fail();
     const state=root.receipt_hosted_v1,request=state.requests[rid];
     if(entry.schema===PURPOSE_SCHEMA) {
       if(entry.kind!=='pdf_accounting' || !same(request,r.before_request) || request?.state!=='draft' || request.phase!=='intake' ||

@@ -17,7 +17,7 @@ from test_receipt_hosted_connection import hosted
 from test_receipt_pdf_review import PDF_RAW
 
 
-def prepared(monkeypatch,count=38,*,edits=None,recovery=False):
+def prepared(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     service.read_categories=db.categories
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
@@ -41,7 +41,7 @@ def prepared(monkeypatch,count=38,*,edits=None,recovery=False):
     if recovery:
         from test_receipt_source_restoration import recover_fixture
         recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
-                        register=lambda:bridge.register_case(entry,requested,items),separate=recovery=='separate')
+                        register=lambda:bridge.register_case(entry,requested,items),separate=recovery=='separate',numeric=numeric)
     else:bridge.register_case(entry,requested,items)
     # Synthetic Sheets has no calculation engine. Retain actual formula cells;
     # supply their deterministic values, never claim a live Google result.
@@ -124,10 +124,10 @@ def test_changed_scope_never_becomes_a_financial_plan(monkeypatch,change):
     assert not db.writes
 
 
-def financial_args(monkeypatch,count=38,*,edits=None,recovery=False):
+def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
     from app.receipt_hosted_writer import ProductionReceiptAuthority
     from app.pdf_intake_runner import PageIntake
-    values=prepared(monkeypatch,count,edits=edits,recovery=recovery);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    values=prepared(monkeypatch,count,edits=edits,recovery=recovery,numeric=numeric);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
         GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
         MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply')

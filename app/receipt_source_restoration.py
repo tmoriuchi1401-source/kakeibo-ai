@@ -67,14 +67,14 @@ def require(value):
 
 def checked(record):
     try:
-        require(type(record) is dict and set(record)=={'schema','native_file_id','review_spreadsheet_id','before_native_sha256','before_root_digest',
+        require(type(record) is dict and set(record)=={'schema','native_file_id','review_spreadsheet_id','before_native_sha256','before_root_digest','before_receiver_root_digest',
             'baselines','registration','observations','observed_sources','approval_reference'} and record['schema']==SCHEMA
             and all(re.fullmatch('[A-Za-z0-9_-]{10,150}',record[k]) for k in ('native_file_id','review_spreadsheet_id'))
             and record['native_file_id']!=record['review_spreadsheet_id']
             and type(record['approval_reference']) is str and 1<=len(record['approval_reference'])<=1000
             and set(record['observations'])==OBSERVATIONS
             and all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v) for v in
-                    [record['before_native_sha256'],record['before_root_digest'],*record['observations'].values()])
+                    [record['before_native_sha256'],record['before_root_digest'],record['before_receiver_root_digest'],*record['observations'].values()])
             and type(record['baselines']) is list and 0<=len(record['baselines'])<=10
             and (record['baselines'] or record['registration'] is not None))
         require(type(record['observed_sources']) is dict and 1<=len(record['observed_sources'])<=10
@@ -158,6 +158,7 @@ def operate(native,record,*,guard,observe,inspect,port,apply):
         status=port.status()
         require(status.get('enabled') is True and status.get('stopped') is False and status.get('processing_count')==0
                 and status.get('source_identity')==identity.SCHEMA and
+                status.get('registration_root_digest')==record['before_receiver_root_digest'] and
                 (record['registration'] is None or status.get('registration_restoration')==SCHEMA))
         guard();require(native.transport.read()==native.payload and observe()==record['observations']);inspect()
     check();check()
