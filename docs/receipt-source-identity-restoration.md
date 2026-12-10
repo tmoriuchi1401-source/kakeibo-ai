@@ -55,6 +55,13 @@ The approved record fixes the native preimage, baselines, current observations
 (including the exact worker-observed versions pinned by the receiver before
 registration), case/UUID/input snapshot and owner-reported real edit evidence. Preflight denies
 late/duplicate requests, native intents, target accounting rows and active work.
+It retains the original Python logical digest and wire SHA256 separately from
+the receiver's complete logical digest obtained through the existing status.
+Python and JavaScript represent legacy numbers such as `1.0`, `-0.0` and small
+exponents differently; no existing value or hash is rewritten to normalize them.
+Both preimages must match their own unchanged representation. Missing or changed
+receiver proof refuses before the native started reservation, and the receiver
+reconstructs and verifies its full preimage again before registration.
 The existing native save/readback records `started` BEFORE the owner RPC. The
 existing owner-only Hosted endpoint rechecks the exact preimage and source,
 then invokes `receiptReviewRegister_` under ScriptLock. It does not fabricate

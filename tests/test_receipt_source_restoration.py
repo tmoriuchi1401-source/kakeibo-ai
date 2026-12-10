@@ -21,10 +21,14 @@ def baseline(source,metadata,old=None):
     value['digest']=digest(value);return identity.check(value)
 
 
-def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault=None,separate=False):
+def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault=None,separate=False,numeric=False):
     from app.receipt_shared_sources import KEY
     from app.receipt_review_layout import from_column
     native=runtime.owner.store;bound=service.shared_sources
+    if numeric:
+        value=deepcopy(native.value)
+        value['legacy_numeric_evidence']={'integer_float':1.0,'fraction':0.625,'negative_zero':-0.0,'exponent':1e-5}
+        native.save(value)
     bridge.registration_status=lambda rid:bridge.call(dict(action='registration_status',request_id=rid,verify_source=False))
     old=next(b['metadata'] for b in native.value[KEY]['bindings'] if b['metadata']['id']==entry['source']['source_id'])
     current=baseline(entry['source'],metadata,old)
@@ -44,7 +48,7 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
     snapshot=bridge.call(dict(action='snapshot',row=row,entry=entry))
     record=dict(schema=restoration.SCHEMA,native_file_id=native.transport.binding.file_id,
         review_spreadsheet_id=json.loads(bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON'])['spreadsheet_id'],before_native_sha256=sha256(native.payload).hexdigest(),
-        before_root_digest=digest(native.value),baselines=[current],
+        before_root_digest=digest(native.value),before_receiver_root_digest=bridge.status()['registration_root_digest'],baselines=[current],
         registration=dict(entry=entry,snapshot=snapshot,before_request=deepcopy(native.value['receipt_hosted_v1']['requests'][rid]),
                           trigger_evidence_digest=digest('Synthetic real trigger failure evidence')),observations={},
         observed_sources={digest(entry['source']):identity.verify(current,[metadata]*2,[metadata]*2)},
@@ -54,13 +58,15 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
                    digest({digest(entry['source']):identity.verify(current,[metadata]*2,[metadata]*2)}) if k=='originals_sha256' else 'a'*64)
                 for k in restoration.OBSERVATIONS}
     record['observations']=observe();restoration.checked(record)
+    if numeric:assert record['before_receiver_root_digest']!=record['before_root_digest']
     bridge.restoration_record=record
     def inspect():
         restoration.require(bridge.pending()==[] and bridge.registration_status(rid)['target_request_count']==0)
     if separate:
         adoption=deepcopy(record);adoption['registration']=None
         assert restoration.operate(native,adoption,guard=lambda:None,observe=observe,inspect=inspect,port=bridge,apply=True)['registrations']==0
-        record.update(baselines=[],before_native_sha256=sha256(native.payload).hexdigest(),before_root_digest=digest(native.value))
+        record.update(baselines=[],before_native_sha256=sha256(native.payload).hexdigest(),before_root_digest=digest(native.value),
+                      before_receiver_root_digest=bridge.status()['registration_root_digest'])
         record['observations']=observe();restoration.checked(record);bridge.restoration_record=record
     bridge.restore_registration=lambda key,fid,payload:bridge.call(dict(action='restore_registration',
         command=dict(record_digest=key,file_id=fid,payload_sha256=payload)))
@@ -74,6 +80,10 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
             flags['drive_metadata_by_id'][changed['id']]=changed
             return invoke(*args)
         bridge.restore_registration=source_race
+    if fault=='receiver_digest':record['before_receiver_root_digest']='0'*64
+    if fault=='missing_receiver_digest':
+        read_status=bridge.status
+        bridge.status=lambda:{k:v for k,v in read_status().items() if k!='registration_root_digest'}
     before=deepcopy(native.value);calls=len(bridge.calls)
     assert restoration.operate(native,record,guard=lambda:None,observe=observe,inspect=inspect,port=bridge,apply=False)['registrations']==0
     assert native.value==before and 'restore_registration' not in bridge.calls[calls:]
@@ -102,6 +112,8 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
     assert result['registrations']==1 and result['financial_write_count']==0
     assert {k:v for k,v in native.value.items() if k not in {identity.KEY,restoration.HISTORY}}=={k:v for k,v in before.items() if k not in {identity.KEY,restoration.HISTORY}}
     assert bridge.registration_status(rid)['target_request_count']==1
+    if numeric:
+        assert json.dumps(native.value['legacy_numeric_evidence'],sort_keys=True)==json.dumps(before['legacy_numeric_evidence'],sort_keys=True)
     bridge.restoration_record=record;bridge.restoration_result=result
     with pytest.raises(StateError):restoration.operate(native,record,guard=lambda:None,observe=observe,inspect=inspect,port=bridge,apply=True)
 
@@ -159,10 +171,11 @@ def test_missing_adoption_cannot_be_inferred_from_equal_hash_or_current_revision
 
 @pytest.mark.parametrize('preview',[False,True])
 @pytest.mark.parametrize('storage',[False,True,'separate'])
-def test_recovery_reaches_existing_validator_writer_readback_and_same_case_result(monkeypatch,preview,storage):
+@pytest.mark.parametrize('numeric',[False,True])
+def test_recovery_reaches_existing_validator_writer_readback_and_same_case_result(monkeypatch,preview,storage,numeric):
     from test_receipt_pdf_posting import financial_args
     from app import receipt_pdf_posting as posting
-    values,args=financial_args(monkeypatch,2,recovery='separate' if storage=='separate' else 'storage' if storage else True)
+    values,args=financial_args(monkeypatch,2,recovery='separate' if storage=='separate' else 'storage' if storage else True,numeric=numeric)
     runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     from app import receipt_source_operation as operation
     record=bridge.restoration_record
@@ -194,7 +207,7 @@ def test_recovery_reaches_existing_validator_writer_readback_and_same_case_resul
     assert len(db.writes)==calls
 
 
-@pytest.mark.parametrize('fault',['lost','late','input','writer','source_after_reservation','wrong_root','old_receiver','disabled_receiver'])
+@pytest.mark.parametrize('fault',['lost','late','input','writer','source_after_reservation','wrong_root','old_receiver','disabled_receiver','receiver_digest','missing_receiver_digest'])
 def test_recovery_unknown_or_late_effect_never_retries_or_posts(monkeypatch,fault):
     from test_shared_original_script_boundary import rig
     from test_receipt_column_layout import ColumnScriptReview
@@ -211,7 +224,7 @@ def test_recovery_unknown_or_late_effect_never_retries_or_posts(monkeypatch,faul
         recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
                         register=lambda:bridge.register_case(entry,dict(action='原本と全商品を確認',amount=100)),fault=fault)
     assert not db.writes and ai.analyze_receipt.call_count==0
-    if fault in {'old_receiver','disabled_receiver'}:assert restoration.HISTORY not in runtime.owner.store.value
+    if fault in {'old_receiver','disabled_receiver','receiver_digest','missing_receiver_digest'}:assert restoration.HISTORY not in runtime.owner.store.value
     from app.receipt_hosted import ReceiptOwner
     if fault in {'lost','input','source_after_reservation','wrong_root'}:
         assert bridge.registration_status(entry['request_id'])['target_request_count']==int(fault=='lost')
