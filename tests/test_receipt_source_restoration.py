@@ -230,3 +230,13 @@ def test_each_client_checks_its_own_private_properties_without_cross_client_subs
     record['digest']=digest({k:v for k,v in record.items() if k!='digest'})
     identity.verify(record,[record['owner']]*2,[record['service_account']]*2)
     with pytest.raises(StateError):identity.verify_reader(record,[record['service_account']]*2,'owner')
+
+
+def test_independent_catalog_comparison_allows_only_the_one_target_request_addition():
+    old=dict(valueRanges=[dict(values=[['unchanged cases']]),dict(values=[['header'],['old-request','unchanged history']])])
+    after=deepcopy(old);after['valueRanges'][1]['values'].append(['target-request','new frozen snapshot'])
+    assert restoration.catalog_observation(old,'target-request')==restoration.catalog_observation(after,'target-request')
+    after['valueRanges'][1]['values'][1][1]='unrelated history changed'
+    assert restoration.catalog_observation(old,'target-request')!=restoration.catalog_observation(after,'target-request')
+    after['valueRanges'][1]['values'].append(['target-request','duplicate'])
+    with pytest.raises(StateError):restoration.catalog_observation(after,'target-request')

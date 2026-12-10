@@ -36,6 +36,15 @@ def stable_ui(value):
             and not (warning and k=='unprotectedRanges')}
 
 
+def catalog_observation(catalog,rid=None):
+    result=deepcopy(catalog);tables=result['valueRanges'];require(len(tables)>=2)
+    rows=tables[1].get('values',[])
+    if rid is not None:
+        matches=[row for row in rows[1:] if row and row[0]==rid];require(len(matches)<=1)
+        tables[1]['values']=[row for i,row in enumerate(rows) if i==0 or not row or row[0]!=rid]
+    return result
+
+
 def require(value):
     if not value:raise StateError('receipt_source_restoration_changed')
 
@@ -176,7 +185,8 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
     def observe():
         financial=financial_observation(settings,sheets)
         book=observer.book_metadata();grid=read_grid(observer)
-        return dict(financial,ui_sha256=digest(stable_ui(grid)),
+        catalog=catalog_observation(observer.catalog(),r['entry']['request_id'] if r else None)
+        return dict(financial,ui_sha256=digest(dict(grid=stable_ui(grid),catalog=catalog)),
             other_sheets_sha256=digest([s for s in book['sheets'] if s['properties']['title']!='確認']),
             originals_sha256=digest(sources()),script_peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'],
             registry_sha256=digest(registry.load()) if registry else digest(None))

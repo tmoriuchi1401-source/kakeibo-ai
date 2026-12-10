@@ -50,6 +50,19 @@ def opened(monkeypatch, *, mismatch=False, financial=True):
     db.categories = lambda: deepcopy(categories)
     port.flags['drive_bytes_by_id'] = {**port.state.pop('drive_bytes_by_id', {}), sid: list(raw)}
     port.flags['drive_metadata_by_id'] = port.state.pop('drive_metadata_by_id', {})
+    owner=runtime.owner.store.value['manifest']['owner_email']
+    metadata=dict(id=sid,version='1',sha256Checksum=source['sha256'],mimeType=source['mime_type'],
+        size=str(len(raw)),headRevisionId='synthetic-normal-initial-revision',trashed=False,parents=[settings.receipt_drive_folder_id],
+        owners=[dict(emailAddress=owner)],permissions=[dict(id='synthetic-owner-id',type='user',emailAddress=owner,role='owner'),
+            dict(id='synthetic-sa-id',type='user',emailAddress='sa@synthetic.invalid',role='writer')])
+    port.flags['drive_metadata_by_id'][sid]=metadata
+    def owner_get(url,**kw):
+        from app.receipt_source_identity import FIELDS
+        assert url.endswith('/'+sid) and kw==dict(params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
+        return SimpleNamespace(status_code=200,json=lambda:deepcopy(metadata))
+    port.session=SimpleNamespace(get=owner_get)
+    reader=Mock();reader.files().get().execute.side_effect=lambda **kw:deepcopy(metadata)
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
     if mismatch:
         ai.analyze_receipt.return_value.items[0].amount = 80
     verify = Mock()
@@ -229,6 +242,7 @@ def test_intake_preparation_then_normal_factory_writer_and_readback(monkeypatch,
         files=[dict(id=held['source_id'],version='15',mimeType=held['mime_type']),
             dict(id='synthetic-closed-purchase',version='5',mimeType='application/pdf'),observed]
     reader=Mock();reader.files().list().execute.return_value=dict(files=files)
+    reader.files().get().execute.side_effect=lambda **_kw:deepcopy(port.flags['drive_metadata_by_id'][source['source_id']])
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
     monkeypatch.setattr('app.google_clients.download_drive_file',lambda sid,*_:raw if sid==source['source_id'] else pytest.fail('Unexpected source'))
     monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification='normal',gemini_allowed=True))
