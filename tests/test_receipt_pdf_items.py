@@ -7,6 +7,33 @@ from app.drive_run_state import StateError
 from test_pdf_intake_runner import rig
 
 
+@pytest.mark.parametrize('proof_change',['none','untyped','candidate','input','identity','matching'])
+def test_legacy_structure_gate_requires_exact_existing_typed_confirmation(proof_change):
+    from dataclasses import replace,asdict
+    from app import receipt_item_review as review
+    from app.receipt_item_confirmation import ConfirmedItems
+    from app.page_receipt_model import digest
+    runner,key,uid,db=rig(item_count=1)
+    legacy=deepcopy(runner.store.load()['pages'][key]['units'][uid]['candidate']['record']['legacy'])
+    legacy['hard_issues']=['reread_item_structure_changed','replay_item_structure_changed','reread_total_changed']
+    legacy.pop('candidate_digest');legacy['candidate_digest']=digest(legacy)
+    record=review.prepare(legacy,db.categories());before=deepcopy(record)
+    current=review.fields(record);current.update(action='記帳する',amount=100)
+    current['items'][0]['category']='食費｜食料品'
+    proof=ConfirmedItems('synthetic-request',record['digest'],'synthetic-snapshot',digest(current),
+        digest(record['legacy']['identity']),'synthetic-owner',1,'synthetic-authority')
+    if proof_change=='none':proof=None
+    elif proof_change=='untyped':proof=asdict(proof)
+    elif proof_change in {'candidate','input','identity'}:proof=replace(proof,**{proof_change+'_digest':'0'*64})
+    result=review.evaluate(record,current,db.categories(),confirmation=proof)
+    from app.receipt_plan.items import evaluate as evaluate_plan
+    assert evaluate_plan(record,current,db.categories(),confirmation=proof)==result
+    assert result['status']=='needs_review' and 'reread_total_changed' in result['issues']
+    for issue in ('reread_item_structure_changed','replay_item_structure_changed'):
+        assert (issue in result['issues'])==(proof_change!='matching')
+    assert record==before and not db.writes
+
+
 @pytest.mark.parametrize('count',[1,8,9,38,40,41])
 def test_all_native_item_ids_and_values_round_trip_or_capacity_hold_without_writes(count):
     runner,key,uid,db=rig(item_count=count);before=deepcopy(runner.store.load());unit=before['pages'][key]['units'][uid]

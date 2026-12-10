@@ -134,6 +134,55 @@ def preflight(native,record):
     return value
 
 
+COMPLETION_SCHEMA='receipt-source-restoration-delivered-readback-v1'
+
+
+def completion_record(value):
+    require(type(value) is dict and set(value)=={'schema','record_packed','before_native_sha256','before_root_digest','row_digest','peer_properties','failed_run_id','approval_reference','financial_sha256','financial_metadata_sha256','financial_evidence_digest'}
+        and value['schema']==COMPLETION_SCHEMA and type(value['failed_run_id']) is str and re.fullmatch('[1-9][0-9]{0,19}',value['failed_run_id'])
+        and type(value['approval_reference']) is str and 1<=len(value['approval_reference'])<=1000
+        and all(type(value[k]) is str and re.fullmatch('[a-f0-9]{64}',value[k]) for k in ('before_native_sha256','before_root_digest','row_digest','financial_sha256','financial_metadata_sha256','financial_evidence_digest')))
+    record=from_config(value['record_packed']);require(record['registration'] is not None)
+    peers=value['peer_properties'];rid=record['registration']['entry']['request_id']
+    required={'RECEIPT_REVIEW_CONFIG_JSON','RECEIPT_REVIEW_LAYOUT_JSON','RECEIPT_REVIEW_REGISTER_ENABLED'}
+    require(type(peers) is dict and required<=set(peers) and len(peers)<=1000 and len(encoded(peers))<=50000
+        and all(type(v) is str for v in peers.values()) and digest(peers)==record['observations']['script_peer_sha256']
+        and 'RECEIPT_REVIEW_RECOVERED:'+rid not in peers)
+    for key,text in peers.items():
+        if key in required:continue
+        require(re.fullmatch(r'RECEIPT_REVIEW_(?:RECOVERED|REGISTRATION_FAILURE):[a-f0-9-]{36}',key))
+        if key.startswith('RECEIPT_REVIEW_RECOVERED:'):require(re.fullmatch('[a-f0-9]{64}',text))
+        else:
+            diagnostic=json.loads(text)
+            require(type(diagnostic) is dict and set(diagnostic)=={'stage','code','at'} and all(type(v) is str for v in diagnostic.values())
+                and re.fullmatch('[a-z_]{1,32}',diagnostic['stage']) and re.fullmatch('[a-z_]{1,80}',diagnostic['code'])
+                and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z',diagnostic['at']))
+    return record
+
+
+def completion_preflight(native,completion):
+    record=completion_record(completion);key=digest(record);before=native.value
+    require(native.transport.binding.file_id==record['native_file_id'] and native.spreadsheet_id==before['manifest']['spreadsheet_id']
+        and sha256(native.payload).hexdigest()==completion['before_native_sha256'] and digest(before)==completion['before_root_digest']
+        and before.get(HISTORY,{}).get(key)==dict(phase='started',record_packed=completion['record_packed']))
+    preimage=deepcopy(before);del preimage[HISTORY][key]
+    for baseline in record['baselines']:
+        require(identity.lookup(before,baseline['source'])==baseline)
+        del preimage[identity.KEY][digest(baseline['source'])]
+    candidates=[preimage]
+    for namespace in (HISTORY,identity.KEY):
+        for candidate in candidates[:]:
+            if namespace in candidate and not candidate[namespace]:
+                value=deepcopy(candidate);del value[namespace];candidates.append(value)
+    require(any(digest(value)==record['before_root_digest'] for value in candidates))
+    result=deepcopy(before);result[HISTORY][key]=dict(phase='complete',record_packed=completion['record_packed'],verified=True,
+        row_digest=completion['row_digest'],delivered_readback=deepcopy(completion))
+    from .receipt_hosted import ReceiptOwner
+    from types import SimpleNamespace
+    require(ReceiptOwner(SimpleNamespace(value=result)).read()['financial_write_enabled'] is False)
+    return result
+
+
 def guard_history(root):
     history=root.get(HISTORY,{})
     if type(history) is not dict:raise StateError('receipt_hosted_unknown_no_retry')
@@ -142,7 +191,12 @@ def guard_history(root):
         try:
             record=from_config(archive['record_packed']);r=record['registration']
             require(archive['phase']=='complete' and key==digest(record) and archive['verified'] is True
-                    and set(archive)=={'phase','record_packed','verified','row_digest'})
+                    and set(archive) in ({'phase','record_packed','verified','row_digest'},
+                        {'phase','record_packed','verified','row_digest','delivered_readback'}))
+            if 'delivered_readback' in archive:
+                completion=archive['delivered_readback']
+                require(completion_record(completion)==record and completion['record_packed']==archive['record_packed']
+                    and completion['row_digest']==archive['row_digest'])
             for b in record['baselines']:require(identity.lookup(root,b['source'])==b)
             check_observations(root,record)
             if r is not None:
@@ -191,7 +245,22 @@ def operate(native,record,*,guard,observe,inspect,port,apply):
     return dict(found=len(record['baselines']),written=0,registrations=int(row is not None),financial_write_count=0)
 
 
-def run_context(settings,native,record,*,authority,port,observer,apply):
+def complete_delivered(native,completion,*,guard,observe,inspect,apply):
+    require(type(apply) is bool)
+    proposed=completion_preflight(native,completion);record=completion_record(completion);r=record['registration']
+    expected=deepcopy(record['observations']);peers=deepcopy(completion['peer_properties'])
+    expected.update({k:completion[k] for k in ('financial_sha256','financial_metadata_sha256')})
+    peers['RECEIPT_REVIEW_RECOVERED:'+r['entry']['request_id']]=digest(record);expected['script_peer_sha256']=digest(peers)
+    before=native.payload
+    for _ in range(2):
+        guard();require(native.transport.read()==before and observe()==expected);inspect()
+    if apply:
+        native.save(proposed) # One acknowledgment of the already saved row; never an RPC or append.
+        guard();require(native.transport.read()==native.payload and observe()==expected);inspect();guard_history(native.value)
+    return dict(found=len(record['baselines']),written=0,registrations=0,financial_write_count=0)
+
+
+def run_context(settings,native,record,*,authority,port,observer,apply,completion=None):
     """Reuse existing read-only observers; selected only by source_operation."""
     from .google_clients import read_only_drive_service,read_only_sheets_service
     from .receipt_parent_recovery import financial_observation
@@ -224,11 +293,17 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
             originals_sha256=digest(sources()),script_peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'],
             registry_sha256=digest(registry.load()) if registry else digest(None))
     def inspect():
-        require(port.pending()==[] and port.status()['processing_count']==0)
+        require(port.pending()==([r['entry']['request_id']] if completion else []) and port.status()['processing_count']==0)
         if r is None:return
         entry=r['entry'];rid=entry['request_id'];status=port.registration_status(rid)
-        require(status['target_request_count']==0 and status['registration_enabled'] is True and status['backend_enabled'] is True and status['stopped'] is False
+        require(status['target_request_count']==int(completion is not None) and status['registration_enabled'] is True and status['backend_enabled'] is True and status['stopped'] is False
                 and port.lookup_case(entry['case_id'],rid)==entry)
+        if completion:
+            actual=port.read(rid);require(actual['entry']==entry and digest(actual['row'])==completion['row_digest'])
+            row=actual['row']
+            require(len(row)==10 and row[:5]==[rid,entry['case_id'],entry['source']['source_id'],entry['source']['version'],entry['source']['sha256']]
+                and row[5]==json.dumps(r['snapshot'],sort_keys=True,separators=(',',':'),ensure_ascii=True)
+                and row[6]==digest(r['snapshot']) and row[7:9]==['受付済み',''])
         if registry:
             from .receipt_purpose_owner import observe_pdf
             require(observe_pdf(registry,'pdf_accounting',entry['native_ref']['key'])==json.loads(entry['native_snapshot_json']))
@@ -244,4 +319,6 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
         ids={sid,'receipt:'+sid,'R-'+sid}
         for title in ('レシート','支出明細','取込データ'):
             require(not any(any(type(v) is str and v in ids for v in row) for row in db.get_raw("'"+title+"'!A:Z")))
-    return operate(native,record,guard=authority.check,observe=observe,inspect=inspect,port=port,apply=apply)
+    if completion is None:return operate(native,record,guard=authority.check,observe=observe,inspect=inspect,port=port,apply=apply)
+    require(completion_record(completion)==record)
+    return complete_delivered(native,completion,guard=authority.check,observe=observe,inspect=inspect,apply=apply)

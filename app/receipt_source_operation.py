@@ -37,10 +37,12 @@ def configuration(env):
     except (ValueError,TypeError):raise StateError('receipt_native_source_operation_changed') from None
     if type(info) is not dict:return None
     restoration=info.get('review_source_binding_installation')
-    if type(restoration) is dict and restoration.get('schema') in {'receipt-source-restoration-v1','receipt-column-ui-archive-gzip-v1'}:
-        from .receipt_source_restoration import from_config
+    if type(restoration) is dict and restoration.get('schema') in {'receipt-source-restoration-v1','receipt-column-ui-archive-gzip-v1','receipt-source-restoration-delivered-readback-v1'}:
+        from .receipt_source_restoration import from_config,completion_record,COMPLETION_SCHEMA
         require(info.get('review_shared_source_migration',False) is False and not any(k.startswith('review_') and k not in
             {'review_source_binding_installation','review_shared_sources'} for k in info))
+        if restoration.get('schema')==COMPLETION_SCHEMA:
+            return dict(mode='restore',record=completion_record(restoration),completion=deepcopy(restoration),pointer=pointer(info.get('review_shared_sources')))
         return dict(mode='restore',record=from_config(restoration),pointer=pointer(info.get('review_shared_sources')))
     install=info.get('review_source_binding_installation');migrate=info.get('review_shared_source_migration',False)
     reconciliation=info.get('review_shared_source_intake_reconciliation')
@@ -102,8 +104,9 @@ def guard_history(root):
 def preflight(native,config):
     from .receipt_hosted import ReceiptOwner
     if config['mode']=='restore':
-        from .receipt_source_restoration import preflight as restoration_preflight
-        restoration_preflight(native,config['record'])
+        from .receipt_source_restoration import preflight as restoration_preflight,completion_preflight
+        if config.get('completion') is not None:completion_preflight(native,config['completion'])
+        else:restoration_preflight(native,config['record'])
     elif config['mode']=='reconcile_intake':intake_preflight(native,config['record'])
     else:require(ReceiptOwner(native).read()['financial_write_enabled'] is False)
     if config['mode']=='install':
@@ -231,7 +234,7 @@ def run_from_environment(settings,env,*,apply):
     require(status.get('binding')=={k:binding[k] for k in ('script_id','owner_email','spreadsheet_id','folder_id')})
     if config['mode']=='restore':
         from .receipt_source_restoration import run_context
-        return run_context(settings,native,config['record'],authority=authority,port=port,observer=observer,apply=apply)
+        return run_context(settings,native,config['record'],authority=authority,port=port,observer=observer,apply=apply,completion=config.get('completion'))
     services,bound=proposed_services(settings,native,env,plan,port);sheets=read_only_sheets_service()
     def observe():
         originals={}

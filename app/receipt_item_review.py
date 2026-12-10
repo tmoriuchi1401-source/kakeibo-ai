@@ -146,7 +146,7 @@ def evaluate(record,current,categories,*,confirmation=None):
     validate(record);base=record['legacy'];issues=base['hard_issues'][:];missing=[];provenance={}
     review='review_evidence' in record
     from .receipt_item_confirmation import covers,RESOLVABLE,CHOICES
-    bound=covers(confirmation,record,current);confirmed=review and bound
+    bound=covers(confirmation,record,current);confirmed=bound
     if confirmed:issues=[i for i in issues if i not in RESOLVABLE]
     keys=set(FIELDS)|{'items','action'}|({'structure_confirmation'} if review else set())
     if set(current)!=keys or current['action'] not in ACTIONS or (review and current['structure_confirmation'] not in CHOICES):
