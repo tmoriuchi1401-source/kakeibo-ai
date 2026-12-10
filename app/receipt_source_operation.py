@@ -36,6 +36,12 @@ def configuration(env):
     try:info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
     except (ValueError,TypeError):raise StateError('receipt_native_source_operation_changed') from None
     if type(info) is not dict:return None
+    restoration=info.get('review_source_binding_installation')
+    if type(restoration) is dict and restoration.get('schema') in {'receipt-source-restoration-v1','receipt-column-ui-archive-gzip-v1'}:
+        from .receipt_source_restoration import from_config
+        require(info.get('review_shared_source_migration',False) is False and not any(k.startswith('review_') and k not in
+            {'review_source_binding_installation','review_shared_sources'} for k in info))
+        return dict(mode='restore',record=from_config(restoration),pointer=pointer(info.get('review_shared_sources')))
     install=info.get('review_source_binding_installation');migrate=info.get('review_shared_source_migration',False)
     reconciliation=info.get('review_shared_source_intake_reconciliation')
     require(type(migrate) is bool)
@@ -95,7 +101,10 @@ def guard_history(root):
 
 def preflight(native,config):
     from .receipt_hosted import ReceiptOwner
-    if config['mode']=='reconcile_intake':intake_preflight(native,config['record'])
+    if config['mode']=='restore':
+        from .receipt_source_restoration import preflight as restoration_preflight
+        restoration_preflight(native,config['record'])
+    elif config['mode']=='reconcile_intake':intake_preflight(native,config['record'])
     else:require(ReceiptOwner(native).read()['financial_write_enabled'] is False)
     if config['mode']=='install':
         record=config['record'];plan=record['plan']
@@ -128,16 +137,17 @@ def proposed_services(settings,native,env,plan,port):
     from .receipt_pdf_review import open_reviews
     from .receipt_purpose_owner import NativePurposeServices
     reader=read_only_drive_service()
+    from .receipt_source_identity import FIELDS as identity_fields
     def identities():
         reply=port.session.get('https://www.googleapis.com/drive/v3/about',params=dict(fields='user(emailAddress)'),timeout=30,allow_redirects=False)
         require(reply.status_code==200)
         return dict(actor_email=reply.json()['user']['emailAddress'],service_account_email=reader.about().get(fields='user(emailAddress)').execute(num_retries=0)['user']['emailAddress'])
     def owner(sid):
-        reply=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=s.FIELDS),timeout=30,allow_redirects=False)
+        reply=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=identity_fields),timeout=30,allow_redirects=False)
         require(reply.status_code==200);return reply.json()
-    sa=lambda sid:reader.files().get(fileId=sid,fields=s.FIELDS).execute(num_retries=0)
+    sa=lambda sid:reader.files().get(fileId=sid,fields=identity_fields).execute(num_retries=0)
     bound=s.SharedSourceBindings(read_installed=lambda:deepcopy(plan),expected_digest=plan['digest'],actor_email=plan['actor_email'],service_account_email=plan['service_account_email'],
-        read_identities=identities,owner_metadata=owner,sa_metadata=sa,native_file_id=native.transport.binding.file_id)
+        read_identities=identities,owner_metadata=owner,sa_metadata=sa,native_file_id=native.transport.binding.file_id,read_identity_root=lambda:deepcopy(native.value))
     def denied(*_):raise StateError('receipt_native_source_original_bytes_forbidden')
     legacy=ReceiptConfirmation(native,ReadOnlyFinancialDB(SheetsDB(settings.spreadsheet_id,service=read_only_sheets_service())),denied)
     pdf=open_reviews(env,settings);pdf.shared_sources=bound
@@ -213,11 +223,14 @@ def run_from_environment(settings,env,*,apply):
     require(type(apply) is bool and apply==(env['MANUAL_MODE']=='apply'))
     authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
     _,native,_,_=open_context(env,apply);plan=preflight(native,config)
-    require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
+    if config['mode']!='restore':require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
     folder=review_source_folder(settings,native,env);port,binding=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
     observer=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder)
     status=port.status();check_status(status)
     require(status.get('binding')=={k:binding[k] for k in ('script_id','owner_email','spreadsheet_id','folder_id')})
+    if config['mode']=='restore':
+        from .receipt_source_restoration import run_context
+        return run_context(settings,native,config['record'],authority=authority,port=port,observer=observer,apply=apply)
     services,bound=proposed_services(settings,native,env,plan,port);sheets=read_only_sheets_service()
     def observe():
         originals={}

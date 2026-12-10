@@ -49,6 +49,74 @@ function receiptStorageDecodeRoot_(text) {
   root.receipt_hosted_v1.schema='receipt_hosted_v1';root.receipt_hosted_v1.records=collections.records;
   root.receipt_hosted_v1.requests=collections.requests;return root;
 }
+/** One approved failed real edit, existing registration core; never a fake edit. */
+function receiptHostedRestoreRegistration(command) {
+  return receiptSheetsLocked_(()=>{
+    const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties(),hash=v=>receiptSheetsHash_(receiptCanonical_(v)),
+      same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),fail=()=>{throw Error('registration_restoration_changed');};
+    receiptReviewRegisterAllowed_();receiptReviewEnabled_(c);
+    if(!purposeKeys_(command,['record_digest','file_id','payload_sha256']) ||
+       ![command.record_digest,command.payload_sha256].every(v=>/^[a-f0-9]{64}$/.test(v)) ||
+       !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id))fail();
+    const active=receiptReviewSharedPlan_(c);
+    if(!active || active.config.native_file_id!==command.file_id || active.payload_sha256!==command.payload_sha256)fail();
+    const root=active.root,archive=root.receipt_source_restoration_history?.[command.record_digest],
+      record=archive?.record_packed?receiptColumnArchiveUnpack_(archive.record_packed):null,r=record?.registration;
+    if(archive?.phase!=='started' || record?.schema!=='receipt-source-restoration-v1' || hash(record)!==command.record_digest ||
+       record.native_file_id!==command.file_id || record.review_spreadsheet_id!==c.spreadsheet_id || !r ||
+       !/^[a-f0-9]{64}$/.test(r.trigger_evidence_digest || '') || typeof record.approval_reference!=='string' || !record.approval_reference ||
+       root.receipt_hosted_v1?.financial_write_enabled!==false || root.receipt_hosted_v1?.stopped!==false || root.receipt_hosted_v1?.enabled!==true)fail();
+    const entry=receiptReviewCase_(r.entry),rid=entry.request_id,fence='RECEIPT_REVIEW_RECOVERED:'+rid;
+    if(props.getProperty(fence) || entry.hold_reason || !Array.isArray(record.baselines) || record.baselines.length>10 ||
+       !receiptIdentityRecord_(root,entry.source))fail();
+    if(!record.observed_sources || hash(record.observed_sources)!==record.observations.originals_sha256)fail();
+    const baseline=receiptIdentityRecord_(root,entry.source),observation=record.observed_sources[hash(entry.source)];
+    if(!observation || observation.baseline_digest!==baseline.digest ||
+       !same(receiptIdentityObservation_(observation.owner),observation.owner))fail();
+    const pin={baseline_digest:baseline.digest,reader:'receiver-public',metadata:receiptIdentityReceiverMetadata_(observation.owner)},pinKey=hash(entry.source);
+    if(REVIEW_IDENTITY_PINS.has(pinKey) && !same(REVIEW_IDENTITY_PINS.get(pinKey),pin))fail();
+    REVIEW_IDENTITY_PINS.set(pinKey,pin); // Pin the worker's pre-reservation observation BEFORE any append.
+    const restored=JSON.parse(receiptCanonical_(root));delete restored.receipt_source_restoration_history[command.record_digest];
+    for(const b of record.baselines) {
+      if(!same(receiptIdentityRecord_(root,b.source),b))fail();
+      delete restored[REVIEW_IDENTITY_KEY][hash(b.source)];
+    }
+    // Empty optional namespaces may or may not have existed before. Accept
+    // only the exact preimage digest, never drop unrelated data to make it fit.
+    const candidates=[restored];
+    for(const key of ['receipt_source_restoration_history',REVIEW_IDENTITY_KEY])for(const candidate of [...candidates]) {
+      if(candidate[key] && !Object.keys(candidate[key]).length){const copy=JSON.parse(receiptCanonical_(candidate));delete copy[key];candidates.push(copy);}
+    }
+    if(!candidates.some(v=>hash(v)===record.before_root_digest))fail();
+    const state=root.receipt_hosted_v1,request=state.requests[rid];
+    if(entry.schema===PURPOSE_SCHEMA) {
+      if(entry.kind!=='pdf_accounting' || !same(request,r.before_request) || request?.state!=='draft' || request.phase!=='intake' ||
+         request.entry_digest!==hash(entry) || Object.hasOwn(request,'posting'))fail();
+    } else if(entry.schema!=='receipt-review-b1' || request || r.before_request!==null || !same(state.records[entry.source.source_id]?.entry,entry))fail();
+    if(Object.values(state.requests).some(v=>v.state==='unknown' || v.phase==='registration' && v.state==='started' || Object.hasOwn(v,'posting') && v.posting.phase!=='complete') ||
+       Object.values(state.records).some(v=>['ai_started','review_started','writer_started','publishing'].includes(v.state)))fail();
+    const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports),table=receiptReviewRequests_(ports,catalog.entries);
+    if(!same(catalog.entries.find(e=>e.request_id===rid),entry) || table.slice(1).some(row=>row[0]===rid || ['受付済み','検証中','記帳照合中'].includes(row[7])))fail();
+    const rows=ports.readUI().filter(row=>row[0]===entry.case_id);
+    if(rows.length!==1 || !same(receiptReviewSnapshot_(rows[0],entry),r.snapshot))fail();
+    if(receiptColumnActive_())receiptColumnVerifyControls_(SpreadsheetApp.openById(c.spreadsheet_id),ports);
+    receiptReviewSourceAtRegistration_(entry.source,c,entry);
+    const peers=props.getProperties();delete peers.RECEIPT_REVIEW_SHARED_SOURCES_JSON;
+    if(hash(peers)!==record.observations.script_peer_sha256)fail();
+    const triggers=ScriptApp.getProjectTriggers();
+    if(triggers.length!==1 || triggers[0].getHandlerFunction()!=='receiptReviewEdited' || triggers[0].getTriggerSourceId()!==c.spreadsheet_id ||
+       triggers[0].getEventType()!==ScriptApp.EventType.ON_EDIT)fail();
+    // The durable native started record exists BEFORE this RPC. This second
+    // fence stops a second delivery inside the same ScriptLock, including loss.
+    props.setProperty(fence,command.record_digest);
+    let phase='capture';
+    try {receiptReviewRegister_(rid,ports,value=>{phase=value;});}
+    catch(error){receiptReviewFailure_(rid,phase,error);throw error;}
+    const after=props.getProperties();delete after.RECEIPT_REVIEW_SHARED_SOURCES_JSON;delete after[fence];
+    if(!same(after,peers))fail();
+    return {record_digest:command.record_digest,request_id:rid,registered:true,financial_write_count:0,peer_properties_sha256:hash(after)};
+  });
+}
 function receiptHostedInstallSourceBindings(command) {
   return receiptSheetsLocked_(()=>{
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();

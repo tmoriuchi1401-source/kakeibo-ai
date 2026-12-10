@@ -53,8 +53,10 @@ class PDFReviews:
             # and the read-only native opener is not a grant to bypass it.
             if self.shared_sources is None or native_ref is None:
                 raise StateError('review_purpose_pdf_registration_owner_unbound')
-            observed=self.shared_sources.verify(native_ref,native_source,first_observation=before)['source']
-            if observed['version']!=before['version'] or observed['sha256']!=before['sha256Checksum']:
+            proof=self.shared_sources.verify(native_ref,native_source,first_observation=before)
+            observed=proof['source']
+            actual_version=proof['observation']['owner']['version'] if 'observation' in proof else observed['version']
+            if actual_version!=before['version'] or observed['sha256']!=before['sha256Checksum']:
                 raise StateError('review_purpose_native_source_changed')
             return observed
         return dict(source_id=sid, sha256=native_source['source_content_hash'],

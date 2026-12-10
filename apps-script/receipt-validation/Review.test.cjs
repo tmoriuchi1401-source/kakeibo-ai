@@ -389,6 +389,11 @@ for(const command of input.commands || []) {
   try {
     if(command.action==='storage_decode')outputs.push(ctx.receiptStorageDecodeRoot_(command.text??JSON.stringify(command.root)));
     else if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
+    else if(command.action==='restore_registration')outputs.push(ctx.receiptHostedRestoreRegistration(command.command));
+    else if(command.action==='identity_record')outputs.push(ctx.receiptIdentityRecord_(command.root,command.source));
+    else if(command.action==='identity_verify') {
+      let i=0;outputs.push(ctx.receiptIdentityVerify_(command.record,()=>command.metadata[i++]));
+    }
     else if(command.action==='bootstrap')outputs.push(ctx.receiptHostedBootstrap(command.command));
     else if(command.action==='validation_reconcile')outputs.push(ctx.receiptHostedReconcileValidation(command.command));
     else if(command.action==='manual_post')outputs.push(ctx.receiptHostedPostValidated(command.command));

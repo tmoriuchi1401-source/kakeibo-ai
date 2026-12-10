@@ -78,11 +78,13 @@ def validate_plan(plan,actor_email,service_account_email):
 
 
 class SharedSourceBindings:
-    def __init__(self,*,read_installed,expected_digest,actor_email,service_account_email,read_identities,owner_metadata,sa_metadata,native_file_id=None,stage_enabled=False):
+    def __init__(self,*,read_installed,expected_digest,actor_email,service_account_email,read_identities,owner_metadata,sa_metadata,native_file_id=None,stage_enabled=False,read_identity_root=None):
         self.read_installed=read_installed;self.expected_digest=expected_digest
         self.actor_email,self.service_account_email=actor_email,service_account_email
         self.read_identities,self.owner_metadata,self.sa_metadata=read_identities,owner_metadata,sa_metadata
         self.native_file_id=native_file_id
+        self.read_identity_root=read_identity_root or (lambda:{})
+        self._identity_pins={}
         require(type(stage_enabled) is bool);self.stage_enabled=stage_enabled
         self._plan()
 
@@ -116,13 +118,32 @@ class SharedSourceBindings:
         require(len(matches)==1);binding=matches[0];expected=binding['metadata'];sid=expected['id']
         require((native_source.get('source_id') or native_source.get('source_file_id'))==sid
             and (native_source.get('sha256') or native_source.get('source_content_hash'))==expected['sha256Checksum'])
-        if first_observation is not None:
-            require(type(first_observation) is dict and all(first_observation.get(k)==v for k,v in expected.items() if k!='permissions'))
-            if 'permissions' in first_observation:require(metadata(first_observation)==expected)
         # Do not GET arbitrary shared files before resolving the exact installed
         # native key/snapshot/source binding. Identity is the existing OAuth/SA,
         # never a request field or a new credential issuer.
         require(self.read_identities()==dict(actor_email=self.actor_email,service_account_email=self.service_account_email))
+        from . import receipt_source_identity as identity
+        logical=dict(source_id=sid,version=expected['version'],sha256=expected['sha256Checksum'],mime_type=expected['mimeType'],
+                     classification='medical' if native_source.get('classification')=='medical' else 'unknown')
+        baseline=identity.lookup(self.read_identity_root(),logical)
+        if baseline is not None:
+            require(baseline['legacy_metadata']==expected)
+            owners=[];accounts=[]
+            for _ in range(2):
+                owners.append(self.owner_metadata(sid));accounts.append(self.sa_metadata(sid))
+                require(self._plan()==plan and identity.lookup(self.read_identity_root(),logical)==baseline)
+            key=digest(logical)
+            proof=identity.verify(baseline,owners,accounts,pin=self._identity_pins.get(key))
+            if first_observation is not None:
+                require(type(first_observation) is dict and all(first_observation.get(k)==proof['owner'].get(k)
+                    for k in first_observation if k in proof['owner'] and k!='permissions'))
+                if 'permissions' in first_observation:require(metadata(first_observation)==metadata(proof['owner']))
+            self._identity_pins[key]=proof
+            return dict(source=logical,observation=proof,evidence_digest=binding['evidence_digest'],binding_digest=plan['digest'],
+                        financial_authority=False,source_action_authority=False,ai_authority=False)
+        if first_observation is not None:
+            require(type(first_observation) is dict and all(first_observation.get(k)==v for k,v in expected.items() if k!='permissions'))
+            if 'permissions' in first_observation:require(metadata(first_observation)==expected)
         for _ in range(2):
             require(metadata(self.owner_metadata(sid))==expected and metadata(self.sa_metadata(sid))==expected)
             require(self._plan()==plan)
@@ -157,11 +178,12 @@ def open_existing(env,settings):
     from .receipt_purpose_owner import review_source_folder
     from .google_clients import read_only_drive_service
     from .receipt_reimport_production import ReimportStore
+    from .receipt_source_identity import FIELDS as identity_fields
     current,native,_,_=open_context(env,False)
     require(current.spreadsheet_id==settings.spreadsheet_id and native.transport.binding.file_id==config['native_file_id'])
     port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,review_source_folder(current,native,env))
     reader=read_only_drive_service()
-    def installed():
+    def installed_root():
         fresh=ReimportStore(native.transport,native.expected_digest,settings.spreadsheet_id)
         # A metadata observer is not a mutation owner. Reopening ReceiptOwner
         # here would reject the very in-flight native request whose source is
@@ -172,7 +194,8 @@ def open_existing(env,settings):
         state=fresh.value.get('receipt_hosted_v1')
         require(type(state) is dict and state.get('schema')=='receipt_hosted_v1' and state.get('enabled') is True
             and state.get('stopped') is False and type(state.get('financial_write_enabled')) is bool)
-        require(KEY in fresh.value);return fresh.value[KEY]
+        require(KEY in fresh.value);return fresh.value
+    def installed(): return installed_root()[KEY]
     plan=installed()
     def identities():
         response=port.session.get('https://www.googleapis.com/drive/v3/about',params=dict(fields='user(emailAddress)'),timeout=30,allow_redirects=False)
@@ -180,8 +203,9 @@ def open_existing(env,settings):
         sa=reader.about().get(fields='user(emailAddress)').execute(num_retries=0)
         return dict(actor_email=response.json()['user']['emailAddress'],service_account_email=sa['user']['emailAddress'])
     def owner_metadata(sid):
-        response=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
+        response=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=identity_fields),timeout=30,allow_redirects=False)
         require(response.status_code==200);return response.json()
     return SharedSourceBindings(read_installed=installed,expected_digest=config['digest'],actor_email=native.value['manifest']['owner_email'],
         service_account_email=plan['service_account_email'],read_identities=identities,owner_metadata=owner_metadata,
-        sa_metadata=lambda sid:reader.files().get(fileId=sid,fields=FIELDS).execute(num_retries=0),native_file_id=native.transport.binding.file_id,stage_enabled=stage_enabled)
+        sa_metadata=lambda sid:reader.files().get(fileId=sid,fields=identity_fields).execute(num_retries=0),
+        native_file_id=native.transport.binding.file_id,stage_enabled=stage_enabled,read_identity_root=installed_root)

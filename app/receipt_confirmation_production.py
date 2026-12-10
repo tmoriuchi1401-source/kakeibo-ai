@@ -34,7 +34,7 @@ def configure_ui(db,validation_only=False):
     db.svc.spreadsheets().batchUpdate(spreadsheetId=db.sid,body={'requests':requests}).execute(num_retries=0)
 
 
-def verify_receipt_source(source, original_folder, inbox_folder, processed_folder, read_metadata, read_bytes):
+def verify_receipt_source(source, original_folder, inbox_folder, processed_folder, read_metadata, read_bytes,*,identity_record=None,identity_pin=None):
     """Bind a review to unchanged bytes in an allowed receipt lifecycle location."""
     sid=source['source_id']
     def metadata():
@@ -62,8 +62,14 @@ def verify_receipt_source(source, original_folder, inbox_folder, processed_folde
             raise StateError('confirmation_source_changed')
         if sha256(read_bytes(sid)).hexdigest()!=saved_hash:
             raise StateError('confirmation_source_changed')
-    if metadata()!=before:
+    after=metadata()
+    if after!=before:
         raise StateError('confirmation_source_changed')
+    if identity_record is not None:
+        from .receipt_source_identity import verify_reader,require
+        require(identity_record['source']==source)
+        proof=verify_reader(identity_record,[before,after],'service_account',pin=identity_pin.get('proof') if identity_pin is not None else None)
+        if identity_pin is not None:identity_pin['proof']=proof
     return before
 
 
@@ -89,11 +95,22 @@ def open_context(env,apply):
     inbox=normalize_folder_id(settings.receipt_drive_folder_id)
     processed_folder=getattr(settings,'processed_drive_folder_id','')
     processed=normalize_folder_id(processed_folder) if processed_folder else ''
+    identity_pins={}
+    initial_pins={}
     def metadata(source,folder):
+        from .receipt_source_identity import lookup,FIELDS,observation,require
         fresh_reader=read_only_drive_service()
-        return verify_receipt_source(source,folder,inbox,processed,
-            lambda sid:fresh_reader.files().get(fileId=sid,fields='id,parents,mimeType,version,trashed').execute(num_retries=0),
-            lambda sid:download_drive_file(sid,fresh_reader))
+        baseline=lookup(store.value,source)
+        normal=source.get('classification')=='normal'
+        result=verify_receipt_source(source,folder,inbox,processed,
+            lambda sid:fresh_reader.files().get(fileId=sid,fields=FIELDS if baseline or normal else 'id,parents,mimeType,version,trashed').execute(num_retries=0),
+            lambda sid:download_drive_file(sid,fresh_reader),identity_record=baseline,
+            identity_pin=identity_pins.setdefault(source['source_id'],{}) if baseline else None)
+        if normal:
+            current=observation(result);sid=source['source_id']
+            require(baseline is not None or current['version']==source['version'])
+            require(sid not in initial_pins or initial_pins[sid]==current);initial_pins[sid]=current
+        return result
     db=SheetsDB(settings.spreadsheet_id,service=None if apply and not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256') else read_only_sheets_service(),
         read_pacer=SheetsReadPacer() if apply else None,read_retry_base=20)
     return settings,store,db,metadata

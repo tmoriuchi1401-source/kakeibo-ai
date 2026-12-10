@@ -35,6 +35,10 @@ class ReceiptOwner:
         completed(self.store.value)
         from .receipt_source_operation import guard_history
         guard_history(self.store.value)
+        from .receipt_source_restoration import guard_history as restoration_history
+        restoration_history(self.store.value)
+        from .receipt_source_identity import lookup
+        lookup(self.store.value,{})  # Validate every installed baseline, even before intake.
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
         if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not resolved(self.store.value,k,r) for k,r in cutovers.items()):
@@ -132,7 +136,7 @@ class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
                  legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None,
-                 history_selection=None):
+                 history_selection=None,identity_observer=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -151,6 +155,7 @@ class HostedReceiptPipeline:
         self.intake_application=checked_config(intake_application) if intake_application is not None else None
         self.last_staged_count = 0
         self.history_selection = history_selection
+        self.identity_observer=identity_observer
 
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
@@ -301,6 +306,11 @@ class HostedReceiptPipeline:
             # on Google, so a fresh runner cannot resend or mint another case.
             record = dict(source=source, state='ai_started')
             state['records'][sid] = record
+            initial_identity=self.identity_observer(source) if self.identity_observer is not None else None
+            if initial_identity is not None:
+                from .receipt_source_identity import check,require,lookup
+                check(initial_identity);require(initial_identity['source']==source and lookup(self.owner.store.value,source) is None)
+                record['source_identity']=deepcopy(initial_identity)
             self.owner.save(state)
             categories = self.pipeline.db.categories()
             parsed = self.pipeline._analyze(raw, mime, categories,
@@ -677,8 +687,19 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
     from .receipt_hosted_writer import NativeReceiptWriter
     writer=NativeReceiptWriter(pipeline.db,production_authority(settings,env),clock=pipeline.clock)
     by_id = {s['source_id']: s for s in sources}
+    owner_identity_pins={}
     def fresh(source):
-        verify(source,review_source_folder(settings,store,env,source))
+        observed=verify(source,review_source_folder(settings,store,env,source))
+        from .receipt_source_identity import lookup,verify_reader,FIELDS,require
+        baseline=lookup(store.value,source)
+        if baseline is not None:
+            owners=[]
+            for _ in range(2):
+                response=review.session.get('https://www.googleapis.com/drive/v3/files/'+source['source_id'],params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
+                require(response.status_code==200);owners.append(response.json())
+            key=digest(source);proof=verify_reader(baseline,owners,'owner',pin=owner_identity_pins.get(key))
+            require(type(observed) is dict and observed.get('version')==proof['metadata']['version'])
+            owner_identity_pins[key]=proof
         return True
     from .receipt_purchase_link import check as check_purchase
     def duplicate(source, parsed):
@@ -695,10 +716,22 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
     from .receipt_hosted_writer import existing_source_owner
     from .receipt_intake_application import configuration as intake_application_configuration
     from .daily_history_correction import open_selection
+    def capture_identity(source):
+        from .receipt_source_identity import FIELDS,initial_capture,require
+        from .google_clients import read_only_drive_service
+        require(review.status().get('source_identity')=='receipt-source-identity-v1')
+        reader=read_only_drive_service();owners=[];accounts=[];sid=source['source_id']
+        for _ in range(2):
+            response=review.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
+            require(response.status_code==200);owners.append(response.json())
+            accounts.append(reader.files().get(fileId=sid,fields=FIELDS).execute(num_retries=0))
+        require(owners[0]['owners']==[dict(emailAddress=store.value['manifest']['owner_email'])]
+                and owners[0]['parents']==[review_source_folder(settings,store,env,source)])
+        return initial_capture(source,owners,accounts)
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=native_apply, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
                                  legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
                                  intake_application=intake_application_configuration(env),
-                                 history_selection=open_selection(pipeline.db,purposes,env))
+                                 history_selection=open_selection(pipeline.db,purposes,env),identity_observer=capture_identity)
