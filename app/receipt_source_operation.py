@@ -36,11 +36,11 @@ def configuration(env):
     try:info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
     except (ValueError,TypeError):raise StateError('receipt_native_source_operation_changed') from None
     if type(info) is not dict:return None
-    restoration=info.get('review_source_restoration')
-    if restoration is not None:
+    restoration=info.get('review_source_binding_installation')
+    if type(restoration) is dict and restoration.get('schema') in {'receipt-source-restoration-v1','receipt-column-ui-archive-gzip-v1'}:
         from .receipt_source_restoration import from_config
-        require(not info.get('review_shared_source_migration',False) and not any(k.startswith('review_') and k not in
-            {'review_source_restoration','review_shared_sources'} for k in info))
+        require(info.get('review_shared_source_migration',False) is False and not any(k.startswith('review_') and k not in
+            {'review_source_binding_installation','review_shared_sources'} for k in info))
         return dict(mode='restore',record=from_config(restoration),pointer=pointer(info.get('review_shared_sources')))
     install=info.get('review_source_binding_installation');migrate=info.get('review_shared_source_migration',False)
     reconciliation=info.get('review_shared_source_intake_reconciliation')

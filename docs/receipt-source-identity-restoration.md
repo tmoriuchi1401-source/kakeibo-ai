@@ -37,7 +37,9 @@ Source bytes, grants, privacy classifications and original metadata are unchange
 
 ## Temporary operator operation
 
-`review_source_restoration` selects the existing receipt source-operation workflow
+The existing `review_source_binding_installation` setting accepts the new typed
+restoration record (and existing bounded gzip container); no new setting key is
+added. This selects the existing receipt source-operation workflow
 only for owner `workflow_dispatch`, attempt 1, common production concurrency and
 an unchanged READY parent. The existing ReviewOnly authority cannot write the
 ledger. The config/archive reuse the existing bounded gzip proof container.

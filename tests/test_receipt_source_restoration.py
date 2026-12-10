@@ -137,12 +137,14 @@ def test_recovery_reaches_existing_validator_writer_readback_and_same_case_resul
     runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     from app import receipt_source_operation as operation
     record=bridge.restoration_record
-    config=dict(review_source_restoration=restoration.packed(record),
+    config=dict(review_source_binding_installation=restoration.packed(record),
                 review_shared_sources=json.loads(bridge.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']))
     env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(config),GITHUB_EVENT_NAME='workflow_dispatch',MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply')
-    assert restoration.from_config(config['review_source_restoration'])==record
+    assert restoration.from_config(config['review_source_binding_installation'])==record
     assert operation.selected_configuration(env)['mode']=='restore'
     assert operation.selected_configuration(dict(env,GITHUB_EVENT_NAME='schedule')) is None
+    from app.receipt_pdf_posting import configuration as financial_configuration
+    with pytest.raises(StateError):financial_configuration(dict(env,GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(config,review_pdf_posting=posting.pack_plan(scope)))))
     assert bridge.restoration_result['financial_write_count']==0 and not db.writes
     if preview:
         from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
