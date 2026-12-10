@@ -62,6 +62,7 @@ def test_existing_preflight_then_normal_link_writer_and_readback(monkeypatch,tmp
     observed=dict(id=source['source_id'],name='Synthetic fixed receipt',mimeType=source['mime_type'],version=source['version'],
         sha256Checksum=source['sha256'],size=str(len(raw)),parents=[settings.receipt_drive_folder_id],trashed=False)
     expected={k:observed[k] for k in ('id','version','sha256Checksum','size','mimeType')}
+    expected['expected_purchase']=dict(expense_id=expense[0],amount=expense[4])
     files=[dict(id='synthetic-new-unapproved-source',mimeType='image/png'),deepcopy(observed)]
     if changed:files[1]['version']='2'
     reader=Mock();reader.files().list().execute.return_value=dict(files=files)
@@ -69,7 +70,7 @@ def test_existing_preflight_then_normal_link_writer_and_readback(monkeypatch,tmp
     download=Mock(side_effect=lambda sid,*_:raw if sid==source['source_id'] else pytest.fail('Unexpected source read'))
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
     monkeypatch.setattr('app.google_clients.download_drive_file',download)
-    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,lambda *_:deepcopy(observed)))
+    monkeypatch.setattr(preparation,'open_context',lambda *_,**_kw:(settings,runtime.owner.store,db,lambda *_:deepcopy(observed)))
     monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification=classification,gemini_allowed=classification=='normal'))
     monkeypatch.setattr('app.receipt_hosted.production_authority',lambda *_:runtime.writer.authority)
     path=tmp_path/'scan.json'
@@ -90,6 +91,10 @@ def test_existing_preflight_then_normal_link_writer_and_readback(monkeypatch,tmp
         reader.files().update.assert_not_called()
         return
     scan=json.loads(path.read_text());assert [s['source_id'] for s in scan['sources']]==[source['source_id']]
+    from app.receipt_hosted import open_pipeline
+    runtime=open_pipeline(settings,runtime.pipeline,[source],dict(RUNNER_ENVIRONMENT='github-hosted',RUNNER_OS='Linux',
+        RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS=env['RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS']),native_apply=True)
+    runtime.writer.readers=db
     monkeypatch.setattr(drive,'drive_service',lambda:reader)
     _,answer=drive.process_inbox(settings.receipt_drive_folder_id,runtime,settings.processed_drive_folder_id,approved_sources=scan['sources'])[0]
     assert answer['status']=='imported' and answer['exact_readback'] and answer['linked_expense_id']==expense[0]
@@ -99,3 +104,53 @@ def test_existing_preflight_then_normal_link_writer_and_readback(monkeypatch,tmp
     before=deepcopy(db.rows);calls=ai.analyze_receipt.call_count
     assert runtime.process_bytes(raw,source['mime_type'],source['source_id'])['reason']=='durable_receipt_exists'
     assert db.rows==before and db.calls==2 and ai.analyze_receipt.call_count==calls
+
+
+def restricted(monkeypatch):
+    from test_receipt_purchase_link import ready
+    runtime,ai,port,db,source,raw,expense,_=ready(monkeypatch)
+    selected=scope();selected['only']=[dict(id=source['source_id'],version=source['version'],
+        sha256Checksum=source['sha256'],size=str(len(raw)),mimeType=source['mime_type'],
+        expected_purchase=dict(expense_id=expense[0],amount=expense[4]))]
+    runtime.intake_restriction=json.dumps(selected);runtime.restricted_intake=True
+    return runtime,ai,port,db,source,raw,selected
+
+
+@pytest.mark.parametrize('fault',['purchase','amount','new_expense'])
+def test_unexpected_effect_uses_existing_review_without_money(monkeypatch,fault):
+    runtime,ai,port,db,source,raw,selected=restricted(monkeypatch)
+    if fault=='purchase':selected['only'][0]['expected_purchase']['expense_id']='synthetic-other-purchase'
+    elif fault=='amount':selected['only'][0]['expected_purchase']['amount']+=1
+    else:db.rows['取込データ'].pop();db.rows['支出明細'].pop()
+    runtime.intake_restriction=json.dumps(selected);before=deepcopy(db.rows)
+    assert runtime.process_bytes(raw,source['mime_type'],source['source_id'])['status']=='needs_review'
+    assert db.calls==0 and db.rows==before and ai.analyze_receipt.call_count==1
+    assert port.lookup_source(source['source_id'],source['sha256'])['source']['source_id']==source['source_id']
+
+
+def test_other_pending_request_and_history_staging_cannot_escape_restriction(monkeypatch):
+    from app.drive_run_state import StateError
+    runtime,ai,port,db,source,raw,_=restricted(monkeypatch)
+    old=next(iter(runtime.owner.read()['requests']))
+    port.pending=lambda:[old]
+    runtime.history_selection=object()
+    runtime.stage_history_correction=lambda *_:pytest.fail('History staging must stay separate')
+    before=runtime.owner.store.transport.read()
+    with pytest.raises(StateError,match='^receipt_intake_scope_pending$'):runtime.process_pending()
+    assert runtime.owner.store.transport.read()==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_same_source_does_not_admit_a_different_native_purpose(monkeypatch):
+    from app.drive_run_state import StateError
+    runtime,ai,port,db,source,raw,_=restricted(monkeypatch)
+    port.pending=lambda:['synthetic-pending']
+    port.read=lambda _:dict(entry=dict(schema='receipt-native-review-v1',source=source))
+    with pytest.raises(StateError,match='^receipt_intake_scope_pending$'):runtime.process_pending()
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_restricted_whole_receipt_cannot_take_the_multipage_writer(monkeypatch):
+    from app.drive_run_state import StateError
+    runtime,ai,port,db,source,raw,_=restricted(monkeypatch)
+    with pytest.raises(StateError,match='^receipt_intake_scope_multipage$'):runtime.process_multipage(None,[source],{})
+    assert db.calls==ai.analyze_receipt.call_count==0
