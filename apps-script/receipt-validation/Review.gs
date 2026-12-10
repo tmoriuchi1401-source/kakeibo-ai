@@ -793,7 +793,9 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   if(command.action==='policy_recheck')return receiptReviewPolicyCommand_(command,ports,c,entries,table);
   if(command.action==='status') {
     const shared=receiptReviewSharedPlan_(c);
-    return {enabled:c.enabled,native_intake_ack:'entry-digest-v1',native_storage_reader:'receipt-hosted-store-v2',ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
+    return {enabled:c.enabled,source_identity:'receipt-source-identity-v1',
+    ...(typeof receiptHostedRestoreRegistration==='function'?{registration_restoration:'receipt-source-restoration-v1'}:{}),
+    native_intake_ack:'entry-digest-v1',native_storage_reader:'receipt-hosted-store-v2',ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),
     source_binding_operator:receiptReviewSourceOperatorStatus_(),
     ...(shared?{shared_source_bindings:'native-five-v1',shared_source_binding_digest:shared.plan.digest,shared_source_native_file_id:shared.config.native_file_id}:{}),
     stopped:!!PropertiesService.getScriptProperties().getProperty(REVIEW_STOP),

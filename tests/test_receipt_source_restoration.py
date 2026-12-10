@@ -88,6 +88,15 @@ def recover_fixture(runtime,bridge,entry,service,*,metadata,flags,register,fault
         invoke=bridge.restore_registration
         def lost(*args):invoke(*args);raise TimeoutError('Synthetic lost response')
         bridge.restore_registration=lost
+    if fault=='old_receiver':
+        read_status=bridge.status
+        def old_status():
+            value=read_status();value.pop('source_identity');return value
+        bridge.status=old_status
+    if fault=='disabled_receiver':
+        config=json.loads(bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config['enabled']=False
+        bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
+        record['observations']=observe()
     def guard():restoration.require(fault!='writer')
     result=restoration.operate(native,record,guard=guard,observe=observe,inspect=inspect,port=bridge,apply=True)
     assert result['registrations']==1 and result['financial_write_count']==0
@@ -185,7 +194,7 @@ def test_recovery_reaches_existing_validator_writer_readback_and_same_case_resul
     assert len(db.writes)==calls
 
 
-@pytest.mark.parametrize('fault',['lost','late','input','writer','source_after_reservation','wrong_root'])
+@pytest.mark.parametrize('fault',['lost','late','input','writer','source_after_reservation','wrong_root','old_receiver','disabled_receiver'])
 def test_recovery_unknown_or_late_effect_never_retries_or_posts(monkeypatch,fault):
     from test_shared_original_script_boundary import rig
     from test_receipt_column_layout import ColumnScriptReview
@@ -202,6 +211,7 @@ def test_recovery_unknown_or_late_effect_never_retries_or_posts(monkeypatch,faul
         recover_fixture(runtime,bridge,entry,service,metadata=meta,flags=flags,
                         register=lambda:bridge.register_case(entry,dict(action='原本と全商品を確認',amount=100)),fault=fault)
     assert not db.writes and ai.analyze_receipt.call_count==0
+    if fault in {'old_receiver','disabled_receiver'}:assert restoration.HISTORY not in runtime.owner.store.value
     from app.receipt_hosted import ReceiptOwner
     if fault in {'lost','input','source_after_reservation','wrong_root'}:
         assert bridge.registration_status(entry['request_id'])['target_request_count']==int(fault=='lost')

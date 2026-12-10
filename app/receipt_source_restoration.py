@@ -155,6 +155,10 @@ def guard_history(root):
 def operate(native,record,*,guard,observe,inspect,port,apply):
     value=preflight(native,record);key=digest(record);before=deepcopy(native.value)
     def check():
+        status=port.status()
+        require(status.get('enabled') is True and status.get('stopped') is False and status.get('processing_count')==0
+                and status.get('source_identity')==identity.SCHEMA and
+                (record['registration'] is None or status.get('registration_restoration')==SCHEMA))
         guard();require(native.transport.read()==native.payload and observe()==record['observations']);inspect()
     check();check()
     if not apply:return dict(found=len(record['baselines']),written=0,registrations=0,financial_write_count=0)
@@ -222,7 +226,7 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
         require(port.pending()==[] and port.status()['processing_count']==0)
         if r is None:return
         entry=r['entry'];rid=entry['request_id'];status=port.registration_status(rid)
-        require(status['target_request_count']==0 and status['registration_enabled'] is True and status['stopped'] is False
+        require(status['target_request_count']==0 and status['registration_enabled'] is True and status['backend_enabled'] is True and status['stopped'] is False
                 and port.lookup_case(entry['case_id'],rid)==entry)
         if registry:
             from .receipt_purpose_owner import observe_pdf

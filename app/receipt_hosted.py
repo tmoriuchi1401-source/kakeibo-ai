@@ -719,6 +719,7 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
     def capture_identity(source):
         from .receipt_source_identity import FIELDS,initial_capture,require
         from .google_clients import read_only_drive_service
+        require(review.status().get('source_identity')=='receipt-source-identity-v1')
         reader=read_only_drive_service();owners=[];accounts=[];sid=source['source_id']
         for _ in range(2):
             response=review.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
