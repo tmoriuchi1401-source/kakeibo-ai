@@ -142,7 +142,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     mark('context')
     diagnostic('confirmation_context')
     if env.get('GEMINI_API_KEY'):raise StateError('medical_process_must_not_receive_ai_key')
-    from .drive_receipts import receipt_batch,receipt_intake_exclusions
+    from .drive_receipts import receipt_batch,receipt_intake_exclusions,receipt_intake_check_bytes
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
     receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
     from .google_clients import read_only_drive_service,download_drive_file
@@ -264,6 +264,7 @@ def execute(env,apply,diagnostic=lambda _:None):
         payload=download_drive_file(f['id'],reader)
         if before!=metadata(source,folder):raise StateError('confirmation_source_changed')
         source['sha256']=sha256(payload).hexdigest()
+        receipt_intake_check_bytes(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),source,payload)
         if f['mimeType']=='application/pdf':
             from .pdf_intake_production import page_count,Context,MAX_FILES
             # Always separate multipage PDFs, including when the adapter is

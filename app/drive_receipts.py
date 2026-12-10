@@ -91,6 +91,14 @@ def receipt_intake_source_matches(raw, source):
         (('source_id','id'),('version','version'),('sha256','sha256Checksum'),('mime_type','mimeType'))) for item in only)
 
 
+def receipt_intake_check_bytes(raw,source,payload):
+    """Pinned bytes must match before even the local privacy/OCR inspection."""
+    _,only=_receipt_suppression(raw)
+    if only is not None and (not receipt_intake_source_matches(raw,source) or
+            str(len(payload))!=next(item['size'] for item in only if item['id']==source['source_id'])):
+        raise ValueError('receipt_intake_scope_changed')
+
+
 def receipt_intake_plan_matches(raw, source, plan):
     """Further restrict a normal plan; Root/parent/native checks still grant it."""
     _,only=_receipt_suppression(raw)

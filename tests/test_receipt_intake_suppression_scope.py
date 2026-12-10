@@ -154,3 +154,35 @@ def test_restricted_whole_receipt_cannot_take_the_multipage_writer(monkeypatch):
     runtime,ai,port,db,source,raw,_=restricted(monkeypatch)
     with pytest.raises(StateError,match='^receipt_intake_scope_multipage$'):runtime.process_multipage(None,[source],{})
     assert db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('fault',[None,'metadata','bytes'])
+def test_normal_read_only_preview_reads_only_the_exact_selected_original(monkeypatch,fault):
+    from app import production_source as source
+    from hashlib import sha256
+    raw=b'synthetic general pixels'
+    selected=scope();selected['only'][0].update(sha256Checksum=sha256(raw).hexdigest(),size=str(len(raw)))
+    target=deepcopy(selected['only'][0])
+    files=[dict(id='synthetic-other-private-source',mimeType='image/png'),target]
+    if fault=='metadata':target['version']='10'
+    reader=Mock();reader.files().list().execute.return_value=dict(files=files)
+    monkeypatch.setattr(source,'read_only_drive_service',lambda:reader)
+    monkeypatch.setattr(source,'read_only_sheets_service',lambda:object())
+    monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:SimpleNamespace(import_ids=lambda:set()))
+    download=Mock(side_effect=lambda sid,**_:(raw if fault!='bytes' else b'synthetic changed pixels') if sid==selected['only'][0]['id'] else pytest.fail('Other private original'))
+    monkeypatch.setattr(source,'download_drive_file',download)
+    privacy=Mock(return_value=SimpleNamespace(classification='normal',gemini_allowed=True))
+    monkeypatch.setattr(source,'evaluate_receipt_privacy',privacy)
+    monkeypatch.setenv('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS',json.dumps(selected))
+    for key in ('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','RECEIPT_SCAN_PLAN'):
+        monkeypatch.delenv(key,raising=False)
+    settings=SimpleNamespace(validate=lambda **_:None,spreadsheet_id='synthetic-book',receipt_drive_folder_id='synthetic-inbox-folder')
+    if fault:
+        with pytest.raises(ValueError,match='^receipt_intake_scope_changed$'):source.receipts(settings,apply=False)
+        privacy.assert_not_called()
+        if fault=='metadata':download.assert_not_called()
+        else:download.assert_called_once()
+    else:
+        result=source.receipts(settings,apply=False)
+        assert result['found']==result['new_eligible']==1 and result['written']==0
+        download.assert_called_once()
