@@ -233,7 +233,7 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
             from .receipt_purpose_owner import observe_pdf
             require(observe_pdf(registry,'pdf_accounting',entry['native_ref']['key'])==json.loads(entry['native_snapshot_json']))
             matches=[u for page in registry.load()['pages'].values() for key,u in page['units'].items() if key==entry['native_ref']['key']]
-            require(len(matches)==1 and 'intent' not in matches[0] and matches[0]['status']!='imported')
+            require(len(matches)==1 and matches[0].get('intent') is None and matches[0].get('posting_authority') is None and matches[0]['status']!='imported')
             from .pdf_intake_runner import ledger_source_id
             sid=ledger_source_id(entry['native_ref']['key'])
         else:sid=entry['source']['source_id']
