@@ -125,7 +125,8 @@ def prepare_scan(env):
     _,native,_,_=open_context(env,False);preflight(native,config)
     path=Path(env['RECEIPT_SCAN_PLAN'])
     path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True,source_operation=SCHEMA)),encoding='utf-8');path.chmod(0o600)
-    return dict(found=0,written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
+    return dict(found=len(config['record']['baselines']) if config['mode']=='restore' else 0,
+                written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
 
 
 def proposed_services(settings,native,env,plan,port):

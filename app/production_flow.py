@@ -405,7 +405,9 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
                 from .receipt_confirmation_production import open_context
                 _, native, _, _ = open_context(env, False)
                 manual_preflight(native, posting_plan)  # GET-only before the financial parent reservation.
-            if posting_plan is None and pdf_plan is None and review_only_configuration(env) is not None:
+            source_operation = source_configuration(env)
+            if posting_plan is None and pdf_plan is None and (review_only_configuration(env) is not None
+                    or source_operation is not None and source_operation['mode'] == 'restore'):
                 from hashlib import sha256
                 from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
                 prepared=dict(env,RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())
