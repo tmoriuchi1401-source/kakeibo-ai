@@ -11,6 +11,7 @@ from .receipt_reimport_production import TABLES, target_snapshot, digest
 from .utils import now_jst_string, canonical_hash
 
 TITLE = "領収書確認"
+MULTIPAGE_DISABLED_REASON='複数ページPDFの自動取込は停止中です。原本と入力を保持して統合確認で保留します。AI未送信・未記帳。'
 SUPERSEDED_REVIEW_REASON = '同じ原本の新しい確認行あり。この旧行への追加判断は不要。'
 INTAKE_CLOSED_NO_EFFECT_REASON = '受付保留の対象外になりました。原本・記帳は変更していません。'
 HEADERS = ["確認ID", "種別", "状態", "原本リンク", "確認する内容", "既存値", "候補（未確定）",
@@ -230,15 +231,19 @@ class ReceiptConfirmation:
             self.save_item(key,item);closed+=1
         return closed
 
-    def observe_intake_hold(self,source,folder_id,gate):
+    def observe_intake_hold(self,source,folder_id,gate,*,processing_hold=None):
         """Record only safe gate metadata; no OCR text, AI candidate or write authority."""
+        if (processing_hold not in {None,'multipage_automation_disabled'} or
+                processing_hold and gate.classification!='sensitive_unknown'):
+            raise StateError('confirmation_processing_hold_invalid')
+        technical_reason=MULTIPAGE_DISABLED_REASON if processing_hold else None
         key=_intake_key(self.items,source)
         details={'classification':gate.classification,
                  'reason':getattr(gate,'reason_code','insufficient_evidence'),
                  'extraction':getattr(gate,'extraction_status','unknown')}
         if key in self.items:
             old=self.items[key]
-            reason=_intake_hold_reason(gate, owner_general=old['inputs']==['']*7+['一般の買物'])
+            reason=technical_reason or _intake_hold_reason(gate, owner_general=old['inputs']==['']*7+['一般の買物'])
             if (old['status']=='waiting'
                     and (not any(old['inputs']) or old['inputs']==['']*7+['一般の買物'])
                     and (old.get('gate')!=details or old.get('reason')!=reason)):
@@ -250,7 +255,7 @@ class ReceiptConfirmation:
                 item=deepcopy(old);item.update(status='superseded',reason='原本の版が変更。新しい受付行を確認。')
                 self.save_item(old_key,item)
         self.save_item(key,dict(kind='intake',source=source,folder_id=folder_id,status='waiting',
-            reason=_intake_hold_reason(gate),gate=details,inputs=['']*8))
+            reason=technical_reason or _intake_hold_reason(gate),gate=details,inputs=['']*8))
         return True
 
     def finish_intake_scan(self,blocked_sources):

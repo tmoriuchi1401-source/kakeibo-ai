@@ -37,17 +37,77 @@ def receipt_batch(files, limit="1", *, excluded=()):
             and f["id"] not in excluded][:int(limit)]
 
 
-def receipt_intake_exclusions(raw):
-    """Operator-configured suppression only; never admits or completes a source."""
+def _receipt_suppression(raw):
     try:
         values=json.loads(raw or '[]')
+        only=None
+        if type(values) is dict:
+            if set(values)!={'schema','excluded','only'} or values['schema']!='receipt-intake-suppression-v1':
+                raise ValueError()
+            only=values['only'];values=values['excluded']
+            if type(only) is not list or not 1<=len(only)<=3:
+                raise ValueError()
+            for item in only:
+                keys={'id','version','sha256Checksum','size','mimeType'}
+                if (type(item) is not dict or set(item) not in (keys,keys|{'expected_purchase'}) or
+                    any(type(item[k]) is not str for k in keys) or
+                    not re.fullmatch(r'[A-Za-z0-9_-]{10,150}',item['id']) or
+                    not re.fullmatch(r'[1-9][0-9]*',item['version']) or
+                    not re.fullmatch(r'[a-f0-9]{64}',item['sha256Checksum']) or
+                    not re.fullmatch(r'[1-9][0-9]*',item['size']) or not is_supported_receipt_mime(item['mimeType'])):
+                    raise ValueError()
+                if 'expected_purchase' in item:
+                    purchase=item['expected_purchase']
+                    if (type(purchase) is not dict or set(purchase)!={'expense_id','amount'} or
+                        type(purchase['expense_id']) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{1,150}',purchase['expense_id']) or
+                        type(purchase['amount']) is not int or purchase['amount']<=0):raise ValueError()
+            if len({item['id'] for item in only})!=len(only):
+                raise ValueError()
         if (type(values) is not list or len(values)>100 or
                 any(type(v) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{10,150}',v) for v in values) or
-                len(set(values))!=len(values)):
+                len(set(values))!=len(values) or only is not None and any(item['id'] in values for item in only)):
             raise ValueError()
     except (ValueError,TypeError):
         raise ValueError('receipt_intake_exclusions_invalid') from None
-    return set(values)
+    return set(values),only
+
+
+def receipt_intake_exclusions(raw, *, files=None):
+    """Suppression only: this never admits a source or grants money authority."""
+    excluded,only=_receipt_suppression(raw)
+    if only is not None and files is not None:
+        for item in only:
+            matches=[f for f in files if f['id']==item['id']]
+            if len(matches)!=1 or any(matches[0].get(key)!=item[key] for key in ('id','version','sha256Checksum','size','mimeType')):
+                raise ValueError('receipt_intake_scope_changed')
+        selected={item['id'] for item in only}
+        return excluded|{f['id'] for f in files if f['id'] not in selected}
+    return excluded
+
+
+def receipt_intake_source_matches(raw, source):
+    _,only=_receipt_suppression(raw)
+    return only is None or any(all(source.get(a)==item[b] for a,b in
+        (('source_id','id'),('version','version'),('sha256','sha256Checksum'),('mime_type','mimeType'))) for item in only)
+
+
+def receipt_intake_check_bytes(raw,source,payload):
+    """Pinned bytes must match before even the local privacy/OCR inspection."""
+    _,only=_receipt_suppression(raw)
+    if only is not None and (not receipt_intake_source_matches(raw,source) or
+            str(len(payload))!=next(item['size'] for item in only if item['id']==source['source_id'])):
+        raise ValueError('receipt_intake_scope_changed')
+
+
+def receipt_intake_plan_matches(raw, source, plan):
+    """Further restrict a normal plan; Root/parent/native checks still grant it."""
+    _,only=_receipt_suppression(raw)
+    if only is None:return True
+    if not receipt_intake_source_matches(raw,source):return False
+    expected=next(item for item in only if item['id']==source['source_id']).get('expected_purchase')
+    return expected is None or (plan.get('mode')=='receipt-existing-purchase-link-v1' and
+        plan['payment']['expense_row'][0]==expected['expense_id'] and plan['parsed']['total']==expected['amount'] and
+        [title for title,_ in plan['rows']]==['レシート','取込データ'])
 
 
 def process_inbox(folder_id:str,pipeline:ReceiptPipeline,processed_folder_id:str="", *,

@@ -36,6 +36,12 @@ def configuration(env):
     try:info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
     except (ValueError,TypeError):raise StateError('receipt_native_source_operation_changed') from None
     if type(info) is not dict:return None
+    setting=info.get('review_normal_financial_setting')
+    if setting is not None:
+        from .receipt_financial_setting import checked
+        require(not any(k.startswith('review_') and k not in {'review_normal_financial_setting','review_shared_sources'} for k in info))
+        # Reuse the existing zero-accounting Root-maintenance/READY-parent lane.
+        return dict(mode='restore',financial_setting=checked(setting))
     restoration=info.get('review_source_binding_installation')
     if type(restoration) is dict and restoration.get('schema') in {'receipt-source-restoration-v1','receipt-column-ui-archive-gzip-v1','receipt-source-restoration-delivered-readback-v1'}:
         from .receipt_source_restoration import from_config,completion_record,COMPLETION_SCHEMA
@@ -103,6 +109,9 @@ def guard_history(root):
 
 def preflight(native,config):
     from .receipt_hosted import ReceiptOwner
+    if 'financial_setting' in config:
+        from .receipt_financial_setting import preflight as setting_preflight
+        setting_preflight(native,config['financial_setting']);return {}
     if config['mode']=='restore':
         from .receipt_source_restoration import preflight as restoration_preflight,completion_preflight
         if config.get('completion') is not None:completion_preflight(native,config['completion'])
@@ -128,7 +137,7 @@ def prepare_scan(env):
     _,native,_,_=open_context(env,False);preflight(native,config)
     path=Path(env['RECEIPT_SCAN_PLAN'])
     path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True,source_operation=SCHEMA)),encoding='utf-8');path.chmod(0o600)
-    return dict(found=len(config['record']['baselines']) if config['mode']=='restore' else 0,
+    return dict(found=1 if 'financial_setting' in config else len(config['record']['baselines']) if config['mode']=='restore' else 0,
                 written=0,medical_pending=0,medical_detected=0,blocked=0,review_rows=0)
 
 
@@ -232,6 +241,9 @@ def run_from_environment(settings,env,*,apply):
     observer=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder)
     status=port.status();check_status(status)
     require(status.get('binding')=={k:binding[k] for k in ('script_id','owner_email','spreadsheet_id','folder_id')})
+    if 'financial_setting' in config:
+        from .receipt_financial_setting import run_context as setting_context
+        return setting_context(settings,native,config['financial_setting'],env=env,authority=authority,port=port,observer=observer,apply=apply)
     if config['mode']=='restore':
         from .receipt_source_restoration import run_context
         return run_context(settings,native,config['record'],authority=authority,port=port,observer=observer,apply=apply,completion=config.get('completion'))

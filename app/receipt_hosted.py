@@ -136,7 +136,7 @@ class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
                  legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None,
-                 history_selection=None,identity_observer=None):
+                 history_selection=None,identity_observer=None,intake_restriction=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -156,6 +156,10 @@ class HostedReceiptPipeline:
         self.last_staged_count = 0
         self.history_selection = history_selection
         self.identity_observer=identity_observer
+        from .drive_receipts import receipt_intake_exclusions,receipt_intake_source_matches
+        receipt_intake_exclusions(intake_restriction)
+        self.intake_restriction=intake_restriction
+        self.restricted_intake=not receipt_intake_source_matches(intake_restriction,{})
 
     def stage_native(self, entry):
         from .receipt_purpose_owner import stage
@@ -248,6 +252,9 @@ class HostedReceiptPipeline:
         source = dict(source_id=sid, version=before['version'], sha256=sha256(raw).hexdigest(),
                       mime_type=mime, classification='normal', transaction_kind='purchase')
         source_identity(source)
+        from .drive_receipts import receipt_intake_source_matches
+        if not receipt_intake_source_matches(self.intake_restriction,source):
+            raise StateError('receipt_intake_scope_changed')
         if before['sha256'] != source['sha256'] or before['mime_type'] != mime:
             raise StateError('receipt_hosted_source_changed')
         self._fresh(source)
@@ -332,6 +339,10 @@ class HostedReceiptPipeline:
             issues.append('existing_receipt_duplicate')
         if valid:
             return self._post(state, record, parsed, image_url)
+        return self._review(state,record,parsed,issues,categories)
+
+    def _review(self,state,record,parsed,issues,categories):
+        source=record['source'];sid=source['source_id']
         if self.review is None:
             # Preserve analyzed output on Google; connecting a review transport
             # later must reuse it, never call AI to create a case again.
@@ -365,6 +376,10 @@ class HostedReceiptPipeline:
         if type(self.writer) is NativeReceiptWriter:
             plan = self.writer.prepare(parsed, record['source'], link,
                                        **({'legacy': legacy} if legacy is not None else {}))
+            from .drive_receipts import receipt_intake_plan_matches
+            if not receipt_intake_plan_matches(self.intake_restriction,record['source'],plan):
+                if record.get('active_request'):raise StateError('receipt_intake_scope_plan_changed')
+                return self._review(state,record,parsed,['native_validation_required'],self.pipeline.db.categories())
             record.update(native_plan=plan, state='validated_unposted')
             self.owner.save(state)
             if not self.native_apply or state['financial_write_enabled'] is not True:
@@ -512,10 +527,11 @@ class HostedReceiptPipeline:
     def process_pending(self, *, stage_sources=True):
         if type(stage_sources) is not bool:
             raise StateError('receipt_hosted_pending_invalid')
+        if self.restricted_intake:stage_sources=False
         state = self.owner.read()
         from .receipt_intake_application import stage_followups
         self.last_staged_count = stage_followups(self) if stage_sources else 0
-        if self.history_selection is not None:
+        if self.history_selection is not None and not self.restricted_intake:
             selected=self.stage_history_correction(self.history_selection)
             self.last_staged_count+=int(selected.get('status')=='needs_review')
         state=self.owner.read()
@@ -535,6 +551,13 @@ class HostedReceiptPipeline:
         pending = self.review.pending()
         if type(pending) is not list or len(set(pending)) != len(pending):
             raise StateError('receipt_hosted_pending_invalid')
+        if self.restricted_intake:
+            from .drive_receipts import receipt_intake_source_matches
+            from .receipt_review_cases import SCHEMA as general_schema
+            for rid in pending:
+                entry=self.review.read(rid)['entry']
+                if entry.get('schema')!=general_schema or not receipt_intake_source_matches(self.intake_restriction,entry.get('source',{})):
+                    raise StateError('receipt_intake_scope_pending')
         for rid in pending[:1]:
             self.register(rid)
         return min(len(pending), 1)
@@ -547,6 +570,8 @@ class HostedReceiptPipeline:
         composition financial apply also requires the current Root setting;
         original archival remains a separate, disabled capability here.
         """
+        if self.restricted_intake and plans:
+            raise StateError('receipt_intake_scope_multipage')
         from .pdf_intake_production import Context, process
         state = self.owner.read()
         legacy = self.owner.store.value.get('confirmation_items', {}).values()
@@ -734,4 +759,5 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
                                  legacy_migration='review_only_plan' in store.value.get(KEY,{}),purpose_services=purposes,
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
                                  intake_application=intake_application_configuration(env),
-                                 history_selection=open_selection(pipeline.db,purposes,env),identity_observer=capture_identity)
+                                 history_selection=open_selection(pipeline.db,purposes,env),identity_observer=capture_identity,
+                                 intake_restriction=env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))

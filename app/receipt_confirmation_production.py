@@ -142,9 +142,9 @@ def execute(env,apply,diagnostic=lambda _:None):
     mark('context')
     diagnostic('confirmation_context')
     if env.get('GEMINI_API_KEY'):raise StateError('medical_process_must_not_receive_ai_key')
-    from .drive_receipts import receipt_batch,receipt_intake_exclusions
+    from .drive_receipts import receipt_batch,receipt_intake_exclusions,receipt_intake_check_bytes
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
-    suppressed=receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
+    receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
     from .google_clients import read_only_drive_service,download_drive_file
     settings,store,db,metadata=open_context(env,apply)
     hosted_mode='receipt_hosted_v1' in store.value
@@ -230,7 +230,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     resumed_archives=archive()
     folder=normalize_folder_id(settings.receipt_drive_folder_id)
     result=reader.files().list(q=f"'{folder}' in parents and trashed=false",pageSize=100,orderBy='createdTime',
-        fields='nextPageToken,files(id,mimeType,version)',supportsAllDrives=True,includeItemsFromAllDrives=True).execute(num_retries=0)
+        fields='nextPageToken,files(id,mimeType,version,sha256Checksum,size)',supportsAllDrives=True,includeItemsFromAllDrives=True).execute(num_retries=0)
     if result.get('nextPageToken'):raise StateError('receipt_inbox_collection_incomplete')
     plans=[];multipage_plans=[];pdf_context=None;blocked_sources=set();counts={'found':0,'medical_detected':0,'blocked':0,'written':0,'medical_local_written':0,'failure':0,'archived':resumed_archives}
     previous_medical={x['source']['source_id'] for x in review.items.values() if x['kind']=='medical'}
@@ -250,7 +250,13 @@ def execute(env,apply,diagnostic=lambda _:None):
     excluded.update(f['id'] for f in files if f['id'] in hosted_records
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
         and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
-    excluded.update(suppressed)
+    owned=[]
+    if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID') and env.get('PDF_INTAKE_AUTOMATION_ENABLED')!='true':
+        from .pdf_intake_production import open_ownership_registry
+        owned=[p['page']['source'] for p in open_ownership_registry(env,settings).load()['pages'].values()]
+        excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
+            f.get('sha256Checksum')==s['source_content_hash'] for s in owned))
+    excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.
@@ -264,6 +270,9 @@ def execute(env,apply,diagnostic=lambda _:None):
         payload=download_drive_file(f['id'],reader)
         if before!=metadata(source,folder):raise StateError('confirmation_source_changed')
         source['sha256']=sha256(payload).hexdigest()
+        receipt_intake_check_bytes(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),source,payload)
+        if any(source['sha256']==s['source_content_hash'] for s in owned):
+            raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
         if f['mimeType']=='application/pdf':
             from .pdf_intake_production import page_count,Context,MAX_FILES
             # Always separate multipage PDFs, including when the adapter is
@@ -278,8 +287,13 @@ def execute(env,apply,diagnostic=lambda _:None):
                 old_sources += [r['source'] for r in store.value.get('receipt_hosted_v1',{}).get('records',{}).values()]
                 if hosted_mode and any(s.get('source_id')==f['id'] or s.get('sha256')==source['sha256'] for s in old_sources):
                     counts['blocked']+=1;blocked_sources.add(f['id']);continue
-                intake_enabled=(env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true' or env.get('GITHUB_EVENT_NAME')=='workflow_dispatch')
+                intake_enabled=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
                 if not intake_enabled or not env.get('PDF_INTAKE_CONFIG_FILE_ID') or len(multipage_plans)>=MAX_FILES:
+                    if hosted_mode and not intake_enabled and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
+                        from .medical_receipt_privacy import classify_receipt_text
+                        # Uninspected content stays UNKNOWN; this is a processing
+                        # hold, never a privacy decision or permission to send AI.
+                        review.observe_intake_hold(source,folder,classify_receipt_text(''),processing_hold='multipage_automation_disabled')
                     counts['blocked']+=1;blocked_sources.add(f['id']);continue
                 if pdf_context is None:
                     pdf_context=Context(env,settings,db,writable=True,**({'remote_proof':False} if hosted_mode else {}))

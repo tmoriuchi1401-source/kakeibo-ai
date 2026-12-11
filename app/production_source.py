@@ -231,17 +231,17 @@ def receipts(settings, *, apply: bool) -> dict:
     folder = normalize_folder_id(settings.receipt_drive_folder_id)
     response = service.files().list(
         q=f"'{folder}' in parents and trashed=false", pageSize=100,
-        fields="nextPageToken,files(id,mimeType)", orderBy="createdTime",
+        fields="nextPageToken,files(id,mimeType,version,sha256Checksum,size)", orderBy="createdTime",
         supportsAllDrives=True, includeItemsFromAllDrives=True,
     ).execute()
     if response.get("nextPageToken"):
         raise RuntimeError("receipt_inbox_collection_incomplete")
     identities = db.import_ids()
     counts["new_eligible"] = 0
-    from .drive_receipts import receipt_batch,receipt_intake_exclusions
+    from .drive_receipts import receipt_batch,receipt_intake_exclusions,receipt_intake_check_bytes
     files=response.get("files", [])
     existing={f['id'] for f in files if f"receipt:{f['id']}" in identities}
-    suppressed=receipt_intake_exclusions(os.environ.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
+    suppressed=receipt_intake_exclusions(os.environ.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files)
     existing.update(f['id'] for f in files if f['id'] in suppressed)
     counts['unchanged']=len(existing)
     for file in receipt_batch(files,os.environ.get('RECEIPT_INTAKE_LIMIT','1'),excluded=existing):
@@ -252,6 +252,9 @@ def receipts(settings, *, apply: bool) -> dict:
             counts["unchanged"] += 1
             continue
         raw=download_drive_file(file['id'],service=service)
+        from hashlib import sha256
+        receipt_intake_check_bytes(os.environ.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),dict(source_id=file['id'],
+            version=file.get('version'),mime_type=file['mimeType'],sha256=sha256(raw).hexdigest()),raw)
         if file['mimeType']=='application/pdf':
             from .pdf_intake_production import page_count
             if page_count(raw)>1:
