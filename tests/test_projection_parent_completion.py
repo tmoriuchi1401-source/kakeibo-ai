@@ -55,6 +55,9 @@ def test_verified_display_completes_only_its_failed_parent_once(monkeypatch):
     assert drive.writes==result['projection_parent_completed']==1
     assert calls.index('display_verified')<calls.index('parent_write_binding')
     assert ProductionLedger(drive,binding).value['sources']['expenses_refresh']['counts']['daily_write_requests']==0
+    with pytest.raises(StateError,match='source_reconciliation_required'):
+        runtime.run_projection(env,apply=True)  # Consumed hash never accepts a repeat.
+    env.pop('KAKEIBO_PROJECTION_PARENT_SHA256')
     assert 'projection_parent_completed' not in runtime.run_projection(env,apply=True)
     assert drive.writes==1
 

@@ -17,9 +17,11 @@ def pending_projection_parent(env, *, bootstrap):
         env.get('KAKEIBO_STATE_FOLDER_ID',''),env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     parent=ProductionLedger(DriveStateTransport(read_only_drive_service(),binding),binding)
     item=parent.value['sources']['expenses_refresh']
+    expected=env.get('KAKEIBO_PROJECTION_PARENT_SHA256')
+    if expected and sha256(parent.payload).hexdigest()!=expected:
+        raise StateError('source_reconciliation_required')
     if item['phase']=='ready':return None
-    if (sha256(parent.payload).hexdigest()!=env.get('KAKEIBO_PROJECTION_PARENT_SHA256')
-            or bootstrap or item['error']!='source_execution_failed' or any(
+    if (not expected or bootstrap or item['error']!='source_execution_failed' or any(
             x['phase']!='ready' or x['attempt'] or x['error']
             for source,x in parent.value['sources'].items() if source!='expenses_refresh')):
         raise StateError('source_reconciliation_required')
