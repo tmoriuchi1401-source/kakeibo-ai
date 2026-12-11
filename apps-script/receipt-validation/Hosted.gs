@@ -703,15 +703,16 @@ function receiptHostedBackend(command) {
       writing:['action','request_id','before','result'],
       finish:['action','request_id','before','result'],rearm:['action','request_id','before','entry']};
     if(Object.keys(command).sort().join(',')!==allowed[command.action].sort().join(','))throw Error('hosted_command_shape');
+    const readOnly=['status','pending'].includes(command.action);
     const acceptance=()=>{
       if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c))throw Error('hosted_binding_changed');
-      receiptReviewEnabled_(c);receiptReviewRegisterAllowed_();
+      receiptReviewEnabled_(c);if(!readOnly)receiptReviewRegisterAllowed_();
     };
     // STOP/authentication failure denies even a pending-list response. There
     // is no fallback to the historical private GitHub-variable PAT gate.
     acceptance();
     const ports=receiptReviewPorts_(c);
-    ports.beforeChange=acceptance;
+    ports.beforeChange=()=>{acceptance();receiptReviewRegisterAllowed_();};
     receiptHostedTracedPorts_(ports,action);
     if(command.action==='status') {
       const status=receiptReviewCommand_(command,ports,c,{check:acceptance,acceptance});
