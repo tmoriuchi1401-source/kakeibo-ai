@@ -58,7 +58,10 @@ def rig(monkeypatch):
     record=dict(schema=d.SCHEMA,native_sha256=sha256(native.payload).hexdigest(),parent_sha256=sha256(parent.payload).hexdigest(),
         financial_sha256='a'*64,financial_metadata_sha256='b'*64,ui_sha256='c'*64,sources=sources,changes=changes,
         confirmed_no_original_edits=True,evidence_reference='synthetic owner no-edit witness and independently preserved raw proof')
-    port.state.update(config=dict(enabled=False),properties=dict(RECEIPT_REVIEW_REGISTER_ENABLED='false'))
+    config=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config['enabled']=False
+    port.state['config']=config
+    port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
+    port.state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='false'
     calls=[];fault={}
     class Adapter:
         def reconcile_drafts(self,action,record,file_id,payload_sha256):
@@ -145,10 +148,12 @@ def test_independent_preconditions_fail_closed_without_overwriting_inputs_or_his
     elif change=='changed_input':port.state['ui'][0][7]='New concurrent owner input'
     elif change=='registered':
         from test_receipt_purpose_owner import register
-        saved=deepcopy(port.state);port.state['config']['enabled']=True
+        port.state['config']['enabled']=True
+        port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(port.state['config'])
         port.state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='true'
         register(port,record['changes'][0]['before_entry'])
         port.state['config']['enabled']=False;port.state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='false'
+        port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(port.state['config'])
     elif change=='catalog':port.state['cases'][1][5]='f'*64
     elif change=='archive_hash':fault['script']=dict(bootstrap_status=503)
     elif change=='permanent_stop':port.state['properties']['RECEIPT_REVIEW_STOPPED']='existing permanent stop'

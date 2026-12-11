@@ -5,6 +5,7 @@ from .projection_refresh import ProjectionRefresh
 from .projection_store import ProjectionJournal, store_from_environment
 from time import monotonic
 from hashlib import sha256
+import json
 
 
 def pending_projection_parent(env, *, bootstrap):
@@ -17,7 +18,8 @@ def pending_projection_parent(env, *, bootstrap):
         env.get('KAKEIBO_STATE_FOLDER_ID',''),env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     parent=ProductionLedger(DriveStateTransport(read_only_drive_service(),binding),binding)
     item=parent.value['sources']['expenses_refresh']
-    expected=env.get('KAKEIBO_PROJECTION_PARENT_SHA256')
+    owner=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON') or 'null')
+    expected=owner.get('projection_parent_sha256') if type(owner) is dict else None
     if expected and sha256(parent.payload).hexdigest()!=expected:
         raise StateError('source_reconciliation_required')
     if item['phase']=='ready':return None
