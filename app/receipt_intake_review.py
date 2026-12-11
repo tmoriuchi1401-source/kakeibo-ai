@@ -7,7 +7,7 @@ from copy import deepcopy
 
 from .drive_run_state import StateError
 from .page_receipt_model import digest
-from .receipt_confirmation import ReceiptConfirmation, intake_answer
+from .receipt_confirmation import ReceiptConfirmation, intake_answer, MULTIPAGE_DISABLED_REASON
 from .receipt_reimport_production import ReimportStore
 
 KINDS={'一般（非医療）':'一般の買物','医療':'医療','給与':'対象外','対象外':'対象外','判断不可':''}
@@ -56,7 +56,7 @@ class IntakeReviews:
         selected={'一般の買物':'一般（非医療）','医療':'医療','対象外':'対象外'}.get(answer,'')
         return make_case('intake',key,item,source=source,hold_reason=held,
             original_url='https://drive.google.com/file/d/'+item['source']['source_id']+'/view',
-            draft=dict(action='',kind=selected,note=''),choices=['種類を確認','保留する'])
+            draft=dict(action='',kind=selected,note=MULTIPAGE_DISABLED_REASON if item.get('reason')==MULTIPAGE_DISABLED_REASON else ''),choices=['種類を確認','保留する'])
 
     def validate(self,snapshot,entry):
         from .receipt_review_purposes import validate_snapshot
