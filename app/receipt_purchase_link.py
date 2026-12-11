@@ -19,7 +19,8 @@ def existing_purchase(db, parsed, *, receipt_import_id=''):
     from .auto_expense import PAYMENT_SOURCES, _combined_text, _explicit_transfer, _refund_or_cancellation
     from .reconciliation import merchants_match, parse_import_rows, parse_store_aliases
     # Generic card/QR labels, blank payment and cash never imply a provider.
-    methods = {normalize_store(x): x for x in PAYMENT_SOURCES}
+    methods = {normalize_store(label): provider for provider in PAYMENT_SOURCES
+               for label in (provider, provider + '支払')}
     provider = methods.get(normalize_store(parsed.payment_method))
     raw = table_rows(db, '取込データ')
     candidates = [tx for tx in parse_import_rows(raw) if tx.source in PAYMENT_SOURCES

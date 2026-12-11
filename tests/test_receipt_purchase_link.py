@@ -43,6 +43,22 @@ def test_normal_factory_links_without_new_expense_and_replay_has_no_effect(monke
     assert db.rows == saved and db.calls == 2 and ai.analyze_receipt.call_count == 1
 
 
+def test_explicit_printed_aupay_payment_label_links_same_purchase(monkeypatch):
+    actual,ai,_,db,source,raw,expense,_=ready(monkeypatch)
+    before=deepcopy(db.rows['支出明細'])
+    ai.analyze_receipt.return_value.payment_method='au PAY支払'
+    result=actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['linked_expense_id']==expense[0]and result['spending_delta']==0
+    assert db.rows['支出明細']==before and db.calls==2
+
+
+@pytest.mark.parametrize('label',['カード支払','QR支払','au PAYチャージ','au PAY支払/PayPay支払','au PAYカード支払'])
+def test_generic_transfer_or_other_provider_label_does_not_gain_purchase_owner(monkeypatch,label):
+    _,ai,_,db,_,_,_,_=ready(monkeypatch)
+    parsed=ai.analyze_receipt.return_value.model_copy(update={'payment_method':label})
+    with pytest.raises(StateError,match='payment_review_required'):link.existing_purchase(db,parsed)
+
+
 def test_financial_off_prepares_link_but_writes_nothing(monkeypatch):
     actual, _, _, db, source, raw, *_ = ready(monkeypatch, financial=False)
     before = deepcopy(db.rows)
