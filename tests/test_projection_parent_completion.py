@@ -57,7 +57,7 @@ def test_verified_display_completes_only_its_failed_parent_once(monkeypatch):
     assert drive.writes==1
 
 
-@pytest.mark.parametrize('fault',['display_failure','result_failure','concurrent_parent','write_unknown'])
+@pytest.mark.parametrize('fault',['display_failure','result_failure','concurrent_parent','write_unknown','write_after_persist_unknown'])
 def test_failure_or_unknown_never_resends_or_releases_other_state(monkeypatch,fault):
     env,binding,drive,store,calls=setup(monkeypatch);before=drive.read()
     def daily(*args):
@@ -69,10 +69,17 @@ def test_failure_or_unknown_never_resends_or_releases_other_state(monkeypatch,fa
         return dict(daily_write_requests=0)
     monkeypatch.setattr('app.daily_runtime.refresh_daily',daily)
     if fault=='write_unknown':drive.fail_at=1
+    if fault=='write_after_persist_unknown':
+        def uncertain(value):
+            drive.writes+=1;drive.payload=value
+            raise StateError('synthetic_response_unknown_after_save')
+        drive.write=uncertain
     with pytest.raises((StateError,RuntimeError)):runtime.run_projection(env,apply=True)
-    assert drive.writes==(1 if fault=='write_unknown' else 0)
-    if fault!='concurrent_parent':assert drive.read()==before
-    assert json.loads(drive.read())['sources']['expenses_refresh']['phase']=='pending'
+    assert drive.writes==(1 if fault in {'write_unknown','write_after_persist_unknown'} else 0)
+    if fault not in {'concurrent_parent','write_after_persist_unknown'}:assert drive.read()==before
+    current=json.loads(drive.read())
+    assert current['sources']['expenses_refresh']['phase']==('ready' if fault=='write_after_persist_unknown' else 'pending')
+    assert all(current['sources'][k]==v for k,v in json.loads(before)['sources'].items()if k!='expenses_refresh')
 
 
 @pytest.mark.parametrize('fault',['bootstrap','other_pending','still_running'])
