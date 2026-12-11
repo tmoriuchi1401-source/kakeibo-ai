@@ -86,7 +86,9 @@ def test_no_whole_pdf_fallback_or_schedule_change():
     assert "cron: '31 22 * * *'" in wf and 'group: kakeibo-production' in wf
     assert 'PDF_INTAKE_CONFIG_FILE_ID: ${{ vars.PDF_INTAKE_CONFIG_FILE_ID }}' in wf
     assert "PDF_INTAKE_AUTOMATION_ENABLED || 'false'" in wf
-    assert "env.get('GITHUB_EVENT_NAME')=='workflow_dispatch'" in scan
+    # An ordinary manual run must not override the explicit multipage OFF.
+    # Real schedule/manual behavior is exercised by test_receipt_blocked_progress.
+    assert "or env.get('GITHUB_EVENT_NAME')=='workflow_dispatch'" not in scan
 
 
 @pytest.mark.parametrize('raw',[b'not a pdf',b'%PDF-corrupt'])
