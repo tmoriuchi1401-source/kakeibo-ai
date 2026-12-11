@@ -4,6 +4,7 @@ from .monthly_projection_sheets import SheetsLedgerReader
 from .projection_refresh import ProjectionRefresh
 from .projection_store import ProjectionJournal, store_from_environment
 from time import monotonic
+from hashlib import sha256
 
 
 def pending_projection_parent(env, *, bootstrap):
@@ -17,9 +18,10 @@ def pending_projection_parent(env, *, bootstrap):
     parent=ProductionLedger(DriveStateTransport(read_only_drive_service(),binding),binding)
     item=parent.value['sources']['expenses_refresh']
     if item['phase']=='ready':return None
-    if bootstrap or item['error']!='source_execution_failed' or any(
+    if (sha256(parent.payload).hexdigest()!=env.get('KAKEIBO_PROJECTION_PARENT_SHA256')
+            or bootstrap or item['error']!='source_execution_failed' or any(
             x['phase']!='ready' or x['attempt'] or x['error']
-            for source,x in parent.value['sources'].items() if source!='expenses_refresh'):
+            for source,x in parent.value['sources'].items() if source!='expenses_refresh')):
         raise StateError('source_reconciliation_required')
     return parent
 

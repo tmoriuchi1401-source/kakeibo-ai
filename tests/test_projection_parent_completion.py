@@ -2,6 +2,7 @@
 from copy import deepcopy
 from types import SimpleNamespace
 import json
+from hashlib import sha256
 
 import pytest
 
@@ -19,6 +20,7 @@ def setup(monkeypatch,*,pending=True):
     transport=Drive(initial_ledger(binding));parent=ProductionLedger(transport,binding)
     if pending:
         parent.begin('expenses_refresh','a'*32);parent.fail('expenses_refresh')
+    env['KAKEIBO_PROJECTION_PARENT_SHA256']=sha256(transport.read()).hexdigest()
     transport.writes=0
     store,reader,_=initialized([row('synthetic-expense')])
     reader.metrics=SimpleNamespace(requests=0,returned_cells=0)
@@ -82,13 +84,16 @@ def test_failure_or_unknown_never_resends_or_releases_other_state(monkeypatch,fa
     assert all(current['sources'][k]==v for k,v in json.loads(before)['sources'].items()if k!='expenses_refresh')
 
 
-@pytest.mark.parametrize('fault',['bootstrap','other_pending','still_running'])
+@pytest.mark.parametrize('fault',['bootstrap','other_pending','still_running','missing_hash','wrong_hash'])
 def test_unreconciled_states_stop_before_projection_or_parent_write(monkeypatch,fault):
     env,binding,drive,store,calls=setup(monkeypatch)
     value=json.loads(drive.read())
     if fault=='other_pending':value['sources']['receipts'].update(phase='pending',attempt='b'*32,error='source_execution_failed')
     if fault=='still_running':value['sources']['expenses_refresh']['error']=''
     drive.payload=json.dumps(value).encode();before=drive.read();writes=deepcopy(store.writes)
+    env['KAKEIBO_PROJECTION_PARENT_SHA256']=sha256(before).hexdigest()
+    if fault=='missing_hash':env.pop('KAKEIBO_PROJECTION_PARENT_SHA256')
+    if fault=='wrong_hash':env['KAKEIBO_PROJECTION_PARENT_SHA256']='0'*64
     with pytest.raises(StateError,match='source_reconciliation_required'):
         runtime.run_projection(env,apply=True,bootstrap=fault=='bootstrap')
     assert drive.read()==before and drive.writes==0 and store.writes==writes and 'display_verified' not in calls
