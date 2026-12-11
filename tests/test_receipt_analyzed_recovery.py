@@ -3,6 +3,7 @@ import base64,json
 from copy import deepcopy
 from hashlib import sha256
 from unittest.mock import Mock
+from types import SimpleNamespace
 import pytest
 
 from app import receipt_analyzed_recovery as recovery
@@ -145,3 +146,41 @@ def test_intake_ghosts_are_not_treated_as_no_effect(monkeypatch,ghost):
 def ai_free(native):
     archive=next(iter(native.value[recovery.HISTORY].values()))
     return archive['AI_replayed']is False and archive['financial_effects']is False
+
+
+@pytest.mark.parametrize('binding_changed',[False,True])
+def test_operator_entry_uses_actual_Port_factories_and_current_inbox(monkeypatch,binding_changed):
+    from app.receipt_hosted_review import SCOPES,OwnerReviewPort
+    from app.receipt_normal_scope import completed
+    k,_,_=fixture(monkeypatch);native=k['native'];binding=deepcopy(completed(native.value)['config']['after_binding'])
+    assert binding['folder_id']!=native.value['manifest']['folder_id']
+    settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id,receipt_drive_folder_id=binding['folder_id'])
+    info=dict(type='authorized_user',token_uri='https://oauth2.googleapis.com/token',client_id='SYNTHETIC',client_secret='SYNTHETIC',
+        refresh_token='SYNTHETIC',scopes=list(SCOPES),receipt_parent_reconciliation=k['record'])
+    if binding_changed:binding['folder_id']=native.value['manifest']['folder_id']
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(info),RECEIPT_HOSTED_REVIEW_BINDING=json.dumps(binding),
+        MANUAL_SCOPE='receipt_confirmation',MANUAL_MODE='preview',KAKEIBO_STATE_FOLDER_ID=k['binding'].folder_id,
+        KAKEIBO_RUN_LEDGER_FILE_ID=k['binding'].file_id,GITHUB_RUN_ID='456',GITHUB_SHA='b'*40)
+    monkeypatch.setattr('app.receipt_confirmation_production.open_context',lambda env,apply:(settings,native,None,None))
+    reader=object();sheets=object();session=object()
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
+    monkeypatch.setattr('app.google_clients.read_only_sheets_service',lambda:sheets)
+    monkeypatch.setattr('google.auth.transport.requests.AuthorizedSession',lambda *args,**kwargs:session)
+    monkeypatch.setattr('app.aupay_card_window_preview.GitHub',lambda env:object())
+    monkeypatch.setattr(recovery,'execution_guard',lambda env,record,github:None)
+    def parent_transport(service,actual_binding):
+        assert service is reader and actual_binding==k['binding'];return k['parent']
+    monkeypatch.setattr(recovery,'DriveStateTransport',parent_transport)
+    observed=[]
+    def observe(actual_settings,actual_native,port,owner,actual_reader,actual_sheets,record):
+        assert actual_settings is settings and actual_native is native and actual_reader is reader and actual_sheets is sheets
+        assert type(port)is OwnerReviewPort and port.session is session and callable(owner.catalog)
+        observed.append(True);return {key:record[key]for key in recovery.OBS}
+    monkeypatch.setattr(recovery,'observe_context',observe)
+    native_writes=native.transport.writes;parent_writes=k['parent'].writes
+    if binding_changed:
+        with pytest.raises(StateError,match='receipt_review_binding_required'):recovery.run_from_environment(env,apply=False)
+        assert not observed
+    else:
+        assert recovery.run_from_environment(env,apply=False)['mode']=='preview'and len(observed)==2
+    assert native.transport.writes==native_writes and k['parent'].writes==parent_writes
