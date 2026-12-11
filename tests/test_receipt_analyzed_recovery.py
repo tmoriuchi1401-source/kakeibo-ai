@@ -133,9 +133,9 @@ def test_original_compressed_bytes_survive_different_producer_header(monkeypatch
 @pytest.mark.parametrize('ghost',['catalog','request','header','metadata'])
 def test_intake_ghosts_are_not_treated_as_no_effect(monkeypatch,ghost):
     k,_,_=fixture(monkeypatch);entry=k['native'].value['receipt_hosted_v1']['records'][k['record']['source_id']]['entry']
-    catalog={'valueRanges':[{'values':[['header']]},{'values':[['header']]}]};data={};grid=[{},[{'sheets':[{'data':[data]}]}]]
+    catalog={'valueRanges':[{'values':[['header'],['other-case','other-source','','','{"source":"purpose-specific"}','','other-request']]},{'values':[['header']]}]};data={};grid=[{},[{'sheets':[{'data':[data]}]}]]
     recovery.intake_absent(catalog,grid,entry)
-    if ghost=='catalog':catalog['valueRanges'][0]['values'].append([entry['case_id'],'','','',json.dumps(entry),'',entry['request_id']])
+    if ghost=='catalog':catalog['valueRanges'][0]['values'].append([entry['case_id'],entry['source']['source_id'],'','',json.dumps(entry),'',entry['request_id']])
     if ghost=='request':catalog['valueRanges'][1]['values'].append([entry['request_id']])
     if ghost=='header':data.update(startRow=0,rowData=[{'values':[{'userEnteredValue':{'stringValue':entry['case_id']}}]}])
     if ghost=='metadata':data['columnMetadata']=[{'developerMetadata':[{'metadataKey':'receipt_review_case_column_v1','metadataValue':entry['case_id']}]}]

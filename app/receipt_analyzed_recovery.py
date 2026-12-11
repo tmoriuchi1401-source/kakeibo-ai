@@ -142,9 +142,10 @@ def reconcile(*,native,parent,binding,record,observe,guard,apply,operator):
 def intake_absent(catalog,grid,entry):
     for row in catalog['valueRanges'][0].get('values',[])[1:]:
         if not row:continue
-        found=json.loads(row[4])
-        require(row[0]!=entry['case_id']and row[6]!=entry['request_id']
-            and found['source']['source_id']!=entry['source']['source_id'],
+        # The catalog's identity columns are shared by all purposes; the JSON
+        # body can instead contain a PDF/medical/correction-specific schema.
+        require(len(row)==7 and row[0]!=entry['case_id']and row[6]!=entry['request_id']
+            and row[1]!=entry['source']['source_id'],
             'receipt_analysis_reconciliation_intake_exists')
     require(not any(r and r[0]==entry['request_id']for r in catalog['valueRanges'][1].get('values',[])[1:]),
             'receipt_analysis_reconciliation_intake_exists')
