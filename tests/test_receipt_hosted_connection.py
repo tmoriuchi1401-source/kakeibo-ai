@@ -343,8 +343,9 @@ class ScriptReview:
         extra={}
         if hasattr(self,'bootstrap_transport'):
             extra=dict(bootstrap_file_id=self.bootstrap_transport.binding.file_id,bootstrap_state_text=self.bootstrap_transport.read().decode())
-        extra['properties_full_snapshot']='properties' in self.state
+        extra['properties_full_snapshot']=getattr(self,'properties_observed',False)
         result = script([command], **self.state, **extra, drive_bytes=list(RAW), http_ports=self.http_ports)
+        self.properties_observed=True
         config={k:self.state[k] for k in ('config',) if k in self.state}
         self.state = {**config,**{k: result[k] for k in ('cases','requests','ui','ui_width','properties')}}
         assert result['gateGets'] == 0
