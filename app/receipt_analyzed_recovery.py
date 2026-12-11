@@ -16,6 +16,7 @@ from .receipt_reimport_production import ReimportStore,encoded
 from .receipt_storage import encode_root,MARKER
 
 SCHEMA='receipt-undelivered-analysis-reconciliation-v1'
+UNWRITTEN='receipt-unwritten-plan-reconciliation-v1'
 HISTORY='receipt_analyzed_reconciliation_history'
 OBS=('financial_sha256','financial_metadata_sha256','ui_sha256','source_identity_sha256')
 
@@ -23,7 +24,8 @@ OBS=('financial_sha256','financial_metadata_sha256','ui_sha256','source_identity
 def checked(record):
     fields={'schema','failed_run','failed_sha','parent_sha256','parent_attempt','native_sha256',
         'source_id','record_digest','storage_marker_sha256','initial_parent_exact_b64','registration_enabled','evidence_reference',*OBS}
-    require(type(record) is dict and set(record)==fields and record['schema']==SCHEMA,'receipt_analysis_reconciliation_record_invalid')
+    if type(record)is dict and record.get('schema')==UNWRITTEN:fields.add('before_root_digest')
+    require(type(record) is dict and set(record)==fields and record['schema']in {SCHEMA,UNWRITTEN},'receipt_analysis_reconciliation_record_invalid')
     require(type(record['failed_run']) is int and record['failed_run']>0 and type(record['registration_enabled']) is bool,
             'receipt_analysis_reconciliation_record_invalid')
     patterns={'failed_sha':'[a-f0-9]{40}','parent_attempt':'[a-f0-9]{32}','source_id':'[A-Za-z0-9_-]{10,150}'}
@@ -61,14 +63,28 @@ def guard_history(root):
     require(type(history) is dict,'receipt_analysis_reconciliation_archive_changed')
     for key,archive in history.items():
         checked(archive['record']);old=archive['before_record']
+        unwritten=archive['record']['schema']==UNWRITTEN
         require(key==digest(archive['record'])and archive['phase']=='complete'
-            and digest(old)==archive['record']['record_digest']and old['state']=='review_started'
-            and set(old)=={'source','state','entry','parsed','source_identity'}
+            and digest(old)==archive['record']['record_digest']
+            and old['state']==('writer_started'if unwritten else'review_started')
+            and set(old)=={'source','state','entry','parsed','source_identity'}|({'native_plan'}if unwritten else set())
             and sha256(base64.b64decode(archive['original_parent_exact_b64'],validate=True)).hexdigest()==archive['record']['parent_sha256']
-            and digest(archive['original_storage_marker'])==archive['record']['storage_marker_sha256']
+            and (archive.get('before_root_digest')==archive['record']['before_root_digest']if unwritten else
+                 digest(archive['original_storage_marker'])==archive['record']['storage_marker_sha256'])
             and type(archive['history_present_before']) is bool and archive['AI_replayed'] is False and archive['financial_effects'] is False,
             'receipt_analysis_reconciliation_archive_changed')
         check_case(old['entry']);check(old['source_identity'])
+        if unwritten:check_unwritten_plan(old)
+
+
+def check_unwritten_plan(item):
+    from .receipt_hosted_writer import NativeReceiptWriter
+    from .utils import canonical_hash
+    plan=item['native_plan'];NativeReceiptWriter._binding(plan)
+    require(plan.get('mode')=='receipt-existing-purchase-link-v1'
+        and plan['source']==item['source']and plan['parsed']==item['parsed']
+        and item['entry']['import_row'][10]==canonical_hash(item['parsed']),
+        'receipt_analysis_reconciliation_effects_unresolved')
 
 
 def native_proposal(native,record,operator,failed_parent):
@@ -76,6 +92,7 @@ def native_proposal(native,record,operator,failed_parent):
     from .receipt_review_cases import check_case
     from .receipt_source_identity import check
     checked(record);guard_history(native.value);key=digest(record);value=deepcopy(native.value)
+    unwritten=record['schema']==UNWRITTEN
     archive=value.get(HISTORY,{}).get(key)
     if archive is not None:
         require(archive['record']==record and archive['phase']=='complete'
@@ -85,12 +102,16 @@ def native_proposal(native,record,operator,failed_parent):
         before=deepcopy(value);before[HISTORY].pop(key)
         if not archive['history_present_before']:before.pop(HISTORY)
         before[KEY]['records'][record['source_id']]=deepcopy(archive['before_record'])
-        original_wire=encode_root(before);original_wire[MARKER]=deepcopy(archive['original_storage_marker'])
-        from .receipt_storage import decode_root
-        require(decode_root(original_wire)==before and sha256(encoded(original_wire)).hexdigest()==record['native_sha256'],
-                'receipt_analysis_reconciliation_native_changed')
+        if unwritten:
+            require(digest(before)==record['before_root_digest'],'receipt_analysis_reconciliation_native_changed')
+        else:
+            original_wire=encode_root(before);original_wire[MARKER]=deepcopy(archive['original_storage_marker'])
+            from .receipt_storage import decode_root
+            require(decode_root(original_wire)==before and sha256(encoded(original_wire)).hexdigest()==record['native_sha256'],
+                    'receipt_analysis_reconciliation_native_changed')
         expected=deepcopy(before);expected.setdefault(HISTORY,{})[key]=deepcopy(archive)
         expected[KEY]['records'][record['source_id']]['state']='analyzed'
+        if unwritten:expected[KEY]['records'][record['source_id']].pop('native_plan')
         require(expected==value,'receipt_analysis_reconciliation_native_changed')
         ReceiptOwner(SimpleNamespace(value=value),financial_apply=True).read()
         return value,True
@@ -99,8 +120,8 @@ def native_proposal(native,record,operator,failed_parent):
     require(native.storage_enabled and encoded(original_wire)==native.payload
         and digest(original_wire[MARKER])==record['storage_marker_sha256'],'receipt_analysis_reconciliation_native_changed')
     state=value[KEY];old=deepcopy(state['records'].get(record['source_id']))
-    require(type(old) is dict and set(old)=={'source','state','entry','parsed','source_identity'}
-        and old['state']=='review_started'and digest(old)==record['record_digest']
+    require(type(old) is dict and set(old)=={'source','state','entry','parsed','source_identity'}|({'native_plan'}if unwritten else set())
+        and old['state']==('writer_started'if unwritten else'review_started')and digest(old)==record['record_digest']
         and old['source']['classification']=='normal'and old['source']['transaction_kind']=='purchase',
         'receipt_analysis_reconciliation_effects_unresolved')
     entry=check_case(old['entry']);check(old['source_identity'])
@@ -109,11 +130,16 @@ def native_proposal(native,record,operator,failed_parent):
         and entry['import_row'][10]==canonical_hash(old['parsed'])and entry['request_id']not in state['requests'],
         'receipt_analysis_reconciliation_effects_unresolved')
     value[KEY]['records'][record['source_id']]['state']='analyzed'
+    if unwritten:
+        require(digest(native.value)==record['before_root_digest'],'receipt_analysis_reconciliation_native_changed')
+        check_unwritten_plan(old);value[KEY]['records'][record['source_id']].pop('native_plan')
     ReceiptOwner(SimpleNamespace(value=value),financial_apply=True).read()  # All OTHER fences still apply.
     value.setdefault(HISTORY,{})[key]=dict(phase='complete',record=deepcopy(record),before_record=deepcopy(old),
-        original_storage_marker=deepcopy(original_wire[MARKER]),
         original_parent_exact_b64=base64.b64encode(failed_parent).decode(),history_present_before=HISTORY in native.value,
         operator=operator,AI_replayed=False,financial_effects=False)
+    archive=value[HISTORY][key]
+    if unwritten:archive['before_root_digest']=record['before_root_digest']
+    else:archive['original_storage_marker']=deepcopy(original_wire[MARKER])
     return value,False
 
 
@@ -165,14 +191,25 @@ def observe_context(settings,native,port,owner,reader,sheets,record):
     from .receipt_review_column_cutover import read_grid
     from .receipt_source_identity import FIELDS,verify_reader
     from .receipt_hosted_writer import existing_source_owner
-    from .sheets import SheetsDB
-    db=SheetsDB(settings.spreadsheet_id,service=sheets)
+    from .sheets import SheetsDB,SheetsReadPacer
+    db=SheetsDB(settings.spreadsheet_id,service=sheets,read_pacer=SheetsReadPacer(),read_retry_base=20)
     item=native.value['receipt_hosted_v1']['records'][record['source_id']];entry=item['entry']
     catalog=owner.catalog();grid=read_grid(owner);intake_absent(catalog,grid,entry)
     status=port.normal_scope_status()
     require(status['registration_enabled']is record['registration_enabled']and status['backend_enabled']and not status['stopped']
         and port.pending()==[]and not existing_source_owner(db,item['source']),
         'receipt_analysis_reconciliation_effects_unresolved')
+    if record['schema']==UNWRITTEN:
+        from .receipt_hosted_writer import LedgerReader
+        from .receipt_legacy_posting import outcome
+        from .receipt_purchase_link import existing_purchase
+        from .models import ReceiptResult
+        key=digest(record);archive=native.value.get(HISTORY,{}).get(key)
+        old=archive['before_record']if archive else item
+        check_unwritten_plan(old);plan=old['native_plan']
+        require(outcome(LedgerReader(db),plan)[0]=='not_written'
+            and existing_purchase(db,ReceiptResult.model_validate(old['parsed']),receipt_import_id='receipt:'+record['source_id'])==plan['payment'],
+            'receipt_analysis_reconciliation_effects_unresolved')
     observations={}
     for actor in ('owner','service_account'):
         def get():

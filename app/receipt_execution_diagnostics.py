@@ -93,6 +93,12 @@ def mark(phase):
 
 def failure(error, phase=None):
     import traceback
+    # Only explicit causes survive a writer's fail-closed wrapper. Publish the
+    # existing allowlisted class/site, never exception messages or SDK payloads.
+    seen=set()
+    for _ in range(8):
+        if id(error) in seen or error.__cause__ is None:break
+        seen.add(id(error));error=error.__cause__
     frames=[f for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name in FILES]
     if len(frames)>1 and Path(frames[-1].filename).name=='receipt_review_column_cutover.py' and frames[-1].name=='require':
         frames.pop()  # Report the failing condition, not the shared helper line.

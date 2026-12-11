@@ -157,7 +157,8 @@ class NativeReceiptWriter:
         from .receipt_legacy_posting import requires_review
         return requires_review(self.db, self.readers, parsed, source, legacy)
 
-    def _binding(self, plan):
+    @staticmethod
+    def _binding(plan):
         if plan.get('digest') != digest({k: v for k, v in plan.items() if k != 'digest'}):
             raise StateError('receipt_native_plan_changed')
 
@@ -245,8 +246,9 @@ class NativeReceiptWriter:
         if digest(fresh) != digest(plan):
             raise StateError('receipt_legacy_plan_changed')
         guard_failed = False
+        guard_cause = None
         def guard():
-            nonlocal guard_failed
+            nonlocal guard_failed, guard_cause
             try:
                 self.authority.check()
                 verify_intent(plan)
@@ -256,20 +258,21 @@ class NativeReceiptWriter:
                         raise StateError('receipt_purchase_link_owner_changed')
                 else:
                     legacy.verify_review(self.db, self.readers, plan['legacy'])
-            except Exception:
+            except Exception as error:
                 guard_failed = True
+                guard_cause = error
                 raise
         try:
             legacy.apply(self.db, self.readers, plan, before_change=guard)
         except Exception:
             if guard_failed:
-                raise StateError('receipt_legacy_guard_failed') from None
+                raise StateError('receipt_legacy_guard_failed') from guard_cause
             if self.reconcile(plan)[0] != 'written':
                 raise StateError('receipt_native_write_unknown') from None
         try:
             guard()
-        except Exception:
-            raise StateError('receipt_legacy_guard_failed') from None
+        except Exception as error:
+            raise StateError('receipt_legacy_guard_failed') from error
         state, fingerprint = self.reconcile(plan)
         if state != 'written':
             raise StateError('receipt_native_exact_readback_required')
