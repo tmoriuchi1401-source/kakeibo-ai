@@ -35,6 +35,8 @@ class ReceiptOwner:
         completed(self.store.value)
         from .receipt_source_operation import guard_history
         guard_history(self.store.value)
+        from .receipt_analyzed_recovery import guard_history as analyzed_history
+        analyzed_history(self.store.value)
         from .receipt_source_restoration import guard_history as restoration_history
         restoration_history(self.store.value)
         from .receipt_source_identity import lookup
@@ -350,7 +352,17 @@ class HostedReceiptPipeline:
         iid = 'receipt:' + sid
         imported = [iid, self.pipeline.clock(), 'receipt', sid, parsed.date, parsed.merchant,
                     parsed.total, parsed.payment_method, '要確認', '', canonical_hash(parsed.model_dump()), '; '.join(issues)]
-        entry = make_case(source, imported, candidate_rows(iid, imported[10], parsed), categories)
+        entry = record.get('entry')
+        if entry is None:
+            entry = make_case(source, imported, candidate_rows(iid, imported[10], parsed), categories)
+        else:
+            # A separately reconciled, undelivered draft keeps its UUID and
+            # immutable analysis. Never mint a second case after that failure.
+            from .receipt_review_cases import check_case
+            check_case(entry)
+            if entry['source'] != source or entry['import_row'][10] != imported[10]:
+                raise StateError('receipt_hosted_review_binding_changed')
+            entry = deepcopy(entry)
         record.update(state='review_started', entry=entry)
         self.owner.save(state)
         self.review.intake(entry, make_row(entry))
