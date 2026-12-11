@@ -251,7 +251,7 @@ def execute(env,apply,diagnostic=lambda _:None):
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
         and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
     owned=[]
-    if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
+    if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID') and env.get('PDF_INTAKE_AUTOMATION_ENABLED')!='true':
         from .pdf_intake_production import open_ownership_registry
         owned=[p['page']['source'] for p in open_ownership_registry(env,settings).load()['pages'].values()]
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or

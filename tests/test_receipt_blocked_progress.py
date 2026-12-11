@@ -28,11 +28,11 @@ def prepared(monkeypatch,tmp_path,*,owned=False):
     monkeypatch.setattr(pdf,'open_ownership_registry',lambda *_:registry)
     privacy=Mock(return_value=SimpleNamespace(classification='normal',gemini_allowed=True))
     monkeypatch.setattr(scan,'evaluate_receipt_privacy',privacy)
-    def run(number,event='schedule'):
+    def run(number,event='schedule',enabled='false'):
         path=tmp_path/('plan'+str(number)+'.json')
         result=scan.execute(dict(RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-owner-binding',
             RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt,GITHUB_EVENT_NAME=event,
-            PDF_INTAKE_AUTOMATION_ENABLED='false',PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',RECEIPT_INTAKE_LIMIT='1'),True)
+            PDF_INTAKE_AUTOMATION_ENABLED=enabled,PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',RECEIPT_INTAKE_LIMIT='1'),True)
         return result,json.loads(path.read_text())
     return runtime,transport,ai,db,multi,single,registry,download,privacy,run
 
@@ -68,6 +68,19 @@ def test_registry_failure_never_assumes_absent_ownership_or_reads_an_original(mo
     registry.load=Mock(side_effect=StateError('synthetic_registry_unknown'));before=transport.read()
     with pytest.raises(StateError):run(1)
     download.assert_not_called();privacy.assert_not_called()
+    assert transport.read()==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_explicitly_enabled_native_pdf_path_remains_reachable_for_its_existing_owner(monkeypatch,tmp_path):
+    from app import pdf_intake_runner as engine
+    runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path,owned=True)
+    registry.load=Mock(side_effect=AssertionError('Do not suppress the enabled native owner path'))
+    context=SimpleNamespace(store=object())
+    opened=Mock(return_value=context);observe=Mock(return_value=['synthetic-existing-page'])
+    monkeypatch.setattr(pdf,'Context',opened);monkeypatch.setattr(engine,'observe_source',observe)
+    before=transport.read();result,plan=run(1,enabled='true')
+    assert [p['source_id']for p in plan['multipage_sources']]==[multi['id']]
+    opened.assert_called_once();observe.assert_called_once();privacy.assert_not_called()
     assert transport.read()==before and db.calls==ai.analyze_receipt.call_count==0
 
 
