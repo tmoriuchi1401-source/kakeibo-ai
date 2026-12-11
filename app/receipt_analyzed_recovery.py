@@ -189,6 +189,7 @@ def run_from_environment(env,*,apply):
     from .google_clients import read_only_drive_service,read_only_sheets_service,drive_service
     from .receipt_confirmation_production import open_context
     from .receipt_hosted_review import _open_port,open_registration_observer
+    from .receipt_purpose_owner import review_source_folder
     from .aupay_card_window_preview import GitHub
     record=checked(configuration(env))
     require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'),
@@ -197,8 +198,9 @@ def run_from_environment(env,*,apply):
     settings,native,_,_=open_context(env,False)
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     reader=read_only_drive_service();parent=DriveStateTransport(reader,binding)
-    port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,native.value['manifest']['folder_id'])
-    owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,native.value['manifest']['folder_id'])
+    folder=review_source_folder(settings,native,env)
+    port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
+    owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder)
     sheets=read_only_sheets_service()
     if apply:
         writer=drive_service();parent=DriveStateTransport(writer,binding)
