@@ -6,6 +6,7 @@ import pytest
 from app import receipt_purchase_link as link
 from app.drive_run_state import StateError
 from test_receipt_normal_runtime import opened
+from app.receipt_hosted_review import OwnerReviewPort,open_review as actual_open_review
 
 
 def ready(monkeypatch, *, financial=True, mismatch=False):
@@ -49,6 +50,38 @@ def test_financial_off_prepares_link_but_writes_nothing(monkeypatch):
     assert result['reason'] == 'financial_write_off' and db.calls == 0 and db.rows == before
     plan = actual.owner.read()['records'][source['source_id']]['native_plan']
     assert plan['mode'] == link.MODE and [t for t, _ in plan['rows']] == ['レシート', '取込データ']
+
+
+def test_cold_normal_factory_links_with_registration_OFF_and_actual_Script_reads(monkeypatch):
+    from types import SimpleNamespace
+    from app import receipt_hosted as hosted,receipt_hosted_review as review
+    from app.receipt_normal_scope import completed
+    actual,ai,port,db,source,raw,expense,payment=ready(monkeypatch)
+    port.call(dict(action='registration_disable'))
+    binding=completed(actual.owner.store.value)['config']['after_binding']
+    def post(url,*,json,timeout,allow_redirects):
+        assert url=='https://script.googleapis.com/v1/scripts/'+binding['deployment_id']+':run'
+        assert json['function']=='receiptHostedBackend'
+        answer=port.call(dict(action='hosted',command=json['parameters'][0]))
+        return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+            '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':answer}))
+    owner=OwnerReviewPort(SimpleNamespace(post=post,get=port.session.get),binding['script_id'],binding['deployment_id'])
+    monkeypatch.setattr(review,'_open_port',lambda *_:(owner,binding))
+    monkeypatch.setattr(review,'open_review',actual_open_review)
+    settings=SimpleNamespace(spreadsheet_id=actual.owner.store.spreadsheet_id,receipt_drive_folder_id=binding['folder_id'])
+    env=dict(RUNNER_ENVIRONMENT='github-hosted',RUNNER_OS='Linux')
+    cold=hosted.open_pipeline(settings,actual.pipeline,[source],env,native_apply=True)
+    cold.writer.readers=db  # Existing memory IO adapter, actual writer unchanged.
+    assert cold.review is owner and cold.process_pending()==0
+    before=deepcopy(db.rows)
+    result=cold.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['exact_readback'] and result['spending_delta']==result['additional_expense_rows']==0
+    assert result['linked_expense_id']==expense[0] and db.calls==2
+    assert db.rows['支出明細']==before['支出明細']
+    assert db.rows['レシート'][:-1]==before['レシート'] and db.rows['取込データ'][:-1]==before['取込データ']
+    assert 'RECEIPT_REVIEW_REGISTER_ENABLED' not in port.state['properties']
+    assert cold.process_bytes(raw,source['mime_type'],source['source_id'])['reason']=='durable_receipt_exists'
+    assert db.calls==2 and ai.analyze_receipt.call_count==1
 
 
 def test_same_confirmation_column_corrects_and_registers_link_once(monkeypatch):

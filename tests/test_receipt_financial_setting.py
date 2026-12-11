@@ -100,11 +100,13 @@ def test_actual_parent_assemble_scan_child_context_changes_only_the_bit(monkeypa
     native=runtime.owner.store;before=deepcopy(native.value);finance=deepcopy(db.rows)
     parent=ProductionLedger(MemoryTransport(initial_ledger(old_parent.binding)),old_parent.binding)
     parent_before=parent.payload
+    port.call(dict(action='registration_disable'))
+    assert 'RECEIPT_REVIEW_REGISTER_ENABLED' not in port.state['properties']
     binding=dict(port.status()['binding'],deployment_id='synthetic-native-deployment')
     def post(url,*,json,timeout,allow_redirects):
         assert url=='https://script.googleapis.com/v1/scripts/'+binding['deployment_id']+':run'
         if json['function']=='receiptReviewRegistrationStatus':
-            result=dict(registration_enabled=False,backend_enabled=True,stopped=False)
+            result=port.call(dict(action='registration_status',request_id=json['parameters'][0],verify_source=json['parameters'][1]))
         else:
             assert json['function']=='receiptHostedBackend'
             request=json['parameters'][0];assert request['action']in {'status','pending'}

@@ -343,6 +343,7 @@ class ScriptReview:
         extra={}
         if hasattr(self,'bootstrap_transport'):
             extra=dict(bootstrap_file_id=self.bootstrap_transport.binding.file_id,bootstrap_state_text=self.bootstrap_transport.read().decode())
+        extra['properties_full_snapshot']='properties' in self.state
         result = script([command], **self.state, **extra, drive_bytes=list(RAW), http_ports=self.http_ports)
         config={k:self.state[k] for k in ('config',) if k in self.state}
         self.state = {**config,**{k: result[k] for k in ('cases','requests','ui','ui_width','properties')}}
@@ -373,6 +374,49 @@ class ScriptReview:
         row[11], row[4], row[5] = amount, amount, 100-amount
         self.call(dict(action='register',request_id=entry['request_id']))
         return entry['request_id']
+
+
+@pytest.mark.parametrize('action',['status','pending'])
+def test_registration_pause_retains_owner_read_only_status_and_pending(action):
+    port=ScriptReview(http_ports=True)
+    port.call(dict(action='registration_disable'))
+    assert 'RECEIPT_REVIEW_REGISTER_ENABLED' not in port.state['properties']
+    before=deepcopy(port.state)
+    answer=port.call(hosted(action))
+    assert answer==[] if action=='pending' else answer['enabled'] is True
+    assert port.state==before  # Real Script; deleted flag must not be reseeded.
+
+
+@pytest.mark.parametrize('command_value',[
+    dict(action='lookup',source_id=SID,sha256='a'*64),
+    dict(action='lookup_case',case_id='synthetic-case',request_id='a'*36),
+    dict(action='read',request_id='a'*36),
+    dict(action='intake',entry={},row=[]),
+    dict(action='claim',request_id='a'*36,before=[]),
+    dict(action='writing',request_id='a'*36,before=[],result={}),
+    dict(action='finish',request_id='a'*36,before=[],result={}),
+    dict(action='rearm',request_id='a'*36,before=[],entry={}),
+])
+def test_registration_pause_does_not_enable_other_backend_commands(command_value):
+    port=ScriptReview(http_ports=True);port.call(dict(action='registration_disable'))
+    before=deepcopy(port.state)
+    with pytest.raises(StateError,match='review_registration_disabled'):
+        port.call(dict(action='hosted',command=command_value))
+    assert port.state==before
+
+
+@pytest.mark.parametrize('action',['status','pending'])
+@pytest.mark.parametrize('fault',['backend_off','STOP','owner'])
+def test_paused_read_keeps_backend_STOP_and_owner_guards(action,fault):
+    port=ScriptReview(http_ports=True);port.call(dict(action='registration_disable'))
+    if fault=='backend_off':
+        config=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config['enabled']=False
+        port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
+    elif fault=='STOP':port.state['properties']['RECEIPT_REVIEW_STOPPED']='synthetic-stop'
+    else:port.state['owner_override']='other@synthetic.invalid'
+    before=deepcopy({k:port.state[k]for k in ('cases','requests','ui','properties')})
+    with pytest.raises(StateError):port.call(hosted(action))
+    assert {k:port.state[k]for k in before}==before
 
 
 @pytest.mark.parametrize('http_ports', [False, True])
