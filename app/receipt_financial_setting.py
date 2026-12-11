@@ -64,7 +64,7 @@ def operate(native,record,*,intake_raw,guard,observe,port,apply):
     return dict(found=1,written=0,needs_review=0,financial_write_count=0)
 
 
-def run_context(settings,native,record,*,env,authority,port,observer,apply):
+def run_context(settings,native,record,*,env,authority,port,binding,observer,apply):
     from .receipt_parent_recovery import financial_observation
     from .google_clients import read_only_sheets_service
     from .receipt_review_column_cutover import read_grid
@@ -73,6 +73,6 @@ def run_context(settings,native,record,*,env,authority,port,observer,apply):
     def observe():
         return dict(financial_observation(settings,sheets),registry_sha256=digest(registry.load()),
             ui_sha256=digest(dict(book=observer.book_metadata(),grid=read_grid(observer),catalog=observer.catalog())),
-            binding_sha256=digest(port.binding),peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'])
+            binding_sha256=digest(binding),peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'])
     return operate(native,record,intake_raw=env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),
         guard=authority.check,observe=observe,port=port,apply=apply)

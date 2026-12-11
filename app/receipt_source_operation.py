@@ -243,7 +243,7 @@ def run_from_environment(settings,env,*,apply):
     require(status.get('binding')=={k:binding[k] for k in ('script_id','owner_email','spreadsheet_id','folder_id')})
     if 'financial_setting' in config:
         from .receipt_financial_setting import run_context as setting_context
-        return setting_context(settings,native,config['financial_setting'],env=env,authority=authority,port=port,observer=observer,apply=apply)
+        return setting_context(settings,native,config['financial_setting'],env=env,authority=authority,port=port,binding=binding,observer=observer,apply=apply)
     if config['mode']=='restore':
         from .receipt_source_restoration import run_context
         return run_context(settings,native,config['record'],authority=authority,port=port,observer=observer,apply=apply,completion=config.get('completion'))

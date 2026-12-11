@@ -87,7 +87,8 @@ def test_existing_metadata_configuration_disallows_mix_and_schedules(monkeypatch
 
 
 @pytest.mark.parametrize('apply',[False,True])
-def test_actual_parent_assemble_scan_child_context_changes_only_the_bit(monkeypatch,tmp_path,apply):
+@pytest.mark.parametrize('binding_mismatch',[False,True])
+def test_actual_parent_assemble_scan_child_context_changes_only_the_bit(monkeypatch,tmp_path,apply,binding_mismatch):
     from app import production_flow as flow,production_source as child,google_clients as clients
     from app import receipt_confirmation_production as context,receipt_hosted as hosted,receipt_hosted_review as review
     from app import receipt_parent_recovery as recovery,receipt_review_column_cutover as column,receipt_pdf_review as pdf
@@ -99,8 +100,19 @@ def test_actual_parent_assemble_scan_child_context_changes_only_the_bit(monkeypa
     native=runtime.owner.store;before=deepcopy(native.value);finance=deepcopy(db.rows)
     parent=ProductionLedger(MemoryTransport(initial_ledger(old_parent.binding)),old_parent.binding)
     parent_before=parent.payload
-    binding=dict(port.status()['binding']);port.binding=binding
-    port.registration_status=lambda rid:dict(registration_enabled=False,backend_enabled=True,stopped=False)
+    binding=dict(port.status()['binding'],deployment_id='synthetic-native-deployment')
+    def post(url,*,json,timeout,allow_redirects):
+        assert url=='https://script.googleapis.com/v1/scripts/'+binding['deployment_id']+':run'
+        if json['function']=='receiptReviewRegistrationStatus':
+            result=dict(registration_enabled=False,backend_enabled=True,stopped=False)
+        else:
+            assert json['function']=='receiptHostedBackend'
+            request=json['parameters'][0];assert request['action']in {'status','pending'}
+            result=getattr(port,request['action'])()
+        return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+            '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':result}))
+    actual_port=review.OwnerReviewPort(SimpleNamespace(post=post),binding['script_id'],binding['deployment_id'])
+    assert not hasattr(actual_port,'binding')  # _open_port's real transport contract.
     observer=SimpleNamespace(book_metadata=lambda:dict(sheets=[]),catalog=lambda:dict(synthetic='catalog'))
     registry=SimpleNamespace(load=lambda:dict(synthetic='registry'))
     observation=dict(financial_sha256=digest(finance),financial_metadata_sha256='a'*64,
@@ -121,7 +133,8 @@ def test_actual_parent_assemble_scan_child_context_changes_only_the_bit(monkeypa
     monkeypatch.setattr(child,'read_only_sheets_service',lambda:object())
     monkeypatch.setattr(child,'make_receipt_pipeline',lambda *_:pytest.fail('No AI factory for a Root setting'))
     monkeypatch.setattr(hosted,'production_authority',lambda _s,current:ReviewOnlyReceiptAuthority(current,parent))
-    monkeypatch.setattr(review,'_open_port',lambda *_:(port,binding))
+    returned_binding=dict(binding,folder_id='unexpected-synthetic-folder')if binding_mismatch else binding
+    monkeypatch.setattr(review,'_open_port',lambda *_:(actual_port,returned_binding))
     monkeypatch.setattr(review,'open_registration_observer',lambda *_:observer)
     monkeypatch.setattr(recovery,'financial_observation',lambda *_:dict(financial_sha256=digest(db.rows),financial_metadata_sha256='a'*64))
     monkeypatch.setattr(column,'read_grid',lambda *_:[])
@@ -139,7 +152,13 @@ def test_actual_parent_assemble_scan_child_context_changes_only_the_bit(monkeypa
             result=child.receipts(settings,apply=apply)
         return SimpleNamespace(returncode=0,stdout=json.dumps(result),stderr='')
     monkeypatch.setattr(flow.subprocess,'run',invoke)
-    result=flow.assemble(env,tmp_path,apply=apply,bank_apply=False,ledger=parent)['receipts']()
+    run=flow.assemble(env,tmp_path,apply=apply,bank_apply=False,ledger=parent)['receipts']
+    if binding_mismatch:
+        with pytest.raises(StateError):run()
+        assert native.value==before and parent.payload==parent_before and db.rows==finance
+        assert ai.analyze_receipt.call_count==db.calls==0
+        return
+    result=run()
     expected=deepcopy(before);expected[KEY]['financial_write_enabled']=apply
     assert result['written']==0 and result['financial_write_count']==0 and len(seen)==1
     assert native.value==expected and parent.payload==parent_before and db.rows==finance
