@@ -135,7 +135,7 @@ def test_corrupt_or_mixed_format_stops_both_readers(change):
 def test_capacity_failure_happens_before_transport_and_retains_previous_payload():
     value=logical();transport=MemoryTransport(encoded(s.encode_root(value)))
     store=ReimportStore(transport,sha256(encoded(value['manifest'])).hexdigest(),'synthetic-sheet');before=transport.read()
-    proposed=deepcopy(store.value);proposed['uncompressed_history']='x'*1000000
+    proposed=deepcopy(store.value);proposed['uncompressed_history']='x'*s.MAX_TEXT_UNITS
     with pytest.raises(StateError,match='storage_invalid'):store.save(proposed)
     assert transport.writes==0 and transport.read()==before and store.value==value
 
@@ -165,7 +165,7 @@ def test_physical_length_guard_counts_utf16_not_ascii_canonical_expansion():
     assert len(json.dumps(wire,ensure_ascii=True))>1000000
     assert s.decode_root(wire)==value
     outputs,errors=js_decode(wire);assert not errors and outputs==[value]
-    text=encoded(wire).decode()+' '*1000000
+    text=encoded(wire).decode()+' '*s.MAX_TEXT_UNITS
     output=script([dict(action='storage_decode',text=text)])
     assert output['errors'] and output['outputs']==[None]
     with pytest.raises(StateError,match='storage_invalid'):
@@ -242,3 +242,34 @@ def test_one_hundred_retained_frozen_requests_fit_without_dropping_history_or_ch
     assert encoded(s.decode_root(wire))==encoded(value)
     outputs,errors=js_decode(wire);assert not errors and outputs==[value]
     assert set(outputs[0]['receipt_hosted_v1']['requests'])==set(requests)
+
+
+def test_previous_physical_bound_keeps_exact_native_and_script_readback():
+    value=logical();value['retained_synthetic_history']='x'*1100000
+    wire=s.encode_root(value);raw=encoded(wire)
+    assert 1000000<len(raw.decode().encode('utf-16-le'))//2<s.MAX_TEXT_UNITS
+    transport=MemoryTransport(raw)
+    store=ReimportStore(transport,sha256(encoded(value['manifest'])).hexdigest(),'synthetic-sheet')
+    assert store.value==value and transport.writes==0
+    outputs,errors=js_decode(wire);assert not errors and outputs==[value]
+    changed=deepcopy(value);changed['preserved_note']='Synthetic appended note only'
+    store.save(changed)
+    assert transport.writes==1
+    assert ReimportStore(transport,store.expected_digest,store.spreadsheet_id).value==changed
+    outputs,errors=js_decode(json.loads(transport.read()));assert not errors and outputs==[changed]
+
+
+def test_shared_source_receiver_reads_same_large_Root_without_authority_change(monkeypatch):
+    from test_receipt_normal_scope import rig,script_verify
+    runtime,transport,ai,port,db,parent,entry,settings,history=rig(monkeypatch,columns=True)
+    value=deepcopy(runtime.owner.store.value)
+    value[s.MARKER]=dict(schema=s.SCHEMA)
+    value['retained_synthetic_history']='x'*1100000
+    transport.payload=encoded(s.encode_root(value))
+    assert len(transport.payload.decode().encode('utf-16-le'))//2>1000000
+    before=deepcopy((port.state,db.rows,parent.value));calls=db.calls
+    answer=script_verify(port,entry['request_id'])
+    assert answer['source_verified']is True
+    assert db.rows==before[1]and parent.value==before[2]and db.calls==calls
+    assert port.state['cases']==before[0]['cases']and port.state['requests']==before[0]['requests']and port.state['ui']==before[0]['ui']
+    assert s.decode_root(json.loads(transport.read()))==value

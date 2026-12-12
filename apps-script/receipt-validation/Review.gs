@@ -349,7 +349,7 @@ function receiptReviewSharedPlan_(c,override=null) {
     {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});}
   catch(_) {throw Error('review_shared_source_unknown');}
   if(reply.getResponseCode()!==200)throw Error('review_shared_source_unknown');
-  const text=reply.getContentText();if(text.length>1000000)throw Error('review_shared_source_binding_changed');
+  const text=reply.getContentText();if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_)throw Error('review_shared_source_binding_changed');
   const root=receiptStorageDecodeRoot_(text),state=root.receipt_hosted_v1,plan=root.receipt_shared_source_bindings_v1;
   const owned=plan?.owned_bindings || [],keys=['schema','actor_email','service_account_email','bindings','digest'];
   if(plan && Object.prototype.hasOwnProperty.call(plan,'owned_bindings'))keys.push('owned_bindings');

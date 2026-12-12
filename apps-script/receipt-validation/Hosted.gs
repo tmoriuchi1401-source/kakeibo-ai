@@ -3,10 +3,12 @@
  * OAuth caller here (the edit trigger separately verifies event.user).
  * No GitHub credential, public run identifier, permit issuer or financial API.
  */
+const RECEIPT_ROOT_MAX_TEXT_UNITS_ = 2000000;
+
 function receiptStorageDecodeRoot_(text) {
   const fail=()=>{throw Error('receipt_storage_invalid');};
   const parse=text=>JSON.parse(text,(_key,value)=>{if(typeof value==='number' && !Number.isFinite(value))fail();return value;});
-  if(typeof text!=='string' || text.length>1000000)fail();
+  if(typeof text!=='string' || text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_)fail();
   let root;try{root=parse(text);}catch(_){fail();}
   const marker=root?.receipt_hosted_storage;
   if(root?.schema==='receipt-reimport-v1') {
@@ -131,7 +133,7 @@ function receiptHostedInstallSourceBindings(command) {
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});}
     catch(_) {throw Error('review_shared_source_unknown');}
     if(reply.getResponseCode()!==200)throw Error('review_shared_source_unknown');
-    const text=reply.getContentText();if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('source_binding_installation_invalid');
+    const text=reply.getContentText();if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('source_binding_installation_invalid');
     const root=receiptStorageDecodeRoot_(text),plan=root.receipt_shared_source_bindings_v1,
       record=root.receipt_native_source_installation_history?.[command.operation_id];
     if(!plan || !record || record.schema!=='receipt-native-source-operation-v1' || record.phase!=='started' ||
@@ -183,7 +185,7 @@ function receiptHostedReconcileDrafts(command) {
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(response.getResponseCode()!==200)throw Error('draft_reconcile_archive_unknown');
     const text=response.getContentText();
-    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('draft_reconcile_archive_changed');
+    if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('draft_reconcile_archive_changed');
     const root=receiptStorageDecodeRoot_(text),archive=root.receipt_draft_reconciliation_history?.[key],state=root.receipt_hosted_v1;
     if(root.manifest?.owner_email!==c.owner_email || root.manifest?.folder_id!==c.folder_id ||
        !archive || receiptCanonical_(archive.record)!==receiptCanonical_(record) ||
@@ -346,7 +348,7 @@ function receiptHostedBootstrap(command) {
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(response.getResponseCode()!==200)throw Error('hosted_bootstrap_readback_unknown');
     const text=response.getContentText();
-    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('hosted_bootstrap_readback_changed');
+    if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('hosted_bootstrap_readback_changed');
     const root=receiptStorageDecodeRoot_(text),state=root.receipt_hosted_v1;
     if(root.manifest?.owner_email!==c.owner_email || !state || state.schema!=='receipt_hosted_v1' ||
        state.enabled!==true || state.financial_write_enabled!==false || state.stopped!==false ||
@@ -388,7 +390,7 @@ function receiptHostedReconcileValidation(command) {
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(reply.getResponseCode()!==200)throw Error('validation_reconcile_archive_unknown');
     const text=reply.getContentText();
-    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('validation_reconcile_archive_changed');
+    if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('validation_reconcile_archive_changed');
     const root=receiptStorageDecodeRoot_(text),archive=root.receipt_validation_reconciliation_history?.[key],state=root.receipt_hosted_v1;
     const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),entry=purposeReviewCase_(record.entry),rid=entry.request_id;
     if(root.manifest?.owner_email!==c.owner_email || root.manifest?.folder_id!==c.folder_id ||
@@ -478,7 +480,7 @@ function receiptHostedPostValidated(command) {
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(response.getResponseCode()!==200)throw Error('manual_post_native_unknown');
     const text=response.getContentText();
-    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('manual_post_native_changed');
+    if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('manual_post_native_changed');
     const root=receiptStorageDecodeRoot_(text),state=root.receipt_hosted_v1,request=state?.requests?.[command.request_id];
     receiptHostedTrace_(action,'read_native_done');
     if(root.manifest?.owner_email!==c.owner_email || root.manifest?.folder_id!==c.folder_id ||
@@ -568,7 +570,7 @@ function receiptHostedPostColumnPDF_(command) {
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(reply.getResponseCode()!==200)throw Error('pdf_post_native_unknown');
     const text=reply.getContentText();
-    if(text.length>1000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('pdf_post_native_changed');
+    if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('pdf_post_native_changed');
     const root=receiptStorageDecodeRoot_(text),state=root.receipt_hosted_v1,request=state?.requests?.[command.request_id];
     receiptHostedTrace_(action,'read_native_done');
     if(root.manifest?.owner_email!==c.owner_email ||

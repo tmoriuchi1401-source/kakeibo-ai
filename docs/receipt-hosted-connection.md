@@ -311,3 +311,22 @@ that must remain in the inbox without being read or registered again. Preserve
 their existing purchase IDs and unresolved original-version/privacy conditions.
 Code presence is not approval to set the variable or enable receipt finance
 or schedules. No Script deployment, new UI, writer or authentication is needed.
+
+
+### Bounded native Root capacity
+
+The existing lossless storage format and logical histories are unchanged. The
+Python store and existing Script readers share a physical ceiling of 2,000,000
+UTF-16 code units; corrupt, oversized and ambiguous documents still stop before
+write. Fragment, decompressed-record, count, ownership, privacy and financial
+checks retain their existing bounds. No history is removed to make room.
+
+This is a bounded resource adjustment under the owner's comprehensive Goal
+authorization, not a new posting authority. Even a worst-case UTF-8 encoding is
+at most 6 MB, below the documented 50 MB URL Fetch response ceiling; the existing
+six-minute Script runtime remains enforced. See Google's
+[Apps Script quotas](https://developers.google.com/apps-script/guides/services/quotas).
+
+Deploy the matching Hosted/Review readers and independently verify all existing
+sources, deployment, binding and authority before allowing a Root beyond the old
+ceiling. Keep the original limit on unrelated column-cutover archives.
