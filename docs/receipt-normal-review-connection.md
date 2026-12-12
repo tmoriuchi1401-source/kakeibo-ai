@@ -310,3 +310,6 @@ Script、UI、認証、税計算、writer、設定を新設しない。このコ
 通常のRoot金融権限・共通親・Scriptのwriting/finish、原本検証とnative intentを各書込みで検査する。
 過去の金融OFF固定承認は0支出行の新planを受け入れず、旧snapshot・planはそのまま読む。
 UNKNOWN・部分反映では再送せず、商品情報の保持とiPhone表示の実受入れを区別する。
+
+PDFで許容済みの未印字数量はnullのまま保持する。既存native validatorの成功と強い購入照合を
+必要とし、既存購入が無い場合は新規支出へfallbackしない。通常レシートの数量検証は保持する。

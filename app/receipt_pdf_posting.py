@@ -118,7 +118,7 @@ def check_bundle(plan):
     require(type(plan) is dict and set(plan)=={'schema','entry','snapshot','page_key','unit_id','unit_digest','page','native_plan',
         'native_snapshot','confirmation','categories','before_registry_digest','before_ledger_digest','registry_binding_digest','source_binding_digest',
         'before_financial_digest','before_financial_metadata_digest','review_binding','digest'}
-        and plan['schema'] in {BUNDLE,LINK_BUNDLE} and (plan['schema']==LINK_BUNDLE)==('purchase_link' in plan['native_plan']) and plan['digest']==digest({k:v for k,v in plan.items() if k!='digest'}))
+        and type(plan['native_plan']) is dict and plan['schema'] in {BUNDLE,LINK_BUNDLE} and (plan['schema']==LINK_BUNDLE)==('purchase_link' in plan['native_plan']) and plan['digest']==digest({k:v for k,v in plan.items() if k!='digest'}))
     entry=p.check_case(plan['entry']);p.validate_snapshot(plan['snapshot'],entry)
     receiver=plan['review_binding']
     require(type(receiver) is dict and set(receiver)=={'script_id','deployment_id','owner_email','spreadsheet_id','folder_id'}

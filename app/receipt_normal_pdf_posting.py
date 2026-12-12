@@ -45,7 +45,7 @@ def link_existing_unit(runtime,runner,key,uid,original):
     from .pdf_review_fields import original_uri
     from .receipt_item_review import fields,evaluate
     from .receipt_purchase_link import existing_purchase,MODE
-    from .models import ReceiptResult
+    from .receipt_plan.models import ReceiptResult
     from uuid import uuid4
     normal_context(runtime);require(not has_unit_review(runtime,uid))
     record=runner.store.load()['pages'][key];page=record['page'];unit=record['units'][uid]
@@ -65,7 +65,7 @@ def link_existing_unit(runtime,runner,key,uid,original):
     if existing_purchase(runner.db,parsed)is None:return None
     if runner.written>=runner.unit_limit:return dict(status='unit_limit',write=0)
     source=dict(original,source_id=ledger_source_id(uid),classification='normal',transaction_kind='purchase')
-    uri=original_uri(original['source_id'],page['page_number']);plan=runtime.writer.prepare(parsed,source,uri,receipt_uri=uri)
+    uri=original_uri(original['source_id'],page['page_number']);plan=runtime.writer.prepare(parsed,source,uri,receipt_uri=uri,pdf_purchase_only=True)
     # The existing writer uses tuple row pairs; the native registry persists
     # JSON arrays. Pin the exact wire representation before reserving it.
     plan=json.loads(json.dumps(plan,ensure_ascii=False))
@@ -76,7 +76,7 @@ def link_existing_unit(runtime,runner,key,uid,original):
 
 def prepare_registered_link(runtime,parsed,uid,page,stamp,original):
     """Same native purchase planner, with the registered Unit's stable stamp."""
-    from .models import ReceiptResult
+    from .receipt_plan.models import ReceiptResult
     from .receipt_hosted_writer import NativeReceiptWriter
     from .pdf_intake_runner import ledger_source_id
     from .pdf_review_fields import original_uri
@@ -87,7 +87,7 @@ def prepare_registered_link(runtime,parsed,uid,page,stamp,original):
     writer=NativeReceiptWriter(runtime.writer.db,runtime.writer.authority,
         clock=lambda:stamp,readers=runtime.writer.readers)
     uri=original_uri(original['source_id'],page['page_number'])
-    plan=json.loads(json.dumps(writer.prepare(ReceiptResult.model_validate(parsed),source,uri,receipt_uri=uri),ensure_ascii=False))
+    plan=json.loads(json.dumps(writer.prepare(ReceiptResult.model_validate(parsed),source,uri,receipt_uri=uri,pdf_purchase_only=True),ensure_ascii=False))
     if plan.get('mode')!=MODE:return None
     operations=[dict(table=title,rows=[row for t,row in plan['rows'] if t==title])
         for title in ('レシート','支出明細','取込データ')]

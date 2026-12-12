@@ -17,7 +17,7 @@ from test_receipt_pdf_review import PDF_RAW
 from test_receipt_pdf_posting import financial
 
 
-def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None):
+def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None,blank_quantities=False,native_unprinted_quantities=False):
     if shared:
         runtime,_,ai,old,accounting,_,parent,service,_,db,_,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     else:
@@ -27,6 +27,15 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=No
         runtime.owner.store.transport.binding=SimpleNamespace(file_id='existing-owned-synthetic-native')
     service.read_categories=db.categories
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
+    if native_unprinted_quantities:
+        from app.receipt_item_review import prepare,card
+        registry=service.store.load();unit=next(r['units'][uid] for r in registry['pages'].values() if uid in r['units'])
+        legacy=deepcopy(unit['candidate']['record']['legacy'])
+        for item in legacy['parsed']['items']:item['quantity']=None
+        legacy.pop('candidate_digest');legacy['candidate_digest']=digest(legacy)
+        unit['candidate']['record']=prepare(legacy,db.categories())
+        unit['candidate']['view']=card(unit['candidate']['record'],categories=db.categories())
+        registry['generation']+=1;service.store.save(registry)
     entry=make_pdf_case(service,'pdf_accounting',uid)
     bridge=ColumnScriptReview();bridge.state['config']=old.state['config'];bridge.bootstrap_transport=runtime.owner.store.transport;bridge.flags=flags
     config=json.loads(bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config.update(old.state['config'])
@@ -38,7 +47,14 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=No
     else:
         from app.receipt_purpose_owner import stage
         stage(runtime,entry,ordinary_question=True)
-    bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100,**(inputs or {})))
+    items={}
+    if blank_quantities:
+        from app.receipt_pdf_items import project
+        unit=next(r['units'][uid] for r in service.store.load()['pages'].values() if uid in r['units'])
+        cells=project(uid,unit)['cells']
+        items={i:cells[i*9:i*9+9] for i in range(count)}
+        for row in items.values():row[1]=''
+    bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100,**(inputs or {})),items)
     from app import receipt_review_layout as layout
     col=bridge.state['column_grid'][0].index(entry['case_id'])
     for logical,value in ((4,count*100),(5,0)):
@@ -222,11 +238,11 @@ def test_unknown_finish_never_emits_a_success_to_projection(monkeypatch):
     assert len(db.writes)==3;progress.assert_not_called()
 
 
-def registered_purchase(monkeypatch,*,payment='au PAY'):
-    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,inputs=dict(payment=payment))
-    expense=['existing-purchase',entry['draft']['date'],entry['draft']['merchant'],'Preserved product',400,
+def registered_purchase(monkeypatch,*,payment='au PAY',blank_quantities=False,native_unprinted_quantities=False):
+    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,shared=not native_unprinted_quantities,inputs=dict(payment=payment),blank_quantities=blank_quantities,native_unprinted_quantities=native_unprinted_quantities)
+    expense=['existing-purchase',entry['draft']['date'],entry['draft']['merchant'],'Preserved product',entry['draft']['amount'],
         '食費','食料品','au PAY','au PAY','','aupay:existing-purchase','Preserved memo','active']
-    imported=[expense[10],'old timestamp','au PAY','old-import-source',expense[1],expense[2],400,'au PAY',
+    imported=[expense[10],'old timestamp','au PAY','old-import-source',expense[1],expense[2],expense[4],'au PAY',
         'auto_expense',expense[0],'old hash','Purchase']
     db.data['支出明細'].append(expense);db.data['取込データ'].append(imported)
     db.get=lambda region:[] if region=="'店舗'!A2:C" else db.get_raw(region)
@@ -313,3 +329,39 @@ def test_registered_link_checks_owner_source_and_UI_after_each_side_effect(monke
     before=deepcopy(db.data);writes=deepcopy(db.writes);root=runtime.owner.store.transport.read()
     with pytest.raises(StateError):runtime.register(entry['request_id'])
     assert db.data==before and db.writes==writes and root==runtime.owner.store.transport.read()
+
+
+def test_native_unprinted_quantities_are_retained_in_zero_expense_registered_link(monkeypatch):
+    runtime,_,entry,service,db,_,_,_=registered_purchase(monkeypatch,native_unprinted_quantities=True)
+    old=deepcopy(db.data['支出明細'])
+    result=runtime.register(entry['request_id'])
+    assert result['state']=='記帳済み' and result['financial_write_count']==2
+    assert db.data['支出明細']==old and len(db.writes)==2
+    intent=runtime.owner.read()['requests'][entry['request_id']]['posting']
+    plan=intent['plan']['native_plan']['purchase_link']
+    assert plan['native_pdf_purchase']is True and all(i['quantity']is None for i in plan['parsed']['items'])
+    assert all(i.get('quantity')is None for i in intent['plan']['native_snapshot']['items'])
+
+
+@pytest.mark.parametrize('change',['no_purchase','not_pdf','not_unit','not_page_uri'])
+def test_native_quantity_model_cannot_grant_new_expense_fallback(monkeypatch,change):
+    runtime,_,_,_,db,_,_,_=registered_purchase(monkeypatch)
+    from app.receipt_plan.models import ReceiptResult
+    parsed=ReceiptResult(date=db.data['支出明細'][0][1],merchant=db.data['支出明細'][0][2],total=400,payment_method='au PAY',
+        items=[dict(name='Synthetic product',quantity=None,amount=400,major_category='食費',minor_category='食料品')])
+    source=dict(source_id='pdf-receipt-'+'a'*64,version='1',sha256='b'*64,mime_type='application/pdf',classification='normal',transaction_kind='purchase')
+    uri='https://drive.google.com/file/d/approved-pdf-source/view#page=1'
+    if change=='no_purchase':db.data['支出明細']=[];db.data['取込データ']=[]
+    if change=='not_pdf':source['mime_type']='image/png'
+    if change=='not_unit':source['source_id']='ordinary-source-id'
+    if change=='not_page_uri':uri='https://drive.google.com/file/d/approved-pdf-source/view'
+    with pytest.raises(StateError):runtime.writer.prepare(parsed,source,uri,receipt_uri=uri,pdf_purchase_only=True)
+    assert db.writes==[]
+
+
+def test_clearing_known_quantities_is_still_a_normal_validation_hold(monkeypatch):
+    runtime,_,entry,service,db,_,_,_=registered_purchase(monkeypatch,blank_quantities=True)
+    registry=deepcopy(service.store.load());before=deepcopy(db.data)
+    result=runtime.register(entry['request_id'])
+    assert result['state']=='保留' and result['issues'] and result['financial_write_count']==0
+    assert db.data==before and service.store.load()==registry and db.writes==[]
