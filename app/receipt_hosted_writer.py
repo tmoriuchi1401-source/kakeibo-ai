@@ -114,6 +114,25 @@ class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
             raise StateError('receipt_review_parent_not_ready')
 
 
+def native_pdf_purchase(parsed, source, receipt_uri, categories):
+    """Existing native validation only for a PDF link that adds no expense."""
+    import re,math
+    from .receipt_plan.models import ReceiptResult
+    from .receipt_plan.validation import validate_receipt_result as validate_native
+    if (type(parsed) is not ReceiptResult or parsed.transaction_kind!='purchase' or not parsed.merchant.strip()
+            or not validate_native(parsed,categories)[0]
+            or any(i.quantity is not None and not math.isfinite(i.quantity) for i in parsed.items)
+            or not re.fullmatch(r'pdf-receipt-[a-f0-9]{64}',source.get('source_id',''))
+            or source.get('mime_type')!='application/pdf' or source.get('classification')!='normal'
+            or source.get('transaction_kind')!='purchase' or type(receipt_uri)is not str
+            or not re.fullmatch(r'https://drive\.google\.com/file/d/[A-Za-z0-9_-]{10,150}/view#page=[1-9][0-9]*',receipt_uri)):
+        raise StateError('receipt_native_validation_failed')
+
+
+def mark_native_pdf_purchase(plan):
+    plan['native_pdf_purchase']=True;plan.pop('digest');plan['digest']=digest(plan);return plan
+
+
 class NativeReceiptWriter:
     def __init__(self, db, authority, *, clock, readers=None):
         self.db, self.authority, self.clock = db, authority, clock
@@ -125,10 +144,14 @@ class NativeReceiptWriter:
         from .receipt_legacy_posting import prepare_manual
         return prepare_manual(self.db, self.readers, entry, snapshot, stamp=self.clock())
 
-    def prepare(self, parsed, source, link, *, legacy=None,receipt_uri=None):
+    def prepare(self, parsed, source, link, *, legacy=None,receipt_uri=None,pdf_purchase_only=False):
         self.authority.check()
         categories = self.db.categories()
-        if parsed.transaction_kind != 'purchase' or not validate_receipt_result(parsed, categories)[0]:
+        if type(pdf_purchase_only)is not bool:raise StateError('receipt_native_validation_failed')
+        if pdf_purchase_only:
+            if legacy is not None:raise StateError('receipt_native_validation_failed')
+            native_pdf_purchase(parsed,source,receipt_uri,categories)
+        elif parsed.transaction_kind != 'purchase' or not validate_receipt_result(parsed, categories)[0]:
             raise StateError('receipt_native_validation_failed')
         if legacy is not None:
             from .receipt_legacy_posting import prepare
@@ -136,7 +159,9 @@ class NativeReceiptWriter:
         from . import receipt_purchase_link as purchase_link
         payment = purchase_link.check(self.db, source, parsed)
         if payment is not None:
-            return purchase_link.prepare(self.db, self.readers, parsed, source, payment, stamp=self.clock(),receipt_uri=receipt_uri)
+            planned=purchase_link.prepare(self.db, self.readers, parsed, source, payment, stamp=self.clock(),receipt_uri=receipt_uri)
+            return mark_native_pdf_purchase(planned) if pdf_purchase_only else planned
+        if pdf_purchase_only:raise StateError('receipt_purchase_link_owner_required')
         before = read_ledger(self.readers)
         stamp = self.clock()
         planning = PlanningDB(categories)
@@ -225,10 +250,18 @@ class NativeReceiptWriter:
         from .models import ReceiptResult
         if self.reconcile(plan)[0] != 'not_written':
             raise StateError('receipt_native_reconciliation_required')
-        parsed = ReceiptResult.model_validate(plan['parsed'])
         categories = list(map(tuple, self.db.categories()))
+        native_link='native_pdf_purchase' in plan
+        if native_link:
+            from .receipt_plan.models import ReceiptResult as NativeResult
+            from .receipt_purchase_link import MODE
+            if plan['native_pdf_purchase'] is not True or plan.get('mode')!=MODE:
+                raise StateError('receipt_native_validation_failed')
+            parsed=NativeResult.model_validate(plan['parsed'])
+            native_pdf_purchase(parsed,plan['source'],plan.get('receipt_uri'),categories)
+        else:parsed=ReceiptResult.model_validate(plan['parsed'])
         if (categories != [tuple(c) for c in plan['categories']]
-                or not validate_receipt_result(parsed, categories)[0]):
+                or not native_link and not validate_receipt_result(parsed, categories)[0]):
             raise StateError('receipt_native_categories_changed')
         from . import receipt_purchase_link as purchase_link
         linked = plan.get('mode') == purchase_link.MODE
@@ -237,6 +270,7 @@ class NativeReceiptWriter:
             if payment is None:
                 raise StateError('receipt_purchase_link_owner_required')
             fresh = purchase_link.prepare(self.db, self.readers, parsed, plan['source'], payment, stamp=plan['stamp'],receipt_uri=plan.get('receipt_uri'))
+            if native_link:fresh=mark_native_pdf_purchase(fresh)
         elif 'manual_entry' in plan or 'manual_snapshot' in plan:
             if not {'manual_entry', 'manual_snapshot'} <= plan.keys():
                 raise StateError('receipt_legacy_plan_changed')

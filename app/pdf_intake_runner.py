@@ -408,6 +408,9 @@ class PageIntake:
         validation=evaluate(candidate['record'],current,categories,confirmation=proof)
         if validation['status']!='ready_to_confirm':
             raise StateError('pdf_intake_confirmation_plan_changed')
+        if 'purchase_link' in bundle['native_plan']:
+            from .receipt_normal_pdf_posting import post_registered_link
+            return post_registered_link(execution,self,key,uid,record,validation)
         expected=plan(validation['parsed'],uid,record['page'],categories,candidate['prepared_at'])
         execution.authorize(self,key,uid,record,expected)
         return self._post(key,uid,record,validation,categories,expected,apply=apply,registered=execution)

@@ -72,3 +72,21 @@ def test_changed_authority_or_native_identity_never_gains_a_second_write(monkeyp
         assert db.calls==1 and runner.store.load()['pages'][key]['units'][uid]['intent']['status']=='claimed'
         with pytest.raises(StateError):link_existing_unit(runtime,runner,key,uid,original)
         assert db.calls==1
+
+
+def test_unprinted_quantity_uses_existing_native_validation_without_new_expense(monkeypatch):
+    from app.receipt_item_review import prepare,card
+    from app.page_receipt_model import digest
+    runtime,runner,key,uid,db,ai,original=fixture(monkeypatch)
+    registry=runner.store.load();unit=registry['pages'][key]['units'][uid]
+    legacy=deepcopy(unit['candidate']['record']['legacy'])
+    for item in legacy['parsed']['items']:item['quantity']=None
+    legacy.pop('candidate_digest');legacy['candidate_digest']=digest(legacy)
+    record=prepare(legacy,db.categories());unit['candidate']['record']=record
+    unit['candidate']['view']=card(record,categories=db.categories());registry['generation']+=1;runner.store.save(registry)
+    before=deepcopy(db.rows['支出明細'])
+    result=link_existing_unit(runtime,runner,key,uid,original)
+    saved=runner.store.load()['pages'][key]['units'][uid]
+    assert result['spending_delta']==0 and result['linked_existing'] and db.calls==2
+    assert db.rows['支出明細']==before and all(i['quantity']is None for i in saved['intent']['plan']['parsed']['items'])
+    assert saved['intent']['plan']['native_pdf_purchase']is True and ai.analyze_receipt.call_count==0
