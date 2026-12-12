@@ -125,7 +125,7 @@ class NativeReceiptWriter:
         from .receipt_legacy_posting import prepare_manual
         return prepare_manual(self.db, self.readers, entry, snapshot, stamp=self.clock())
 
-    def prepare(self, parsed, source, link, *, legacy=None):
+    def prepare(self, parsed, source, link, *, legacy=None,receipt_uri=None):
         self.authority.check()
         categories = self.db.categories()
         if parsed.transaction_kind != 'purchase' or not validate_receipt_result(parsed, categories)[0]:
@@ -136,7 +136,7 @@ class NativeReceiptWriter:
         from . import receipt_purchase_link as purchase_link
         payment = purchase_link.check(self.db, source, parsed)
         if payment is not None:
-            return purchase_link.prepare(self.db, self.readers, parsed, source, payment, stamp=self.clock())
+            return purchase_link.prepare(self.db, self.readers, parsed, source, payment, stamp=self.clock(),receipt_uri=receipt_uri)
         before = read_ledger(self.readers)
         stamp = self.clock()
         planning = PlanningDB(categories)
@@ -236,7 +236,7 @@ class NativeReceiptWriter:
             payment = purchase_link.check(self.db, plan['source'], parsed)
             if payment is None:
                 raise StateError('receipt_purchase_link_owner_required')
-            fresh = purchase_link.prepare(self.db, self.readers, parsed, plan['source'], payment, stamp=plan['stamp'])
+            fresh = purchase_link.prepare(self.db, self.readers, parsed, plan['source'], payment, stamp=plan['stamp'],receipt_uri=plan.get('receipt_uri'))
         elif 'manual_entry' in plan or 'manual_snapshot' in plan:
             if not {'manual_entry', 'manual_snapshot'} <= plan.keys():
                 raise StateError('receipt_legacy_plan_changed')

@@ -28,11 +28,11 @@ class DB:
         if len(self.writes)==self.fail_after:raise TimeoutError()
 
 
-def rig(kind='normal',item_count=None):
+def rig(kind='normal',item_count=None,*,payment=''):
     value=page(classification=kind,source_id='newPDFSourceFile01')
     store=RegistryStore(Memory(),'anchor');key=store.register(value);db=DB()
     p=PageUnit.model_validate(value)
-    result={'date':'2026-10-07','merchant':'synthetic店','total':730,'payment_method':'','transaction_kind':'purchase','note':'',
+    result={'date':'2026-10-07','merchant':'synthetic店','total':730,'payment_method':payment,'transaction_kind':'purchase','note':'',
             'items':[{'name':'牛乳','quantity':1,'amount':250,'major_category':'食費','minor_category':'食料品','note':'','confidence':.99},
                      {'name':'洗剤','quantity':1,'amount':480,'major_category':'日用品','minor_category':'洗剤','note':'','confidence':.99}]}
     if item_count is not None:
@@ -45,7 +45,8 @@ def rig(kind='normal',item_count=None):
     manifest.update(source=p.source.model_dump(),page_number=p.page_number,stable_page_identity=p.stable_page_identity,
                     units=[{k:u[k] for k in ('receipt_unit_id','receipt_index','parent_page_identity','bbox','accounting_status')}
                            for u in extracted['units']])
-    draft=drafts_for_page(p,manifest,reading,reading,categories=CATEGORIES)[0]
+    draft=drafts_for_page(p,manifest,reading,reading,categories=CATEGORIES,
+        unit_texts={u['receipt_index']:payment for u in manifest['units']} if payment else None)[0]
     record=prepare(draft,CATEGORIES);uid=draft['identity']['receipt_unit_id']
     current=store.load();current['pages'][key]['units'][uid]={'status':'units_observed',
         'candidate':{'record':record,'view':card(record,categories=CATEGORIES),'manifest':manifest,'prepared_at':'2026-10-07 10:00:00'},

@@ -64,7 +64,7 @@ def check(db, source, parsed):
     return payment
 
 
-def prepare(db, readers, parsed, source, payment, *, stamp):
+def prepare(db, readers, parsed, source, payment, *, stamp,receipt_uri=None):
     from .receipt_legacy_posting import ConfirmationView, planner
     from .receipt_reimport_production import target_snapshot
     service = planner(ConfirmationView(db, readers))
@@ -83,5 +83,10 @@ def prepare(db, readers, parsed, source, payment, *, stamp):
                   steps=[dict(title=title, row=row, mode='append') for title, row in rows],
                   source=deepcopy(source), parsed=parsed.model_dump(), payment=payment,
                   categories=db.categories(), stamp=stamp, before_ledger_digest=digest(read_ledger(readers)))
+    if receipt_uri is not None:
+        import re
+        if type(receipt_uri)is not str or not re.fullmatch(r'https://drive\.google\.com/file/d/[A-Za-z0-9_-]{10,150}/view#page=[1-9][0-9]*',receipt_uri):
+            raise StateError('receipt_purchase_link_source_uri_invalid')
+        rows[0][1][5]=receipt_uri;result['receipt_uri']=receipt_uri
     result['digest'] = digest(result)
     return result

@@ -60,7 +60,8 @@ class UnifiedPDFProjection:
             entry=make_pdf_case(self.service,kind,key);source=entry['source']
             require(type(source) is dict and runtime.purpose_services._source_bindings(entry) is None)
             planned=[s for s in self.plans if s['source_id']==source['source_id']]
-            require(len(planned)==1 and all(source[k]==planned[0][k] for k in ('source_id','sha256','version','mime_type')))
+            from .receipt_source_identity import pdf_original
+            require(len(planned)==1 and source==pdf_original(runtime.owner.store.value,planned[0]))
             pages=[r for r in native['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
             require(len(pages)==planned[0]['page_count'] and all(
                 r['status'] not in {'analysis_started','privacy_observation_changed'} for r in pages))

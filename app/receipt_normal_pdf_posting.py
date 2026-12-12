@@ -12,6 +12,7 @@ from . import receipt_pdf_posting as native_posting
 
 SCHEMA='receipt-normal-pdf-posting-intent-v1'
 SCOPE='receipt-normal-pdf-owner-scope-v1'
+AUTOMATIC_LINK='receipt-native-pdf-purchase-link-v1'
 
 
 def require(value):
@@ -31,6 +32,70 @@ def normal_context(runtime):
         and runtime.writer.db.sid==runtime.owner.store.spreadsheet_id)
     runtime.writer.authority.check()
     require(runtime.owner.store.transport.read()==runtime.owner.store.payload)
+
+
+def has_unit_review(runtime,uid):
+    return any(r.get('native_ref',{}).get('key')==uid
+        for r in runtime.owner.store.value['receipt_hosted_v1']['requests'].values())
+
+
+def link_existing_unit(runtime,runner,key,uid,original):
+    """Untouched native Unit -> existing purchase planner/writer, spending +0."""
+    from .pdf_intake_runner import ledger_source_id
+    from .pdf_review_fields import original_uri
+    from .receipt_item_review import fields,evaluate
+    from .receipt_purchase_link import existing_purchase,MODE
+    from .models import ReceiptResult
+    from uuid import uuid4
+    normal_context(runtime);require(not has_unit_review(runtime,uid))
+    record=runner.store.load()['pages'][key];page=record['page'];unit=record['units'][uid]
+    if unit['intent']is not None:raise StateError('pdf_registered_reconciliation_required')
+    require(page['automatic_classification']=='normal'and page['observation_complete']and not page['clearly_sensitive']
+        and record['status']not in {'analysis_started','privacy_observation_changed'}and unit['intent']is None
+        and unit['posting_authority']is None and not unit['candidate'].get('ui_projected')
+        and not unit['candidate'].get('posting')and not unit['candidate'].get('confirmation_journal'))
+    candidate=unit['candidate'];identity=candidate['record']['legacy']['identity'];manifest=candidate['manifest']
+    require(identity['receipt_unit_id']==uid and manifest['page_key']==key and manifest['source']==page['source']
+        and identity['source_file_id']==original['source_id']==page['source']['source_file_id']
+        and identity['source_content_hash']==original['sha256']==page['source']['source_content_hash']
+        and identity['page_number']==page['page_number']and identity['stable_page_identity']==page['stable_page_identity'])
+    validation=evaluate(candidate['record'],fields(candidate['record']),runner.db.categories())
+    if validation['status']!='ready_to_confirm':return None
+    parsed=ReceiptResult.model_validate(validation['parsed'])
+    if existing_purchase(runner.db,parsed)is None:return None
+    if runner.written>=runner.unit_limit:return dict(status='unit_limit',write=0)
+    source=dict(original,source_id=ledger_source_id(uid),classification='normal',transaction_kind='purchase')
+    uri=original_uri(original['source_id'],page['page_number']);plan=runtime.writer.prepare(parsed,source,uri,receipt_uri=uri)
+    # The existing writer uses tuple row pairs; the native registry persists
+    # JSON arrays. Pin the exact wire representation before reserving it.
+    plan=json.loads(json.dumps(plan,ensure_ascii=False))
+    require(plan.get('mode')==MODE and [t for t,row in plan['rows']]==['レシート','取込データ']
+        and plan['rows'][0][1][5]==uri and plan['parsed']==validation['parsed'])
+    runner.gate().authorize(page);runtime._fresh(original);normal_context(runtime)
+    latest=runner.store.load();require(latest['pages'][key]==record)
+    intent=dict(schema=AUTOMATIC_LINK,request_id=str(uuid4()),source=deepcopy(original),unit_id=uid,candidate_digest=candidate['record']['digest'],
+        plan=plan,status='claimed',claimed_at=runner.clock(),posting_binding=None)
+    latest['pages'][key]['units'][uid]['intent']=deepcopy(intent);latest['generation']+=1
+    try:runner.store.save(latest)
+    except Exception:raise StateError('pdf_registered_reconciliation_required')from None
+    runner.written+=1
+    claimed=deepcopy(latest['pages'][key])
+    def guard(current_plan):
+        normal_context(runtime);runtime._fresh(original)
+        require(current_plan==plan and runner.store.load()['pages'][key]==claimed)
+        runner.gate().authorize(page)
+    try:
+        result=runtime.writer.apply(plan,verify_intent=guard);guard(plan)
+        require(result['exact_readback']is True and result['write_count']==2
+            and result['spending_delta']==result['additional_expense_rows']==0
+            and runtime.writer.reconcile(plan)[0]=='written')
+        latest=runner.store.load();require(latest['pages'][key]==claimed)
+        saved=latest['pages'][key]['units'][uid];saved['status']='reconciled_existing';saved['intent']['status']='complete'
+        saved['readback']=dict(result,receipt_id='R-'+source['source_id'],import_id='receipt:'+source['source_id'],verified_at=runner.clock())
+        latest['generation']+=1;runner.store.save(latest)
+        require(runner.store.load()==latest);normal_context(runtime);runtime._fresh(original)
+    except Exception:raise StateError('pdf_registered_reconciliation_required')from None
+    return dict(status='imported',write=1,linked_existing=True,spending_delta=0,items=len(parsed.items),total=parsed.total)
 
 
 def source_fingerprint(runtime,entry):

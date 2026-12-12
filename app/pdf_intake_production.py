@@ -209,6 +209,7 @@ class Projection:
 def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
     if unified_runtime is not None:
         state=unified_runtime.owner.read()
+        from .receipt_normal_pdf_posting import has_unit_review
         if (apply is not True or type(financial_write) is not bool
                 or financial_write is not (unified_runtime.native_apply and state['financial_write_enabled'])):
             raise StateError('receipt_scan_pdf_review_changed')
@@ -232,6 +233,12 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
     offset=(int(time())//10800)%len(pending) if pending else 0
     selected=set((pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
     for source in plans:
+        from .receipt_source_identity import pdf_original
+        original=pdf_original(unified_runtime.owner.store.value,source)if unified_runtime is not None else None
+        def source_guard(page):
+            if (page['source']['source_file_id']!=original['source_id'] or page['source']['source_content_hash']!=original['sha256']
+                    or page['source']['page_count']!=source['page_count']):raise StateError('pdf_intake_source_changed')
+            unified_runtime.writer.authority.check();unified_runtime._fresh(original)
         # The scanner plan is NOT permission. Runtime rereads registry and source.
         try:
             raw=context.source(source['source_id'])
@@ -250,7 +257,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 counts['deferred']=counts.get('deferred',0)+1;continue
             try:
                 if new_analysis:analyzed+=1
-                result=runner.analyze(key)
+                result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
                 if not context.store.load()['pages'][key]['units']:
                     counts['needs_review']+=1
                     if apply:projection.pending(key)
@@ -269,7 +276,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                         # Retained native completion is not a new registration
                         # or a reason to replay the old projection's inputs.
                         outcome={'status':'terminal','write':0}
-                    elif unified_runtime is not None and unit['candidate'].get('ui_projected'):
+                    elif unified_runtime is not None and (unit['candidate'].get('ui_projected')or has_unit_review(unified_runtime,uid)):
                         # Legacy input/confirmation belongs to its native owner.
                         # Display its native hold; never read/adopt old UI cells.
                         outcome={'status':'posting_authority_required','write':0}
@@ -287,15 +294,19 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                                 if (current['financial_write_enabled'] is not True or unified_runtime.native_apply is not True
                                         or unified_runtime.owner.store.transport.read()!=unified_runtime.owner.store.payload):
                                     raise StateError('receipt_hosted_unknown_no_retry')
-                                unified_runtime._fresh(source)
+                                unified_runtime._fresh(original)
                             execution_guard()
-                            outcome=runner.post_normal(key,uid,apply=True,execution_guard=execution_guard)
+                            from .receipt_normal_pdf_posting import link_existing_unit
+                            outcome=link_existing_unit(unified_runtime,runner,key,uid,original)
+                            if outcome is None:outcome=runner.post_normal(key,uid,apply=True,execution_guard=execution_guard)
                         else:outcome=runner.post_normal(key,uid,apply=apply and financial_write)
                     if (unified_runtime is not None and financial_write
                             and (outcome.get('retry_allowed') is False or outcome.get('write_outcome')=='unknown')):
                         raise StateError('pdf_registered_reconciliation_required')
                     status=outcome['status']
-                    if status=='imported':counts['written']+=1;projection.hide(key,uid)
+                    if status=='imported':
+                        counts['written']+=1;projection.hide(key,uid)
+                        if outcome.get('linked_existing'):counts['linked_existing']=counts.get('linked_existing',0)+1
                     elif status in {'complete','terminal'}:
                         counts['unchanged']+=1
                         if apply and context.store.load()['pages'][key]['units'][uid]['status'] in TERMINAL:projection.hide(key,uid)

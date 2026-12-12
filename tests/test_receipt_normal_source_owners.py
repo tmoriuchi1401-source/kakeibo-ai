@@ -82,3 +82,24 @@ def test_real_script_known_shared_intake_uses_full_baseline_keeps_unknown_and_ha
     assert port.lookup_case(entry['case_id'],entry['request_id'])==entry and port.pending()==[]
     assert port.state['requests']==old_ui[1] and runtime.owner.store.value['receipt_source_identity_baselines_v1'][digest(source)]['source']['classification']=='unknown'
     assert db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['none','metadata_version','race','permission','content','folder'])
+def test_native_pdf_resolver_reuses_only_pinned_existing_family_baseline(monkeypatch,change):
+    runtime,*_=rig(monkeypatch);root,source,b=prepare(runtime)
+    root=identity.add_baseline(root,b);root[identity.OWNER_POLICY]=identity.proposed_owner_policy(root);before=deepcopy(root)
+    native=dict(source_file_id=source['source_id'],source_content_hash=source['sha256'],page_count=3)
+    observed=deepcopy(b['service_account']);basic_keys=('id','mimeType','parents','version','trashed','size','sha256Checksum','owners')
+    pins={}
+    if change=='race':identity.normal_pdf_source(root,native,{k:observed[k]for k in basic_keys},[observed]*2,pins)
+    if change in {'race','metadata_version'}:observed['version']='2'
+    if change=='permission':next(p for p in observed['permissions']if p['emailAddress']==root['manifest']['owner_email'])['role']='reader'
+    if change=='content':observed['sha256Checksum']='f'*64
+    if change=='folder':observed['parents']=['different-normal-folder']
+    basic={k:observed[k]for k in basic_keys}
+    if change in {'none','metadata_version'}:
+        assert identity.normal_pdf_source(root,native,basic,[observed]*2,pins)==source
+        assert identity.pdf_original(root,dict(source,version='2'))==source  # No duplicate baseline or old-version rewrite.
+    else:
+        with pytest.raises(StateError):identity.normal_pdf_source(root,native,basic,[observed]*2,pins)
+    assert root==before

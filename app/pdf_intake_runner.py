@@ -48,7 +48,8 @@ def observe_source(raw, source_id, store, *, observer=observe_pdf, reuse_complet
         if old is not None:
             # Renderer/OCR jitter is not a new review or a permission migration.
             # Changed classification can only restrict; never silently upgrade.
-            if (observation.classification in {'medical','payroll'} and observation.classification!=old['automatic_classification']
+            if (observation.classification in {'medical','payroll','unknown'} and observation.classification!=old['automatic_classification']
+                    or not observation.observation_complete and old['observation_complete']
                     or observation.clearly_sensitive and not old['clearly_sensitive']):
                 latest=store.load()
                 if latest['pages'][page_key(old)]['status']!='privacy_observation_changed':
@@ -69,6 +70,18 @@ def ledger_source_id(unit_id):
     if not isinstance(unit_id,str) or not unit_id.startswith('page-receipt-v1:'):
         raise StateError('pdf_intake_unit_identity_invalid')
     return 'pdf-receipt-'+unit_id.split(':',1)[1]
+
+
+def whole_source_ai(store,page,*,reservation=None):
+    """A safe page never authorizes sending part of a mixed/UNKNOWN original."""
+    source=page['source'];records=[(k,r)for k,r in store.load()['pages'].items()if r['page']['source']['source_file_id']==source['source_file_id']]
+    if (len(records)!=source['page_count'] or {r['page']['page_number']for _,r in records}!=set(range(1,source['page_count']+1))
+            or any(r['page']['source']!=source or r['page']['automatic_classification']!='normal'
+                or not r['page']['observation_complete'] or r['page']['clearly_sensitive']
+                or r['page'].get('human_page_kind')in {'medical','payroll','unknown'}
+                or r['status']=='privacy_observation_changed'
+                or r['status']=='analysis_started'and (k,r)!=reservation for k,r in records)):
+        raise StateError('pdf_intake_whole_source_privacy_held')
 
 
 def plan(result, unit_id, page, categories, prepared_at):
@@ -179,7 +192,7 @@ class PageIntake:
         self.gate().authorize(page.model_dump())
         return self.store.load()['pages'][page_key(page.model_dump())]['authority']['single_page_ai']['state']['grants'][page_key(page.model_dump())]
 
-    def analyze(self,key):
+    def analyze(self,key,*,source_guard=None):
         from .page_receipt_readonly import ReadonlyPageReceipts
         from .page_receipt_ai import authorize_payload
         record=self.store.load()['pages'][key];page=record['page']
@@ -189,6 +202,9 @@ class PageIntake:
         if (record['status']=='privacy_observation_changed' or page['automatic_classification'] in {'medical','payroll'} or page['clearly_sensitive']
                 or not page['observation_complete']):
             return {'status':'medical_manual_pending' if page['automatic_classification']=='medical' else 'privacy_held','units':0}
+        if not record['analysis']:
+            whole_source_ai(self.store,page)
+            if source_guard is not None:source_guard(page)
         self.gate().authorize(page)
         if record['analysis']:
             # Keep approved human values and frozen identities; no silent reanalysis.
@@ -200,6 +216,12 @@ class PageIntake:
         record['status']='analysis_started'
         latest['pages'][key]=deepcopy(record);latest['generation']+=1;self.store.save(latest)
         def permission(p,png):
+            # Our own durable AI reservation is expected now. Every OTHER
+            # page and every original privacy observation must remain safe.
+            current=self.store.load();own=current['pages'][key]
+            if own!=record:raise StateError('pdf_intake_page_changed_during_analysis')
+            whole_source_ai(self.store,p.model_dump(),reservation=(key,record))
+            if source_guard is not None:source_guard(p.model_dump())
             self.gate().authorize(p.model_dump())
             return authorize_payload(p,png,current_page=lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),
                                      load_source=self.source,load_grant=self.grant)
@@ -392,6 +414,10 @@ class PageIntake:
     def recover(self,key,uid,record,*,apply):
         """Resolve a lost response by exact read-back; never repeat an append."""
         unit=record['units'][uid];intent=unit['intent'];page=record['page']
+        if intent.get('schema')=='receipt-native-pdf-purchase-link-v1':
+            # This typed plan belongs to the native writer. The old page-only
+            # readback cannot close or replay its financial attempt.
+            raise StateError('pdf_registered_reconciliation_required')
         if apply and intent.get('posting_origin')=='registered_owner_pdf_v1' and intent['status']!='complete':
             # Its owner result and financial parent may also be UNKNOWN. Old
             # automatic/manual recovery cannot independently close that fence.

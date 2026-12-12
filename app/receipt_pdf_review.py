@@ -15,7 +15,7 @@ from .pdf_intake_authority import validate_page
 
 
 class PDFReviews:
-    def __init__(self, store, read_metadata, config, *, shared_sources=None,read_categories=None):
+    def __init__(self, store, read_metadata, config, *, shared_sources=None,read_categories=None,normal_source=None):
         if type(store) is not RegistryStore:
             raise StateError('review_purpose_native_connection_unavailable')
         self.store, self.read_metadata, self.config = store, read_metadata, deepcopy(config)
@@ -24,6 +24,7 @@ class PDFReviews:
             raise StateError('review_purpose_native_connection_unavailable')
         self.shared_sources=shared_sources
         self.read_categories=read_categories
+        self.normal_source=normal_source
 
     def source(self, native_source, *, native_ref=None):
         """Fresh Google checksum, exact version and existing owner/location.
@@ -47,6 +48,9 @@ class PDFReviews:
             raise StateError('review_purpose_native_source_changed')
         if self.read_metadata(sid) != before:
             raise StateError('review_purpose_native_source_changed')
+        if (self.normal_source is not None and not (self.shared_sources is not None and self.shared_sources.contains_source(sid))):
+            original=self.normal_source(native_source,before)
+            if original is not None:return original
         if digest(before['owners'][0]['emailAddress']) != self.config['owner_digest']:
             # Existing Script registration requires its exact original owner.
             # A historical shared original is not thereby a changed original,

@@ -178,7 +178,17 @@ def pdf_runtime(monkeypatch):
     for k, record in native['pages'].items():
         if k != key: record['status'] = 'intentionally_skipped'
     native['generation'] += 1; service.store.save(native)
-    runner.analyze = Mock(side_effect=lambda k: dict(status='terminal' if k != key else 'units_observed'))
+    runner.analyze = Mock(side_effect=lambda k,**_: dict(status='terminal' if k != key else 'units_observed'))
+    from app.receipt_hosted_review import OwnerReviewPort
+    def post(url,**kwargs):
+        assert kwargs['json']['function']=='receiptHostedBackend'and kwargs['allow_redirects']is False
+        result=port.call(dict(action='hosted',command=kwargs['json']['parameters'][0]))
+        return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+            '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':result}))
+    binding=port.status()['binding']
+    runtime.review=OwnerReviewPort(SimpleNamespace(post=post),binding['script_id'],'synthetic-deployment-id')
+    runtime.writer.db.sid=runtime.owner.store.spreadsheet_id
+    port.calls.clear()
     from app import pdf_intake_production as production
     monkeypatch.setattr(production, 'Context', Mock(return_value=context))
     return runtime, ai, port, accounting, parent, service, db, key, uid, runner, plans
@@ -221,6 +231,16 @@ def test_normal_PDF_parent_change_between_appends_keeps_native_unknown_fence(mon
     with pytest.raises(StateError, match='reconciliation_required'):
         runner.post_normal(key, uid, apply=True, execution_guard=lambda: None)
     assert len(db.writes) == 1 and service.store.load() == before
+
+
+def test_existing_unregistered_pdf_case_keeps_its_native_ui_and_cannot_auto_post(monkeypatch):
+    from app.receipt_purpose_owner import make_pdf_case,stage
+    runtime,_,port,_,_,service,db,key,uid,_,plans=pdf_runtime(monkeypatch)
+    entry=make_pdf_case(service,'pdf_accounting',uid);stage(runtime,entry,ordinary_question=True)
+    old=deepcopy((runtime.owner.store.value,service.store.load(),port.state['column_grid']))
+    answer=runtime.process_multipage(None,plans,{})
+    assert answer['written']==0 and not db.writes
+    assert (runtime.owner.store.value,service.store.load(),port.state['column_grid'])==old
 
 
 @pytest.mark.parametrize('financial',[False,True])

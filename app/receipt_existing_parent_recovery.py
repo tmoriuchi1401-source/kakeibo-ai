@@ -16,6 +16,7 @@ from .receipt_parent_recovery import require,configuration,execution_guard,finan
 
 SCHEMA='receipt-existing-review-parent-reconciliation-v1'
 FENCED='receipt-fenced-intake-reconciliation-v1'
+DELIVERED='receipt-delivered-intake-completion-v1'
 HISTORY='receipt_existing_review_parent_reconciliation_history'
 OBSERVATIONS=('financial_sha256','financial_metadata_sha256','ui_sha256','sources_sha256','manual_sha256')
 FENCED_OBSERVATIONS=('financial_sha256','financial_metadata_sha256','ui_sha256','registry_sha256','source_identity_sha256','receiver_sha256')
@@ -109,7 +110,81 @@ def preflight(native,record):
         identity.admitted_owner(proposed,item['baseline']['owner'],item['owner_policy']['folder_id'])
 
 
-def reconcile(*,record,parent,binding,native,observe,guard,apply,operator,deliver=None):
+def delivered_preflight(native,record,completion):
+    """Reconstruct the exact old wire; never accept a partially known Root."""
+    from . import receipt_source_identity as identity
+    from .receipt_storage import decode_root
+    from .receipt_review_column_cutover import unpack_archive
+    validate_record(record)
+    require(record['schema']==FENCED and type(completion)is dict and set(completion)=={
+        'schema','native_sha256','ui_sha256','effect_proof_sha256','delivery_operator','evidence_reference'}
+        and completion['schema']==DELIVERED,'receipt_existing_recovery_record_invalid')
+    for key in ('native_sha256','ui_sha256','effect_proof_sha256','evidence_reference'):
+        require(type(completion[key])is str and re.fullmatch('[a-f0-9]{64}',completion[key]),'receipt_existing_recovery_record_invalid')
+    require(completion['evidence_reference']==digest(dict(record_digest=digest(record),
+        **{k:v for k,v in completion.items()if k!='evidence_reference'}))
+        and sha256(native.payload).hexdigest()==completion['native_sha256'],'receipt_existing_recovery_native_changed')
+    key=digest(record);archive=native.value.get(HISTORY,{}).get(key)
+    require(type(archive)is dict and set(archive)=={'schema','record_packed','original_parent_exact_b64',
+        'expected_parent_after_sha256','operator','financial_write_reached','automatic_resume','delivery_phase'}
+        and archive['schema']==FENCED and unpack_archive(archive['record_packed'])==record
+        and archive['delivery_phase']=='started'and archive['operator']==completion['delivery_operator']
+        and archive['financial_write_reached']is False and archive['automatic_resume']is False,'receipt_existing_recovery_unresolved')
+    # The first save changed no hosted record/request. Retain their original
+    # compressed wire bytes; recompression on another Python/zlib build is not
+    # an exact reconstruction of the old physical document.
+    original=json.loads(native.payload);original[HISTORY].pop(key);variants=[original]
+    if not original[HISTORY]:
+        absent=deepcopy(original);absent.pop(HISTORY);variants.append(absent)
+    for namespace in (identity.OWNER_POLICY,identity.KEY):
+        more=[]
+        for v in variants:
+            copy=deepcopy(v)
+            if namespace==identity.OWNER_POLICY:
+                require(copy.get(namespace)==record['intake']['owner_policy'],'receipt_existing_recovery_unresolved');copy.pop(namespace)
+            else:
+                baseline=record['intake']['baseline'];pool=copy.get(namespace,{})
+                require(pool.get(digest(baseline['source']))==baseline,'receipt_existing_recovery_unresolved')
+                pool.pop(digest(baseline['source']))
+                if not pool:
+                    empty=deepcopy(copy);empty.pop(namespace,None);more.append(empty)
+            more.append(copy)
+        variants+=more
+    found={encoded(v):v for v in variants if sha256(encoded(v)).hexdigest()==record['native_sha256']}
+    require(len(found)==1,'receipt_existing_recovery_native_changed');raw,old=next(iter(found.items()))
+    preflight(SimpleNamespace(value=decode_root(old),payload=raw,storage_enabled=native.storage_enabled),record)
+    return archive
+
+
+def complete_delivered(*,record,completion,parent,binding,native,observe,verify,guard,apply,operator):
+    """Read back an existing delivery; zero intake/registration RPCs."""
+    from .receipt_storage import encode_root
+    from .bank_pending_recovery import ReleaseOnlyTransport
+    guard();archive=delivered_preflight(native,record,completion);raw=parent.read();proposed=proposed_parent(raw,binding,record)
+    require(base64.b64decode(archive['original_parent_exact_b64'])==raw
+        and archive['expected_parent_after_sha256']==sha256(proposed).hexdigest(),'receipt_existing_recovery_parent_changed')
+    expected={k:record[k]for k in FENCED_OBSERVATIONS};expected['ui_sha256']=completion['ui_sha256']
+    entry=record['intake']['entry'];require(verify()==entry and observe()==expected,'receipt_existing_recovery_snapshot_changed')
+    guard();require(verify()==entry and observe()==expected and parent.read()==raw and native.transport.read()==native.payload,
+        'receipt_existing_recovery_snapshot_changed')
+    if not apply:return dict(success=True,mode='preview',parent_write_requests=0,native_archive_write_requests=0,financial_write_requests=0)
+    value=deepcopy(native.value);value['receipt_hosted_v1']['requests'][entry['request_id']]['state']='draft'
+    value[HISTORY][digest(record)].update(delivery_phase='complete',after_ui_sha256=completion['ui_sha256'],
+        completion_operator=operator,completion_evidence=deepcopy(completion))
+    wire=encoded(encode_root(value));native.transport=ReleaseOnlyTransport(native.transport,sha256(wire).hexdigest());native.save(value)
+    guard();require(verify()==entry and observe()==expected,'receipt_existing_recovery_snapshot_changed')
+    ledger=ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding)
+    require(ledger.payload==raw,'receipt_existing_recovery_parent_changed')
+    ledger.release_after_reconciliation('receipts',observed_digest=record['parent_sha256'],evidence_reference=digest(record))
+    guard();require(parent.read()==proposed and native.transport.read()==wire and verify()==entry and observe()==expected,
+        'receipt_existing_recovery_readback_failed')
+    return dict(success=True,mode='reconciled_stop',parent_write_requests=1,native_archive_write_requests=1,
+        financial_write_requests=0,intake_requests=0,old_attempt_archived=True,automatic_resume=False)
+
+
+def reconcile(*,record,parent,binding,native,observe,guard,apply,operator,deliver=None,completion=None,verify=None):
+    if completion is not None:return complete_delivered(record=record,completion=completion,parent=parent,binding=binding,
+        native=native,observe=observe,verify=verify,guard=guard,apply=apply,operator=operator)
     from .receipt_storage import encode_root
     from .bank_pending_recovery import ReleaseOnlyTransport
     guard();preflight(native,record);raw=parent.read();proposed=proposed_parent(raw,binding,record)
@@ -245,14 +320,14 @@ def deliver_fenced(owner,port,entry):
         'receipt_existing_recovery_delivery_changed')
     for b,a in [(shape,newshape)]:
         previous=b['properties']['gridProperties']['columnCount'];now=a['properties']['gridProperties']['columnCount']
-        require(now in {previous,previous+1},'receipt_existing_recovery_delivery_changed');a['properties']['gridProperties']['columnCount']=previous
+        require(now==previous+1,'receipt_existing_recovery_delivery_changed');a['properties']['gridProperties']['columnCount']=previous
         # The existing intake expands shared row groups when ANY retained
         # case needs those product slots. Predict that exact presentation
         # change; never accept arbitrary grouping or dimension differences.
         expanded=intake_group_expansion(current,after,b,a,layout)
         require(stable_ui(a)==stable_ui(b),'receipt_existing_recovery_old_input_changed')
     for n in columns.keys()|newcolumns.keys():
-        if n!=col:require(columns.get(n,{})==newcolumns.get(n,{}),'receipt_existing_recovery_old_input_changed')
+        if n!=col:require(columns.get(n if n<col else n-1,{})==newcolumns.get(n,{}),'receipt_existing_recovery_old_input_changed')
     for n in rows.keys()|newrows.keys():
         b,a=deepcopy(rows.get(n,{})),deepcopy(newrows.get(n,{}))
         if n in expanded:
@@ -303,7 +378,10 @@ def run_from_environment(env,*,apply):
     from .receipt_hosted_review import open_registration_observer,_open_port
     from .google_clients import read_only_drive_service,read_only_sheets_service,drive_service
     github=GitHub(env);guard=lambda:execution_guard(env,record,github)
-    guard();settings,native,_,_=open_context(env,False);preflight(native,record)
+    completion=info.get('receipt_parent_reconciliation_completion')
+    guard();settings,native,_,_=open_context(env,False)
+    if completion is None:preflight(native,record)
+    else:delivered_preflight(native,record,completion)
     folder=review_source_folder(settings,native,env);owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder)
     port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
@@ -315,8 +393,12 @@ def run_from_environment(env,*,apply):
         writer=drive_service();parent=DriveStateTransport(writer,binding)
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
     sheets=read_only_sheets_service()
+    from .receipt_review_column_cutover import read_grid
+    from .receipt_source_operation import verify_intake_view
     return reconcile(record=record,parent=parent,binding=binding,native=native,
         observe=lambda:observe(settings,sheets,owner,port,native,record,
             (lambda:open_reviews(env,settings).store.load())if record['schema']==FENCED else None),guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1),
-        deliver=(lambda entry:deliver_fenced(owner,port,entry))if record['schema']==FENCED else None)
+        deliver=(lambda entry:deliver_fenced(owner,port,entry))if record['schema']==FENCED else None,
+        completion=completion,verify=(lambda:verify_intake_view(owner.catalog(),read_grid(owner),dict(
+            case_id=record['intake']['entry']['case_id'],request_id=record['intake']['entry']['request_id'],entry_digest=digest(record['intake']['entry']))))if completion is not None else None)

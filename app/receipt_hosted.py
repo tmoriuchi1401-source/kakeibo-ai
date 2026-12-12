@@ -604,6 +604,17 @@ class HostedReceiptPipeline:
             except Exception:
                 counts['needs_review'] += len(safe)
                 return counts
+            if self.identity_observer is not None:
+                from . import receipt_source_identity as identity
+                for planned in safe:
+                    original=identity.pdf_original(self.owner.store.value,planned)
+                    self._fresh(original)
+                    store=self.owner.store
+                    if identity.lookup(store.value,original)is None:
+                        baseline=self.identity_observer(original)
+                        self.writer.authority.check();self._fresh(original)
+                        store.save(identity.add_baseline(store.value,baseline))
+                    self._fresh(original)
             native = process(context, settings, safe, apply=True,
                              financial_write=self.native_apply and state['financial_write_enabled'],unified_runtime=self)
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
