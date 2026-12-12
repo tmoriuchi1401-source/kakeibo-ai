@@ -4,6 +4,7 @@ Reuses the receipt-confirmation operator, common concurrency, owner settings,
 native v2 store and exact-payload transport. Requires a separate owner approval.
 """
 import base64,json,re
+from types import SimpleNamespace
 from copy import deepcopy
 from hashlib import sha256
 
@@ -14,24 +15,39 @@ from .receipt_reimport_production import encoded,ReimportStore
 from .receipt_parent_recovery import require,configuration,execution_guard,financial_observation
 
 SCHEMA='receipt-existing-review-parent-reconciliation-v1'
+FENCED='receipt-fenced-intake-reconciliation-v1'
 HISTORY='receipt_existing_review_parent_reconciliation_history'
 OBSERVATIONS=('financial_sha256','financial_metadata_sha256','ui_sha256','sources_sha256','manual_sha256')
+FENCED_OBSERVATIONS=('financial_sha256','financial_metadata_sha256','ui_sha256','registry_sha256','source_identity_sha256','receiver_sha256')
+
+
+def observation_names(record):
+    return FENCED_OBSERVATIONS if type(record)is dict and record.get('schema')==FENCED else OBSERVATIONS
 
 
 def validate_record(record):
     fields={'schema','failed_run','failed_sha','parent_sha256','parent_attempt','native_sha256','manifest_digest',
-        'initial_parent_exact_b64','failure_evidence_sha256','evidence_reference','case_count',*OBSERVATIONS}
-    require(type(record) is dict and set(record)==fields and record['schema']==SCHEMA,'receipt_existing_recovery_record_invalid')
+        'initial_parent_exact_b64','failure_evidence_sha256','evidence_reference','case_count',*observation_names(record)}
+    if type(record)is dict and record.get('schema')==FENCED:fields.add('intake')
+    require(type(record) is dict and set(record)==fields and record['schema']in {SCHEMA,FENCED},'receipt_existing_recovery_record_invalid')
     require(type(record['failed_run']) is int and record['failed_run']>0 and type(record['case_count']) is int and 1<=record['case_count']<=1000
         and type(record['failed_sha']) is str and re.fullmatch('[a-f0-9]{40}',record['failed_sha'])
         and type(record['parent_attempt']) is str and re.fullmatch('[a-f0-9]{32}',record['parent_attempt']),'receipt_existing_recovery_record_invalid')
-    for key in fields-{'schema','failed_run','failed_sha','parent_attempt','initial_parent_exact_b64','case_count'}:
+    for key in fields-{'schema','failed_run','failed_sha','parent_attempt','initial_parent_exact_b64','case_count','intake'}:
         require(type(record[key]) is str and re.fullmatch('[a-f0-9]{64}',record[key]),'receipt_existing_recovery_record_invalid')
     try:
         require(type(record['initial_parent_exact_b64']) is str and len(record['initial_parent_exact_b64'])<=88000,'receipt_existing_recovery_record_invalid')
         base64.b64decode(record['initial_parent_exact_b64'],validate=True)
     except ValueError:raise StateError('receipt_existing_recovery_record_invalid') from None
     require(record['evidence_reference']==digest({k:v for k,v in record.items() if k!='evidence_reference'}),'receipt_existing_recovery_evidence_changed')
+    if record['schema']==FENCED:
+        from .receipt_review_purposes import check_case
+        from .receipt_source_identity import check
+        item=record['intake'];require(type(item)is dict and set(item)=={'entry','request','native_item','initial_root_digest','baseline','owner_policy'},'receipt_existing_recovery_record_invalid')
+        entry=check_case(item['entry']);check(item['baseline'])
+        require(entry['kind']=='intake' and entry['purpose']=='METADATA_REVIEW' and not entry['hold_reason']
+            and entry['source']['classification']=='unknown' and item['baseline']['source']==entry['source']
+            and re.fullmatch('[a-f0-9]{64}',item['initial_root_digest']), 'receipt_existing_recovery_record_invalid')
     return record
 
 
@@ -59,38 +75,85 @@ def preflight(native,record):
     validate_record(record)
     require(sha256(native.payload).hexdigest()==record['native_sha256'] and digest(native.value['manifest'])==record['manifest_digest']
         and native.storage_enabled,'receipt_existing_recovery_native_changed')
-    completed(native.value);state=ReceiptOwner(native).read()
-    require(not state['financial_write_enabled'] and not state['stopped'] and 'review_only_plan' not in state
-        and not any(r['state']=='started' or r.get('posting',{}).get('phase','complete')!='complete' for r in state['requests'].values())
+    fenced=record['schema']==FENCED
+    rid=record['intake']['entry']['request_id'] if fenced else None
+    completed(native.value)
+    if fenced:
+        # Validate only the exact prospective nonfinancial completion in memory.
+        # Ordinary ReceiptOwner.read still rejects EVERY started request.
+        original=native.value['receipt_hosted_v1']['requests'].get(rid)
+        require(original==record['intake']['request'] and original['state']=='started'
+            and original['phase']=='intake' and original['kind']=='intake' and 'posting'not in original,'receipt_existing_recovery_unresolved')
+        proposed=deepcopy(native.value);proposed['receipt_hosted_v1']['requests'][rid]['state']='draft'
+        state=ReceiptOwner(SimpleNamespace(value=proposed),financial_apply=True).read()
+        state['requests'][rid]=deepcopy(original)
+    else:state=ReceiptOwner(native).read()
+    require(state['financial_write_enabled']is fenced and not state['stopped'] and 'review_only_plan' not in state
+        and not any((r['state']=='started' and key!=rid) or r.get('posting',{}).get('phase','complete')!='complete' for key,r in state['requests'].items())
         and not any(r['state'] not in {'posted','review','held','validated_unposted'} for r in state['records'].values()),'receipt_existing_recovery_unresolved')
     require(HISTORY not in native.value or digest(record) not in native.value[HISTORY],'receipt_existing_recovery_already_archived')
+    if fenced:
+        from . import receipt_source_identity as identity
+        item=record['intake'];entry=item['entry'];request=item['request'];key=entry['native_ref']['key']
+        require(state['requests'].get(rid)==request and request['state']=='started' and request['phase']=='intake'
+            and request['entry_digest']==digest(entry) and request['snapshot_digest']==entry['baseline_digest']
+            and request['native_ref']==entry['native_ref'] and 'posting'not in request,'receipt_existing_recovery_unresolved')
+        original=native.value['confirmation_items'].get(key)
+        require(original==item['native_item'] and original['kind']=='intake' and original['status']=='waiting'
+            and original['inputs']==['']*8 and digest(original)==entry['native_ref']['snapshot_digest']
+            and json.loads(entry['native_snapshot_json'])==original,'receipt_existing_recovery_unresolved')
+        before=deepcopy(native.value);before['receipt_hosted_v1']['requests'].pop(rid);before['confirmation_items'].pop(key)
+        require(digest(before)==item['initial_root_digest'],'receipt_existing_recovery_unresolved')
+        require(item['owner_policy']==identity.proposed_owner_policy(native.value),'receipt_existing_recovery_unresolved')
+        proposed=deepcopy(native.value);proposed[identity.OWNER_POLICY]=deepcopy(item['owner_policy'])
+        identity.admitted_owner(proposed,item['baseline']['owner'],item['owner_policy']['folder_id'])
 
 
-def reconcile(*,record,parent,binding,native,observe,guard,apply,operator):
+def reconcile(*,record,parent,binding,native,observe,guard,apply,operator,deliver=None):
     from .receipt_storage import encode_root
     from .bank_pending_recovery import ReleaseOnlyTransport
     guard();preflight(native,record);raw=parent.read();proposed=proposed_parent(raw,binding,record)
-    before=observe();require(before=={k:record[k] for k in OBSERVATIONS},'receipt_existing_recovery_snapshot_changed')
-    key=digest(record);archive=dict(schema=SCHEMA,record=deepcopy(record),original_parent_exact_b64=base64.b64encode(raw).decode(),
+    before=observe();require(before=={k:record[k] for k in observation_names(record)},'receipt_existing_recovery_snapshot_changed')
+    key=digest(record);archive=dict(schema=record['schema'],record=deepcopy(record),original_parent_exact_b64=base64.b64encode(raw).decode(),
         expected_parent_after_sha256=sha256(proposed).hexdigest(),operator=operator,financial_write_reached=False,automatic_resume=False)
     value=deepcopy(native.value);value.setdefault(HISTORY,{})[key]=archive
+    if record['schema']==FENCED:
+        from . import receipt_source_identity as identity
+        from .receipt_review_column_cutover import pack_archive
+        archive.pop('record');archive['record_packed']=pack_archive(record);archive['delivery_phase']='started'
+        value[identity.OWNER_POLICY]=deepcopy(record['intake']['owner_policy'])
+        value=identity.add_baseline(value,record['intake']['baseline'])
     wire=encoded(encode_root(value))
     if not apply:
         require(observe()==before and parent.read()==raw and native.transport.read()==native.payload,'receipt_existing_recovery_snapshot_changed')
         return dict(success=True,mode='preview',parent_write_requests=0,native_archive_write_requests=0,financial_write_requests=0)
     guard();require(parent.read()==raw and native.transport.read()==native.payload and observe()==before,'receipt_existing_recovery_snapshot_changed')
-    native.transport=ReleaseOnlyTransport(native.transport,sha256(wire).hexdigest());native.save(value)
+    original_transport=native.transport
+    native.transport=ReleaseOnlyTransport(original_transport,sha256(wire).hexdigest());native.save(value)
     require(native.transport.read()==wire and native.value[HISTORY][key]==archive,'receipt_existing_recovery_archive_unknown')
-    guard();require(observe()==before,'receipt_existing_recovery_snapshot_changed')
+    expected=before
+    if record['schema']==FENCED:
+        require(deliver is not None,'receipt_existing_recovery_delivery_required')
+        guard();require(parent.read()==raw and observe()==before,'receipt_existing_recovery_snapshot_changed')
+        deliver(record['intake']['entry'])  # Existing owner intake; never registration or request-row writes.
+        expected=observe()
+        require({k:v for k,v in expected.items()if k!='ui_sha256'}=={k:v for k,v in before.items()if k!='ui_sha256'},'receipt_existing_recovery_snapshot_changed')
+        value=deepcopy(native.value);rid=record['intake']['entry']['request_id']
+        require(value['receipt_hosted_v1']['requests'][rid]==record['intake']['request'],'receipt_existing_recovery_unresolved')
+        value['receipt_hosted_v1']['requests'][rid]['state']='draft'
+        value[HISTORY][key].update(delivery_phase='complete',after_ui_sha256=expected['ui_sha256'])
+        wire=encoded(encode_root(value));native.transport=ReleaseOnlyTransport(original_transport,sha256(wire).hexdigest());native.save(value)
+    guard();require(observe()==expected,'receipt_existing_recovery_snapshot_changed')
     ledger=ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding)
     require(ledger.payload==raw,'receipt_existing_recovery_parent_changed')
     ledger.release_after_reconciliation('receipts',observed_digest=record['parent_sha256'],evidence_reference=key)
-    guard();require(parent.read()==proposed and native.transport.read()==wire and observe()==before,'receipt_existing_recovery_readback_failed')
-    return dict(success=True,mode='reconciled_stop',parent_write_requests=1,native_archive_write_requests=1,financial_write_requests=0,
+    guard();require(parent.read()==proposed and native.transport.read()==wire and observe()==expected,'receipt_existing_recovery_readback_failed')
+    return dict(success=True,mode='reconciled_stop',parent_write_requests=1,native_archive_write_requests=2 if record['schema']==FENCED else 1,financial_write_requests=0,
         old_attempt_archived=True,automatic_resume=False)
 
 
-def observe(settings,sheets,owner,port,native,record):
+def observe(settings,sheets,owner,port,native,record,registry_read=None):
+    if record['schema']==FENCED:return observe_fenced(settings,sheets,owner,port,native,record,registry_read)
     from .receipt_review_column_cutover import read_grid,original_metadata
     from .receipt_normal_scope import completed
     full=financial_observation(settings,sheets);catalog=owner.catalog();book,grid=read_grid(owner)
@@ -108,6 +171,123 @@ def observe(settings,sheets,owner,port,native,record):
     require(owner.catalog()==catalog,'receipt_existing_recovery_receiver_changed')
     return dict(**full,ui_sha256=digest(dict(book=book,grid=grid,catalog=catalog,status=status,normal_status=normal)),
         sources_sha256=digest(originals),manual_sha256=digest(manual))
+
+
+def observe_fenced(settings,sheets,owner,port,native,record,registry_read):
+    from .receipt_review_column_cutover import read_grid
+    from . import receipt_source_identity as identity
+    from .google_clients import read_only_drive_service
+    full=financial_observation(settings,sheets);catalog=owner.catalog();book,grid=read_grid(owner)
+    entry=record['intake']['entry'];rid=entry['request_id'];entries=[json.loads(r[4])for r in catalog['valueRanges'][0].get('values',[])[1:]]
+    matches=[e for e in entries if e['case_id']==entry['case_id'] or e['request_id']==rid]
+    require(matches in ([],[entry]) and len(entries)==record['case_count']+bool(matches)
+        and not any(r and r[0]==rid for r in catalog['valueRanges'][1].get('values',[])[1:]) and port.pending()==[],
+        'receipt_existing_recovery_receiver_changed')
+    normal=port.normal_scope_status();require(normal.get('backend_enabled')is True and normal.get('registration_enabled')is True
+        and normal.get('stopped')is False,'receipt_existing_recovery_receiver_changed')
+    reader=read_only_drive_service();owners=[];accounts=[];sid=entry['source']['source_id']
+    for _ in range(2):
+        reply=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=identity.FIELDS),timeout=30,allow_redirects=False)
+        require(reply.status_code==200,'receipt_existing_recovery_source_changed');owners.append(reply.json())
+        accounts.append(reader.files().get(fileId=sid,fields=identity.FIELDS).execute(num_retries=0))
+    proof=identity.verify(record['intake']['baseline'],owners,accounts)
+    # The existing read-only registry opener is supplied by the production env;
+    # no page, source content, AI client or writable Sheet capability is opened.
+    require(callable(registry_read),'receipt_existing_recovery_record_invalid');registry=registry_read()
+    require(owner.catalog()==catalog and native.transport.read()==native.payload,'receipt_existing_recovery_receiver_changed')
+    return dict(**full,ui_sha256=digest(dict(book=book,grid=grid,catalog=catalog)),registry_sha256=digest(registry),
+        source_identity_sha256=digest(proof),receiver_sha256=digest(normal))
+
+
+def _ui_cells(chunks):
+    cells={};shape=None;columns={};rows={}
+    for chunk in chunks:
+        sheet=chunk['sheets'][0];current={k:v for k,v in sheet.items()if k!='data'}
+        require(shape in (None,current),'receipt_existing_recovery_receiver_changed');shape=current
+        for block in sheet.get('data',[]):
+            for n,row in enumerate(block.get('rowData',[]),block.get('startRow',0)):
+                for c,cell in enumerate(row.get('values',[]),block.get('startColumn',0)):
+                    if cell:require((n,c)not in cells,'receipt_existing_recovery_receiver_changed');cells[n,c]=cell
+            for n,v in enumerate(block.get('columnMetadata',[]),block.get('startColumn',0)):
+                require(n not in columns or columns[n]==v,'receipt_existing_recovery_receiver_changed');columns[n]=v
+            for n,v in enumerate(block.get('rowMetadata',[]),block.get('startRow',0)):
+                require(n not in rows or rows[n]==v,'receipt_existing_recovery_receiver_changed');rows[n]=v
+    return cells,shape,columns,rows
+
+
+def deliver_fenced(owner,port,entry):
+    """One proven absent intake, existing Script acknowledgement and UI codec."""
+    from . import receipt_review_purposes as p,receipt_review_layout as layout
+    from .receipt_review_column_cutover import read_grid
+    from .receipt_source_restoration import stable_ui
+    before=owner.catalog();book,grid=read_grid(owner);old,shape,columns,rows=_ui_cells(grid)
+    require(port.lookup_case(entry['case_id'],entry['request_id'])is None and port.pending()==[],'receipt_existing_recovery_delivery_changed')
+    require(port.lookup_case(entry['case_id'],entry['request_id'])is None and owner.catalog()==before,'receipt_existing_recovery_delivery_changed')
+    answer=port.intake(entry,p.make_row(entry))
+    require(answer==dict(case_id=entry['case_id'],request_id=entry['request_id'],entry_digest=digest(entry),verified=True)
+        and port.lookup_case(entry['case_id'],entry['request_id'])==entry,'receipt_existing_recovery_delivery_unknown')
+    after=owner.catalog();newbook,newgrid=read_grid(owner);current,newshape,newcolumns,newrows=_ui_cells(newgrid)
+    bt,at=before['valueRanges'],after['valueRanges'];require(len(bt)==len(at),'receipt_existing_recovery_delivery_changed')
+    for index,(b,a)in enumerate(zip(bt,at)):
+        if index:require(a==b,'receipt_existing_recovery_delivery_changed');continue
+        bvalues=b.get('values',[]);av=a.get('values',[])
+        require(av[:len(bvalues)]==bvalues and len(av)==len(bvalues)+1 and json.loads(av[-1][4])==entry
+            and av[-1][5]==digest(entry) and av[-1][6]==entry['request_id'],'receipt_existing_recovery_delivery_changed')
+    value=lambda cell:next(iter(cell.get('effectiveValue',cell.get('userEnteredValue',{})).values()),'')
+    found=[c for(n,c),cell in current.items()if n==0 and value(cell)==entry['case_id']]
+    require(len(found)==1,'receipt_existing_recovery_delivery_changed');col=found[0]
+    require(all(not cell.get('userEnteredValue') and not cell.get('note') for(n,c),cell in old.items()if c==col),'receipt_existing_recovery_delivery_changed')
+    for pos in old.keys()|current.keys():
+        if pos[1]!=col:require(stable_ui(old.get(pos,{}))==stable_ui(current.get(pos,{})),'receipt_existing_recovery_old_input_changed')
+    actual=layout.from_column([value(current.get((n,col),{}))for n in range(len(layout.fields()))],entry)
+    expected=layout.expand(p.make_row(entry),entry)
+    require([v for i,v in enumerate(actual)if i not in {4,5,6}]==[v for i,v in enumerate(expected)if i not in {4,5,6}],
+        'receipt_existing_recovery_delivery_changed')
+    for b,a in [(shape,newshape)]:
+        previous=b['properties']['gridProperties']['columnCount'];now=a['properties']['gridProperties']['columnCount']
+        require(now in {previous,previous+1},'receipt_existing_recovery_delivery_changed');a['properties']['gridProperties']['columnCount']=previous
+        # The existing intake expands shared row groups when ANY retained
+        # case needs those product slots. Predict that exact presentation
+        # change; never accept arbitrary grouping or dimension differences.
+        expanded=intake_group_expansion(current,after,b,a,layout)
+        require(stable_ui(a)==stable_ui(b),'receipt_existing_recovery_old_input_changed')
+    for n in columns.keys()|newcolumns.keys():
+        if n!=col:require(columns.get(n,{})==newcolumns.get(n,{}),'receipt_existing_recovery_old_input_changed')
+    for n in rows.keys()|newrows.keys():
+        b,a=deepcopy(rows.get(n,{})),deepcopy(newrows.get(n,{}))
+        if n in expanded:
+            require(a.get('hiddenByUser',False)is False,'receipt_existing_recovery_old_input_changed')
+            b.pop('hiddenByUser',None);a.pop('hiddenByUser',None)
+        require(b==a,'receipt_existing_recovery_old_input_changed')
+    for b,a in zip(book['sheets'],newbook['sheets']):
+        if b['properties']['title']=='確認':
+            a['properties']['gridProperties']['columnCount']=b['properties']['gridProperties']['columnCount']
+            intake_group_expansion(current,after,b,a,layout)
+    require(stable_ui(book)==stable_ui(newbook),'receipt_existing_recovery_old_input_changed')
+
+
+def intake_group_expansion(cells,catalog,before,after,layout):
+    entries={json.loads(r[4])['case_id']:json.loads(r[4])for r in catalog['valueRanges'][0]['values'][1:]};used=0
+    value=lambda cell:next(iter(cell.get('effectiveValue',cell.get('userEnteredValue',{})).values()),'')
+    for(n,c),cell in cells.items():
+        if n!=0 or value(cell)not in entries:continue
+        row=layout.from_column([value(cells.get((i,c),{}))for i in range(len(layout.fields()))],entries[value(cell)])
+        for i in range(layout.LEGACY_ITEMS,layout.MAX_ITEMS):
+            v=row[layout.item_offset(i):layout.item_offset(i)+9]
+            if any(x!=''for x in v[:5]) or v[5]not in {'','商品'}or v[6]not in {'','指定なし'}or v[7]not in {'','採用'}:used=max(used,i+1)
+    original=before.get('rowGroups',[]);current=after.get('rowGroups',[])
+    require(len(original)==len(current),'receipt_existing_recovery_old_input_changed');expanded=set()
+    expected_ranges=[dict(sheetId=before['properties']['sheetId'],dimension='ROWS',startIndex=a,endIndex=b)for a,b in layout.foldable_ranges()]
+    for n,(b,a)in enumerate(zip(original,current)):
+        require(b['range']in expected_ranges and b.get('depth')==1,'receipt_existing_recovery_old_input_changed')
+        start=layout.LEGACY_ITEMS*(expected_ranges.index(b['range'])+1)
+        if used>start:
+            require(a.get('collapsed',False)is False,'receipt_existing_recovery_old_input_changed')
+            # Normalize just this independently predicted false/default flag.
+            after['rowGroups'][n]=dict(a,collapsed=b.get('collapsed',False))
+            if 'collapsed'not in b:after['rowGroups'][n].pop('collapsed')
+            expanded.update(range(b['range']['startIndex'],b['range']['endIndex']))
+    return expanded
 
 
 def run_from_environment(env,*,apply):
@@ -128,10 +308,15 @@ def run_from_environment(env,*,apply):
     port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     parent=DriveStateTransport(read_only_drive_service(),binding);proposed_parent(parent.read(),binding,record)
+    if record['schema']==FENCED:
+        from .receipt_pdf_review import open_reviews
+        require(port.status().get('source_owner_policy')=='existing-native-owners-v1','receipt_existing_recovery_receiver_changed')
     if apply:
         writer=drive_service();parent=DriveStateTransport(writer,binding)
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
     sheets=read_only_sheets_service()
     return reconcile(record=record,parent=parent,binding=binding,native=native,
-        observe=lambda:observe(settings,sheets,owner,port,native,record),guard=guard,apply=apply,
-        operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1))
+        observe=lambda:observe(settings,sheets,owner,port,native,record,
+            (lambda:open_reviews(env,settings).store.load())if record['schema']==FENCED else None),guard=guard,apply=apply,
+        operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1),
+        deliver=(lambda entry:deliver_fenced(owner,port,entry))if record['schema']==FENCED else None)

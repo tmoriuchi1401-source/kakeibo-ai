@@ -481,6 +481,13 @@ def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,s
     bound=runtime.purpose_services._source_bindings(entry)
     if bound is not None and any(status.get(k)!=v for k,v in bound.receiver_binding().items()):
         raise StateError('review_shared_source_receiver_upgrade_required')
+    if ordinary_question and entry['source'] and runtime.identity_observer is not None:
+        from . import receipt_source_identity as identity
+        store=runtime.owner.store
+        if identity.lookup(store.value,entry['source']) is None:
+            baseline=runtime.identity_observer(entry['source'])
+            runtime.writer.authority.check();runtime.purpose_services.observe(entry)
+            store.save(identity.add_baseline(store.value,baseline))
     request=dict(schema=SCHEMA,state='started',phase='intake',kind=entry['kind'],purpose=entry['purpose'],
         case_id=entry['case_id'],native_ref=deepcopy(entry['native_ref']),entry_digest=digest(entry),snapshot_digest=entry['baseline_digest'])
     state['requests'][rid]=request

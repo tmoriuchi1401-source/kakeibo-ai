@@ -85,6 +85,8 @@ function put(changes) {
   if(input.fault==='after')throw Error('lost after write');
 }
 const names=['確認','_receipt_cases','_receipt_requests','_receipt_tax_corrections','_receipt_policy_reviews'];
+const sheetId=name=>input.sheet_ids?.[name]??names.indexOf(name)+1;
+const sheetName=id=>names.find(name=>sheetId(name)===id);
 function sheet(name) {
   if(name==='_receipt_tax_corrections' && !taxExists)return null;
   if(name==='_receipt_policy_reviews' && !policyExists)return null;
@@ -95,7 +97,7 @@ function sheet(name) {
     if(!cache.has(name))cache.set(name,clone(table()));
     return cache.get(name);
   };
-  return {getSheetId:()=>names.indexOf(name)+1,getLastRow:()=>cached().length,getMaxRows:()=>input.grid_rows??1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
+  return {getSheetId:()=>sheetId(name),getLastRow:()=>cached().length,getMaxRows:()=>input.grid_rows??1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
     hideSheet:()=>{},protect:()=>({getEditors:()=>[],removeEditors:()=>{},canDomainEdit:()=>false}),
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
@@ -165,7 +167,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
           return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
         })}));
         return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-          sheets:[{properties:{sheetId:1,title:'確認',gridProperties:{rowCount:input.grid_rows??1000,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
+          sheets:[{properties:{sheetId:sheetId('確認'),title:'確認',gridProperties:{rowCount:input.grid_rows??1000,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
             ...(input.column_tags_at_sheet?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
             data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),
               columnMetadata:columnColumnMetadata.slice(start,end).map((v,j)=>{
@@ -189,7 +191,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       if(writes && input.fault==='readback')throw Error('private');
       if(input.stale_rest && writes)table=clone(input.stale_rest[name] || table);
       return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-        sheets:[{properties:{sheetId:names.indexOf(name)+1,title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
+        sheets:[{properties:{sheetId:sheetId(name),title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
           protectedRanges:writes && input.upgrade_protection_race?[{protectedRangeId:99}]:protections,
           data:[{startRow:firstRow,startColumn:firstCol,rowData:table.slice(firstRow,lastRow).map(row=>({values:row.slice(firstCol,width).map((value,n)=>{
             const typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
@@ -232,7 +234,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         for(const request of batch.requests) {
           if(request.insertDimension) {
             const r=request.insertDimension.range;
-            if(r.sheetId!==1 || r.dimension!=='COLUMNS' || r.endIndex!==r.startIndex+1)throw Error('unexpected column insertion');
+            if(r.sheetId!==sheetId('確認') || r.dimension!=='COLUMNS' || r.endIndex!==r.startIndex+1)throw Error('unexpected column insertion');
             columnGrid.forEach(row=>row.splice(r.startIndex,0,''));currentUiWidth++;
             const shifted={};for(const [key,value] of Object.entries(columnCells)) {
               const [row,col]=key.split(':').map(Number);shifted[row+':'+(col>r.startIndex?col+1:col)]=value;
@@ -255,7 +257,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
             if(input.warning_fault==='lost')throw Error('private lost warning response');
           } else if(request.repeatCell) {
             const u=request.repeatCell,r=u.range;
-            if(r.sheetId!==1)throw Error('foreign repeat');
+            if(r.sheetId!==sheetId('確認'))throw Error('foreign repeat');
             for(let row=r.startRowIndex??0;row<(r.endRowIndex??1000);row++)for(let col=r.startColumnIndex??0;col<(r.endColumnIndex??uiWidth());col++) {
               const key=(row+1)+':'+(col+1);if(!columnGrid[row])columnGrid[row]=[];
               const cell=columnCells[key] || {};
@@ -267,9 +269,9 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
             }
           } else if(request.updateCells) {
             const u=request.updateCells;
-            if(u.range.sheetId!==1) {
+            if(u.range.sheetId!==sheetId('確認')) {
               if(u.rows.length!==1)throw Error('unexpected hidden table shape');
-              const table=names[u.range.sheetId-1]==='_receipt_cases'?cases:requests,index=u.range.startRowIndex;
+              const table=sheetName(u.range.sheetId)==='_receipt_cases'?cases:requests,index=u.range.startRowIndex;
               if(index>table.length)throw Error('gap');if(index===table.length)table.push([]);
               table[index].splice(u.range.startColumnIndex||0,u.rows[0].values.length,...u.rows[0].values.map(v=>v.userEnteredValue.stringValue??v.userEnteredValue.numberValue??v.userEnteredValue.boolValue));
               continue;
@@ -287,7 +289,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
             }));
           } else if(request.updateDimensionProperties) {
             const u=request.updateDimensionProperties,r=u.range,metadata=r.dimension==='ROWS'?columnRowMetadata:columnColumnMetadata;
-            if(r.sheetId!==1)throw Error('foreign dimension');
+            if(r.sheetId!==sheetId('確認'))throw Error('foreign dimension');
             for(let i=r.startIndex??0;i<r.endIndex;i++)metadata[i]=patchCellMasked(metadata[i] || {},u.properties,u.fields);
           } else if(request.updateSheetProperties) {
             columnGridProperties={...columnGridProperties,...request.updateSheetProperties.properties.gridProperties};
@@ -299,7 +301,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
             for(let i=g.range.startIndex;i<g.range.endIndex;i++)columnRowMetadata[i]={...columnRowMetadata[i],hiddenByUser:g.collapsed};
           } else if(request.updateBorders) {
             const u=request.updateBorders,r=u.range;
-            if(r.sheetId!==1)throw Error('foreign borders');
+            if(r.sheetId!==sheetId('確認'))throw Error('foreign borders');
             for(let col=r.startColumnIndex??0;col<r.endColumnIndex;col++)for(const [side,row] of [['top',r.startRowIndex],['bottom',r.endRowIndex-1]])if(u[side]) {
               const key=(row+1)+':'+(col+1),cell=columnCells[key]??={};cell.userEnteredFormat??={};cell.userEnteredFormat.borders??={};cell.userEnteredFormat.borders[side]=clone(u[side]);
             }
@@ -314,12 +316,12 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if(input.fault==='before')throw Error('lost before write');
         for(const r of batch.requests) {
           if(r.appendDimension){
-            if(r.appendDimension.sheetId!==1 || r.appendDimension.dimension!=='COLUMNS' || r.appendDimension.length!==14)
+            if(r.appendDimension.sheetId!==sheetId('確認') || r.appendDimension.dimension!=='COLUMNS' || r.appendDimension.length!==14)
               throw Error('unexpected dimension update');
             currentUiWidth+=14;
           } else if(r.updateCells) {
             const u=r.updateCells;
-            if(u.range.sheetId!==1 || u.range.startColumnIndex!==98 || u.range.endColumnIndex!==112)throw Error('unexpected upgrade range');
+            if(u.range.sheetId!==sheetId('確認') || u.range.startColumnIndex!==98 || u.range.endColumnIndex!==112)throw Error('unexpected upgrade range');
             const values=u.rows[0].values.map(v=>v.userEnteredValue.stringValue);
             const row=u.range.startRowIndex===0?uiHeaders:ui[u.range.startRowIndex-1];
             row.splice(98,14,...values);
@@ -330,7 +332,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if(input.fault==='after')throw Error('lost after write');
         return {getResponseCode:()=>200};
       }
-      put(batch.requests.map(({updateCells:u})=>({tab:names[u.range.sheetId-1],row:u.range.startRowIndex+1,column:u.range.startColumnIndex,
+      put(batch.requests.map(({updateCells:u})=>({tab:sheetName(u.range.sheetId),row:u.range.startRowIndex+1,column:u.range.startColumnIndex,
         values:u.rows[0].values.map(x=>{
           const v=x.userEnteredValue;
           if('formulaValue' in v)throw Error('unapproved formula injection');
@@ -451,5 +453,5 @@ for(const command of input.commands || []) {
 }
 process.stdout.write(JSON.stringify({cases,requests,ui,protections,ui_width:uiWidth(),column_grid:columnGrid??undefined,column_cells:columnGrid?columnCells:undefined,column_metadata:columnGrid?columnMetadata:undefined,
   column_row_metadata:columnGrid?columnRowMetadata:undefined,column_column_metadata:columnGrid?columnColumnMetadata:undefined,column_grid_properties:columnGrid?columnGridProperties:undefined,column_row_groups:columnGrid?columnRowGroups:undefined,
-  tax,policy,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
+  tax,policy,tax_exists:taxExists,policy_exists:policyExists,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
   hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,formula_cells:formulaCells??undefined}));
