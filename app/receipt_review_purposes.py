@@ -229,7 +229,7 @@ def validate_snapshot(snapshot, entry):
     return deepcopy(snapshot['inputs'])
 
 
-def validate_medical(snapshot, entry, service,*,source_binding=None):
+def validate_medical(snapshot, entry, service,*,source_binding=None,plan_timestamps=None):
     """Read-only reuse of the existing fully manual Medical parser/planner."""
     from .receipt_confirmation import ReceiptConfirmation
     from .receipt_validation import validate_receipt_result
@@ -253,7 +253,7 @@ def validate_medical(snapshot, entry, service,*,source_binding=None):
     parsed = service._parsed(item)
     if not validate_receipt_result(parsed,service.db.categories())[0]:
         raise StateError('review_purpose_medical_validation_failed')
-    plan = service._plan(item,parsed,'')
+    plan = service._plan(item,parsed,'',**({'plan_timestamps':plan_timestamps}if plan_timestamps is not None else{}))
     return dict(state='検証済み・未記帳',issues=[],posting_authority=False,financial_write_count=0,
                 parsed=parsed.model_dump(),native_plan=plan,native_inputs=item['inputs'])
 

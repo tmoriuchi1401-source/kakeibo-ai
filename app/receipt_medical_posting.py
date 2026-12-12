@@ -75,7 +75,10 @@ def post_claimed(runtime,rid,state,entry,claimed,validation_result,validation):
     key=entry['native_ref']['key'];old=deepcopy(service.items[key]);snapshot=json.loads(claimed[5])
     require(old==json.loads(entry['native_snapshot_json']) and old['status']=='waiting' and old['inputs']==['']*8)
     # Recompute with the SAME native parser/planner immediately before intent.
-    current=runtime.purpose_services.validate(snapshot,entry)
+    # Preserve the two server-generated plan timestamps; fresh business/source
+    # checks still recompute the entire plan and require exact equality.
+    stamps=(validation['native_plan'][0][1][7],validation['native_plan'][-1][1][1])
+    current=runtime.purpose_services.validate(snapshot,entry,medical_plan_timestamps=stamps)
     require(current==validation)
     pending=deepcopy(old);pending['inputs']=deepcopy(validation['native_inputs'])
     pending.update(status='pending',plan=deepcopy(validation['native_plan']),confirmation_hash=native_digest(pending['inputs']),decision_origin='human',receipt_request_id=rid)
