@@ -252,14 +252,15 @@ class NativePurposeServices:
             if self.legacy_reader is None or digest(self.legacy_reader(key))!=entry['native_ref']['snapshot_digest']:
                 raise StateError('review_purpose_native_connection_unavailable')
 
-    def validate(self, snapshot, entry):
+    def validate(self, snapshot, entry,*,medical_plan_timestamps=None):
+        if medical_plan_timestamps is not None and entry['kind']!='medical':raise StateError('review_purpose_native_validator_required')
         self.observe(entry)
         if entry['kind']=='legacy_manual':
             from .receipt_legacy_posting import manual_plan
             inputs=p.validate_snapshot(snapshot,entry);service=self._get('legacy')
             return manual_plan(entry,inputs,service['db'],service['readers'])
         if entry['kind']=='intake':return self._get('intake').validate(snapshot,entry)
-        if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current(entry),source_binding=self._source_bindings(entry))
+        if entry['kind']=='medical': return p.validate_medical(snapshot,entry,self._medical_current(entry),source_binding=self._source_bindings(entry),plan_timestamps=medical_plan_timestamps)
         if entry['kind']=='correction': return p.validate_correction(snapshot,entry,self._get('corrections'))
         if entry['kind']=='money': return p.validate_money(snapshot,entry,self._get('money'))
         if entry['kind'].startswith('pdf_'):

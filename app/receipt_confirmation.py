@@ -395,9 +395,12 @@ class ReceiptConfirmation:
         return parse_medical_inputs(item['inputs'],self.db.categories())
 
     def _plan(self,item,parsed,linked,distinct=False,automatic=False,local_duplicate=None,
-              protected_review_rows=None,manual_legacy_evidence=None):
+              protected_review_rows=None,manual_legacy_evidence=None,plan_timestamps=None):
         if item['kind']=='medical' and automatic:
             raise ValueError('医療費は原本を確認して完全手入力してください')
+        if plan_timestamps is not None and (type(plan_timestamps)is not tuple or len(plan_timestamps)!=2 or
+                any(type(x)is not str or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}',x) for x in plan_timestamps)):
+            raise ValueError('receipt_plan_timestamps_invalid')
         source=item['source'];sid=source['source_id'];rid='R-'+sid;iid='receipt:'+sid
         if any(r['source']['source_id']==sid or r['source']['sha256']==source['sha256']
                for r in self.store.value.get('receipt_hosted_v1',{}).get('records',{}).values()):
@@ -436,12 +439,12 @@ class ReceiptConfirmation:
         old_import=next((r for r in before['import_rows'] if r[0]==iid),None)
         receipt=[rid,parsed.date,parsed.merchant,parsed.total,parsed.payment_method,
                  'https://drive.google.com/file/d/'+sid+'/view','解析済',
-                 old_receipt[7] if old_receipt and len(old_receipt)>7 else now_jst_string(),
+                 old_receipt[7] if old_receipt and len(old_receipt)>7 else plan_timestamps[0] if plan_timestamps is not None else now_jst_string(),
                  "; ".join(part for part in (
                      _without_resolved_total_mismatch(old_receipt[8])
                      if old_receipt and len(old_receipt)>8 else "",
                      origin+'（'+item['kind']+'）') if part)]
-        imported=[iid,old_import[1] if old_import else now_jst_string(),'receipt',sid,parsed.date,parsed.merchant,
+        imported=[iid,old_import[1] if old_import else plan_timestamps[1] if plan_timestamps is not None else now_jst_string(),'receipt',sid,parsed.date,parsed.merchant,
                   parsed.total,parsed.payment_method,'matched_receipt' if linked else '解析済',linked or '',canonical_hash(parsed.model_dump()),
                   "; ".join(part for part in (
                       _without_resolved_total_mismatch(old_import[11])

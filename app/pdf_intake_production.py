@@ -264,6 +264,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
             try:
                 if new_analysis:analyzed+=1
                 result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
+                for code,value in result.get('hold_counts',{}).items():counts[code]=counts.get(code,0)+value
                 if not context.store.load()['pages'][key]['units']:
                     counts['needs_review']+=1
                     if apply:projection.pending(key)

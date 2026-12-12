@@ -99,3 +99,19 @@ def test_completed_medical_history_rejects_changed_frozen_evidence(monkeypatch,f
     else:intent[field][6]='0'*64
     with pytest.raises(StateError):check_request(request,entry['request_id'])
     before=transport.read();assert not service.refresh_needed();service.mark_refreshed();assert transport.read()==before
+
+
+def test_medical_revalidation_crosses_seconds_without_changing_frozen_server_plan(monkeypatch):
+    calls=[]
+    def clock():
+        calls.append(len(calls))
+        return '2026-12-12 00:00:'+str(len(calls)-1).zfill(2)
+    monkeypatch.setattr('app.receipt_confirmation.now_jst_string',clock)
+    runtime,_,ai,port,_,_,entry,service=setup(monkeypatch)
+    answer=runtime.register(entry['request_id'])
+    assert answer['state']=='記帳済み' and answer['exact_readback'] and service.db.writes==3
+    plan=runtime.owner.read()['requests'][entry['request_id']]['posting']['plan']
+    assert plan['rows'][0][1][7]=='2026-12-12 00:00:00'
+    assert plan['rows'][-1][1][1]=='2026-12-12 00:00:01'
+    assert len(calls)==2 and ai.analyze_receipt.call_count==0
+    assert json.loads(port.read(entry['request_id'])['row'][8])==answer
