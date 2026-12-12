@@ -76,12 +76,15 @@ class ReimportStore:
         decoded=decode_root(wire) if isinstance(wire,dict) and (self.storage_enabled or MARKER in wire) else wire
         self.value=validate_store(decoded,expected_digest,spreadsheet_id)
 
-    def save(self, value):
+    def save(self, value, *, preserve_hosted=False):
         validate_store(value,self.expected_digest,self.spreadsheet_id)
         from .receipt_storage import encode_root,enabled
         if enabled(value)!=self.storage_enabled:
             raise StateError('receipt_storage_migration_required')
-        proposed=encoded(encode_root(value) if self.storage_enabled else value)
+        if preserve_hosted:
+            from .receipt_storage import metadata_wire
+            proposed=metadata_wire(value,self.payload)
+        else:proposed=encoded(encode_root(value) if self.storage_enabled else value)
         self._write(value,proposed)
 
     def migrate_storage(self):

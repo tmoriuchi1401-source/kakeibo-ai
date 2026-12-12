@@ -126,3 +126,41 @@ def test_lost_intake_response_keeps_started_and_does_not_resend(monkeypatch):
     assert next(iter(runtime.owner.store.value['receipt_hosted_v1']['requests'].values()))['state']=='started'
     with pytest.raises(StateError):projection.flush()
     assert port.calls.count('intake')==1 and not db.writes
+
+
+def test_unknown_AI_original_is_display_only_without_rereservation_or_old_input_loss(monkeypatch):
+    runtime,_,ai,port,accounting,_,parent,service,db,_,key,uid,runner,plans,context=rig(monkeypatch,'normal')
+    native=service.store.load()
+    unknown=next(k for k,r in native['pages'].items()if not r['units'])
+    native['pages'][unknown]['status']='analysis_started';native['generation']+=1;service.store.save(native)
+    runner.analyze=Mock(side_effect=AssertionError('unknown AI original must not be reanalyzed'))
+    before=deepcopy((service.store.load(),db.data,parent.value))
+    result=production.process(context,None,plans,apply=True,financial_write=False,unified_runtime=runtime)
+    assert result['failure']==result['written']==0 and result['unified_cases']==1
+    entry=json.loads(port.state['cases'][-1][4])
+    assert entry['kind']=='pdf_structure'and entry['hold_reason']=='native_pending_unknown_no_retry'
+    assert not runner.analyze.called and (service.store.load(),db.data,parent.value)==before
+    assert ai.analyze_receipt.call_count==accounting.calls==0 and not db.writes
+    saved=deepcopy(runtime.owner.store.value['receipt_hosted_v1']['requests'])
+    assert production.process(context,None,plans,apply=True,financial_write=False,unified_runtime=runtime)['unified_cases']==0
+    assert runtime.owner.store.value['receipt_hosted_v1']['requests']==saved and (service.store.load(),db.data,parent.value)==before
+
+
+def test_unknown_original_does_not_consume_analysis_slots_or_stop_another_original(monkeypatch):
+    from hashlib import sha256
+    state={'generation':1,'pages':{}}
+    sources=[dict(source_id=s,version='1',sha256=sha256(s.encode()).hexdigest(),mime_type='application/pdf',page_count=3)for s in ('synthetic-first-source','synthetic-second-source')]
+    for source in sources:
+        for number in range(1,4):
+            key=source['source_id']+':'+str(number)
+            state['pages'][key]=dict(page=dict(source=dict(source_file_id=source['source_id']),automatic_classification='normal',observation_complete=True,clearly_sensitive=False),
+                status='analysis_started'if source==sources[0]and number==1 else'observed',analysis=None if source==sources[0]else{'retained':True},authority={},units={})
+    calls=[];runner=SimpleNamespace(written=0,unit_limit=3,analyze=lambda key,**_:calls.append(key))
+    store=SimpleNamespace(load=lambda:deepcopy(state));projection=SimpleNamespace(pending=Mock(),flush=lambda:0,deferred=0,legacy_held=0)
+    monkeypatch.setattr('app.receipt_scan_pdf_reviews.UnifiedPDFProjection',lambda *_args,**_kwargs:projection)
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    runtime=SimpleNamespace(owner=SimpleNamespace(read=lambda:{'financial_write_enabled':False},store=SimpleNamespace(value={})),native_apply=False)
+    context=SimpleNamespace(store=store,runner=lambda _:runner,source=lambda sid:sid.encode())
+    before=deepcopy(state);result=production.process(context,None,sources,apply=True,financial_write=False,unified_runtime=runtime)
+    assert len(calls)==3 and all(k.startswith('synthetic-second-source:')for k in calls)
+    assert state==before and result['written']==0

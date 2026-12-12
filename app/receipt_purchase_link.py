@@ -4,6 +4,7 @@ This selects no new spending and grants no write authority. Missing ownership,
 ambiguous matches and previously linked receipts retain the duplicate hold.
 """
 from copy import deepcopy
+import re
 
 from .drive_run_state import StateError
 from .page_receipt_model import digest
@@ -45,9 +46,17 @@ def existing_purchase(db, parsed, *, receipt_import_id=''):
             or len([r for r in raw if r and r[0] == tx.import_id]) != 1):
         raise StateError('receipt_purchase_link_owner_required')
     row = expenses[0]
+    if len(row)!=13:raise StateError('receipt_purchase_link_owner_required')
+    kinds={normalize_store(provider)}
+    kind_matches=normalize_store(row[7])in kinds and normalize_store(tx.row[7])in kinds
+    if provider=='au PAYカード':
+        from .auto_expense import expense_id
+        if not re.fullmatch(r'aupaycard-mail:[0-9a-f]{24}:\d{3}',tx.import_id) or row[0]!=expense_id(tx.import_id):
+            raise StateError('receipt_purchase_link_owner_required')
+        kinds.add(normalize_store('通常払い'))
+        kind_matches=row[7]==tx.row[7]and normalize_store(row[7])in kinds
     if (len(row) != 13 or row[12] != 'active' or row[9] or row[10] != tx.import_id
-            or row[8] != provider or normalize_store(row[7]) != normalize_store(provider)
-            or normalize_store(tx.row[7]) != normalize_store(provider)
+            or row[8] != provider or not kind_matches
             or _date(row[1]) != parsed.date or _money(row[4]) != parsed.total
             or not merchants_match(row[2], parsed.merchant, aliases)):
         raise StateError('receipt_purchase_link_owner_required')

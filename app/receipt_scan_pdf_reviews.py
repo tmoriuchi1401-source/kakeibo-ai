@@ -56,6 +56,7 @@ class UnifiedPDFProjection:
         runtime=self.runtime;state=runtime.owner.read();entries=[]
         native=self.service.store.load()
         require(native==self.context.store.load())
+        seen=set()
         for kind,key in sorted(self.targets):
             entry=make_pdf_case(self.service,kind,key);source=entry['source']
             require(type(source) is dict and runtime.purpose_services._source_bindings(entry) is None)
@@ -63,8 +64,13 @@ class UnifiedPDFProjection:
             from .receipt_source_identity import pdf_original
             require(len(planned)==1 and source==pdf_original(runtime.owner.store.value,planned[0]))
             pages=[r for r in native['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
-            require(len(pages)==planned[0]['page_count'] and all(
-                r['status'] not in {'analysis_started','privacy_observation_changed'} for r in pages))
+            if any(r['status']=='analysis_started' for r in pages):
+                kind,key='pdf_structure',source['source_id']
+                entry=make_pdf_case(self.service,kind,key)
+                require(entry['hold_reason']=='native_pending_unknown_no_retry')
+            if entry['case_id']in seen:continue
+            seen.add(entry['case_id'])
+            require(len(pages)==planned[0]['page_count'] and all(r['status']!='privacy_observation_changed' for r in pages))
             previous=[r for r in state['requests'].values() if r.get('case_id')==entry['case_id']]
             if kind=='pdf_accounting':
                 units=[r['units'][key] for r in pages if key in r['units']]

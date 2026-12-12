@@ -102,6 +102,22 @@ def encode_root(value):
     return result
 
 
+
+def metadata_wire(value,previous_payload):
+    """Keep unchanged hosted chunks verbatim across Python/Script encoders.
+
+    This is an encoding option for the existing store, not a write capability.
+    A hosted-record/setting change cannot use it. Every old chunk is decoded
+    and verified and the entire proposed logical document must match exactly.
+    """
+    previous=json.loads(previous_payload);old=decode_root(previous)
+    require(enabled(value)==enabled(old) and encoded(value.get('receipt_hosted_v1'))==encoded(old.get('receipt_hosted_v1')))
+    wire=encode_root(value)
+    if enabled(old):
+        wire['receipt_hosted_v1']=deepcopy(previous['receipt_hosted_v1']);wire[MARKER]=deepcopy(previous[MARKER])
+    require(encoded(decode_root(wire))==encoded(value))
+    return encoded(wire)
+
 def decode_root(value):
     """Verify every chunk, record, index and state before exposing logical data."""
     require(type(value) is dict)
