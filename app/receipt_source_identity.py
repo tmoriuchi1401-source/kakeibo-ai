@@ -189,3 +189,25 @@ def admitted_owner(root,metadata,folder):
     require(policy is not None and policy['folder_id']==folder and owner in policy['owners'])
     require(all(any(p['emailAddress']==mail and p['role']=='writer' for p in current['permissions']) for mail in (actor,sa)))
     return True
+
+
+def pdf_original(root,planned):
+    """Keep the original logical version; current metadata is checked later."""
+    lookup(root,{})
+    matches=[b for b in root.get(KEY,{}).values()if b['source']['source_id']==planned['source_id']
+        and b['source']['sha256']==planned['sha256']and b['source']['classification']=='unknown']
+    require(len(matches)<=1)
+    source=deepcopy(matches[0]['source'])if matches else{**{k:planned[k]for k in ('source_id','version','sha256','mime_type')},'classification':'unknown'}
+    require(set(source)=={'source_id','version','sha256','mime_type','classification'}and source['mime_type']=='application/pdf')
+    return source
+
+
+def normal_pdf_source(root,native_source,basic,observations,pins):
+    """Resolve only an already observed normal-inbox metadata baseline."""
+    source=pdf_original(root,dict(source_id=native_source['source_file_id'],sha256=native_source['source_content_hash'],version=basic['version'],mime_type='application/pdf'))
+    baseline=lookup(root,source)
+    if baseline is None:return None
+    proof=verify_reader(baseline,observations,'service_account',pin=pins.get(digest(source)))
+    current=proof['metadata'];require(all(current[k]==basic[k]for k in basic))
+    admitted_owner(root,current,current['parents'][0]);pins[digest(source)]=proof
+    return deepcopy(source)

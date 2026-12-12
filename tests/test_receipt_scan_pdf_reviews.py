@@ -74,7 +74,7 @@ def test_normal_ready_unit_waiting_for_financial_activation_is_not_an_exception(
     for k,r in native['pages'].items():
         if k!=key:r['status']='intentionally_skipped'
     native['generation']+=1;service.store.save(native)
-    runner.analyze=Mock(side_effect=lambda k:dict(status='terminal' if k!=key else 'units_observed'))
+    runner.analyze=Mock(side_effect=lambda k,**_:dict(status='terminal' if k!=key else 'units_observed'))
     before=deepcopy((service.store.load(),db.data))
     result=production.process(context,None,plans,apply=True,financial_write=False,unified_runtime=runtime)
     assert result['written']==0 and result['unchanged']>=1

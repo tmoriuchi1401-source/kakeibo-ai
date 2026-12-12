@@ -121,7 +121,7 @@ def test_unit_accounting_does_not_use_scalar_total_or_metadata_success_as_postin
 def test_native_pdf_factory_reads_ownership_without_constructing_current_inbox_or_cloud_context(monkeypatch):
     from app.receipt_purpose_owner import open_services
     from types import SimpleNamespace
-    sentinel = object();calls = []
+    sentinel = SimpleNamespace();calls = []
     monkeypatch.setattr('app.receipt_pdf_review.open_reviews', lambda env, settings: calls.append((env, settings)) or sentinel)
     def forbidden(*args, **kwargs):pytest.fail('read-only review must not admit a PDF or open Cloud authority')
     monkeypatch.setattr('app.pdf_intake_production.Context', forbidden)
@@ -129,4 +129,5 @@ def test_native_pdf_factory_reads_ownership_without_constructing_current_inbox_o
     env = dict(PDF_INTAKE_CONFIG_FILE_ID='existing-private-config')
     services = open_services(settings, object(), forbidden, env)
     assert services._get('pdf') is sentinel and services._get('pdf') is sentinel
+    assert callable(sentinel.normal_source)
     assert calls == [(env, settings)]

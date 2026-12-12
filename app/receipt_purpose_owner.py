@@ -423,7 +423,14 @@ def open_services(settings, store, verify, env, *, read_pacer=None,financial_db=
     if env.get('PDF_INTAKE_CONFIG_FILE_ID'):
         from .receipt_pdf_review import open_reviews
         def pdf():
-            return open_reviews(env,settings)
+            from . import receipt_source_identity as identity
+            from .google_clients import read_only_drive_service
+            service=open_reviews(env,settings);pins={}
+            def original(native,basic):
+                observations=[read_only_drive_service().files().get(fileId=basic['id'],fields=identity.FIELDS).execute(num_retries=0)for _ in range(2)]
+                return identity.normal_pdf_source(store.value,native,basic,observations,pins)
+            service.normal_source=original
+            return service
         factories['pdf']=pdf
     return NativePurposeServices(factories=factories)
 
