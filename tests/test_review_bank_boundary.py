@@ -80,6 +80,13 @@ def without_incident_receipt_delta(path,source):
     The fixture captures the public reviewed main before this incident change.
     Unknown changes, including inside a declared block, fail this comparison.
     """
+    if path=='app/production_run.py':
+        before='COUNT_KEYS = frozenset({\n'
+        after=('from .receipt_execution_diagnostics import PDF_HOLD_COUNTS\n\n'
+               'COUNT_KEYS = PDF_HOLD_COUNTS | frozenset({\n')
+        assert source.count(after)==1,'fixed PDF count-only delta changed'
+        source=source.replace(after,before,1)
+        assert sha(source)=='b7def2f601f0bfb6e998e4e1320783eb939c4c628e4f979f618517428deddcad','unreviewed main285 execution change'
     if path=='app/production_flow.py':
         source=without_existing_review_delta(path,source)
         normal=json.loads((ROOT/'tests/fixtures/receipt_normal_cutover_shared_delta.json').read_text(encoding='utf-8'))
@@ -219,3 +226,13 @@ def test_existing_review_delta_rejects_scope_owner_and_schedule_mutations(path,o
     source=(ROOT/path).read_text(encoding='utf-8');changed=source.replace(old,new)
     assert changed!=source
     with pytest.raises(AssertionError):without_existing_review_delta(path,changed)
+
+
+@pytest.mark.parametrize('old,new',[
+    ('PDF_HOLD_COUNTS | frozenset({','PDF_HOLD_COUNTS or frozenset({'),
+    ('COUNT_KEYS = PDF_HOLD_COUNTS','COUNT_KEYS = {"PRIVATE"} | PDF_HOLD_COUNTS'),
+])
+def test_pdf_diagnostic_delta_cannot_hide_shared_count_changes(old,new):
+    path='app/production_run.py';source=(ROOT/path).read_text(encoding='utf-8')
+    changed=source.replace(old,new);assert changed!=source
+    with pytest.raises(AssertionError):without_incident_receipt_delta(path,changed)
