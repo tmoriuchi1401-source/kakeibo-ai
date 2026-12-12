@@ -300,3 +300,13 @@ private production parent authorityを検査する。metadata専用親や接続�
 
 Script、UI、認証、税計算、writer、設定を新設しない。このコード差分だけでは金融・定期を有効化せず、
 本番反映・固定対象での限定金融適用・通常有効化には別承認を必要とする。
+
+
+## 登録済みPDF Unitの既存購入接続（合成検証段階）
+
+統合確認で真正に登録したPDF Unitも、同じ`receipt_purchase_link`と`NativeReceiptWriter`へ
+接続する。登録snapshot・商品ID・既存native candidateを保持し、既存購入が一意に証明できた
+場合だけレシート1行・取込1行を追加する。支出行、金額、カテゴリは変更しない。
+通常のRoot金融権限・共通親・Scriptのwriting/finish、原本検証とnative intentを各書込みで検査する。
+過去の金融OFF固定承認は0支出行の新planを受け入れず、旧snapshot・planはそのまま読む。
+UNKNOWN・部分反映では再送せず、商品情報の保持とiPhone表示の実受入れを区別する。

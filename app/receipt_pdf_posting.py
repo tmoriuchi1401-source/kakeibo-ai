@@ -20,6 +20,7 @@ from .receipt_execution_diagnostics import mark
 SCHEMA='receipt-pdf-posting-plan-v1'
 INTENT='receipt-pdf-posting-intent-v1'
 BUNDLE='receipt-pdf-native-plan-v1'
+LINK_BUNDLE='receipt-pdf-registered-purchase-link-v1'
 
 
 def require(value):
@@ -30,16 +31,28 @@ def _hash(value):return type(value) is str and re.fullmatch('[a-f0-9]{64}',value
 
 
 def effect(plan):
-    require(type(plan) is dict and set(plan)=={'operations','digest','total','receipt_count','item_count','import_count'})
+    fields={'operations','digest','total','receipt_count','item_count','import_count'}
+    linked=type(plan) is dict and 'purchase_link' in plan
+    require(type(plan) is dict and set(plan)==fields|({'purchase_link'} if linked else set()))
     operations=plan['operations'];require(type(operations) is list and len(operations)==3)
     require([r['table'] for r in operations]==['レシート','支出明細','取込データ']
         and all(set(r)=={'table','rows'} and type(r['rows']) is list for r in operations)
         and all(type(plan[k]) is int for k in ('receipt_count','item_count','import_count'))
         and len(operations[0]['rows'])==len(operations[2]['rows'])==plan['receipt_count']==plan['import_count']==1
-        and 1<=len(operations[1]['rows'])==plan['item_count']<=MAX_ITEMS
+        and (len(operations[1]['rows'])==plan['item_count']==0 if linked else 1<=len(operations[1]['rows'])==plan['item_count']<=MAX_ITEMS)
         and type(plan['total']) is int and 1<=plan['total']<=99999999
-        and sum(r[4] for r in operations[1]['rows'])==plan['total']
+        and (linked or sum(r[4] for r in operations[1]['rows'])==plan['total'])
         and plan['digest']==digest(operations))
+    if linked:
+        from .receipt_purchase_link import MODE
+        from .receipt_reimport import _money
+        link=plan['purchase_link']
+        require(type(link) is dict and link.get('mode')==MODE and link.get('digest')==digest({k:v for k,v in link.items() if k!='digest'})
+            and [t for t,row in link['rows']]==['レシート','取込データ']
+            and link['rows']==[[op['table'],row] for op in operations for row in op['rows']]
+            and link['parsed']['total']==plan['total']
+            and _money(link['payment']['expense_row'][4])==plan['total']
+            and link['steps']==[dict(title=t,row=row,mode='append') for t,row in link['rows']])
     return dict(rows_digest=plan['digest'],receipt_count=1,expense_rows=plan['item_count'],import_count=1,total=plan['total'])
 
 
@@ -105,7 +118,7 @@ def check_bundle(plan):
     require(type(plan) is dict and set(plan)=={'schema','entry','snapshot','page_key','unit_id','unit_digest','page','native_plan',
         'native_snapshot','confirmation','categories','before_registry_digest','before_ledger_digest','registry_binding_digest','source_binding_digest',
         'before_financial_digest','before_financial_metadata_digest','review_binding','digest'}
-        and plan['schema']==BUNDLE and plan['digest']==digest({k:v for k,v in plan.items() if k!='digest'}))
+        and plan['schema'] in {BUNDLE,LINK_BUNDLE} and (plan['schema']==LINK_BUNDLE)==('purchase_link' in plan['native_plan']) and plan['digest']==digest({k:v for k,v in plan.items() if k!='digest'}))
     entry=p.check_case(plan['entry']);p.validate_snapshot(plan['snapshot'],entry)
     receiver=plan['review_binding']
     require(type(receiver) is dict and set(receiver)=={'script_id','deployment_id','owner_email','spreadsheet_id','folder_id'}
@@ -129,7 +142,13 @@ def check_bundle(plan):
         and type(proof['verified_at']) is int and proof['verified_at']>0
         and [r['item_id'] for r in native_snapshot['items']]==observed['items_view']['item_ids'])
     require(len(encoded({k:v for k,v in plan.items() if k!='digest'}))<=180000)
-    effect(plan['native_plan']);return plan
+    effect(plan['native_plan'])
+    if plan['schema']==LINK_BUNDLE:
+        from .pdf_intake_runner import ledger_source_id
+        linked=plan['native_plan']['purchase_link'];source=entry['source']
+        require(linked['source']==dict(source,source_id=ledger_source_id(plan['unit_id']),classification='normal',transaction_kind='purchase')
+            and linked['receipt_uri']=='https://drive.google.com/file/d/'+source['source_id']+'/view#page='+str(plan['page']['page_number']))
+    return plan
 
 
 def writing_result(rid,snapshot_digest,plan):
@@ -236,10 +255,18 @@ def prepare(runtime,entry,*,db,observe_financial,normal_claimed=None):
     require(record['status']!='privacy_observation_changed')
     unit=record['units'][observed['unit_id']];proposal=validated['native_proposal'];categories=db.categories();ledger=ledger_snapshot(db)
     require(service.read_categories()==categories and digest(unit)==observed['unit_digest'])
-    planned=native_plan(proposal['validation']['parsed'],observed['unit_id'],record['page'],categories,unit['candidate']['prepared_at'])
+    parsed=proposal['validation']['parsed'];planned=None
+    if normal_claimed is not None:
+        from .receipt_purchase_link import existing_purchase
+        if existing_purchase(db,ReceiptResult.model_validate(parsed)) is not None:
+            from .receipt_normal_pdf_posting import prepare_registered_link
+            planned=prepare_registered_link(runtime,parsed,observed['unit_id'],record['page'],unit['candidate']['prepared_at'],entry['source'])
+            require(planned is not None)
+    if planned is None:
+        planned=native_plan(parsed,observed['unit_id'],record['page'],categories,unit['candidate']['prepared_at'])
+        check_duplicates(db,ledger_source_id(observed['unit_id']),ReceiptResult.model_validate(parsed))
     require(not existing_source_owner(db,entry['source']))
-    check_duplicates(db,ledger_source_id(observed['unit_id']),ReceiptResult.model_validate(proposal['validation']['parsed']))
-    result=dict(schema=BUNDLE,entry=deepcopy(entry),snapshot=json.loads(frozen['row'][5]),page_key=observed['page_key'],
+    result=dict(schema=LINK_BUNDLE if 'purchase_link' in planned else BUNDLE,entry=deepcopy(entry),snapshot=json.loads(frozen['row'][5]),page_key=observed['page_key'],
         unit_id=observed['unit_id'],unit_digest=digest(unit),page=deepcopy(record['page']),native_plan=planned,
         native_snapshot=deepcopy(proposal['snapshot']),confirmation=deepcopy(proposal['registration_evidence']['confirmation']),
         categories=deepcopy(categories),before_registry_digest=digest(before),before_ledger_digest=digest(ledger),

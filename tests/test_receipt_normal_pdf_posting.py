@@ -17,7 +17,7 @@ from test_receipt_pdf_review import PDF_RAW
 from test_receipt_pdf_posting import financial
 
 
-def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False):
+def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None):
     if shared:
         runtime,_,ai,old,accounting,_,parent,service,_,db,_,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     else:
@@ -38,7 +38,7 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False):
     else:
         from app.receipt_purpose_owner import stage
         stage(runtime,entry,ordinary_question=True)
-    bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100))
+    bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100,**(inputs or {})))
     from app import receipt_review_layout as layout
     col=bridge.state['column_grid'][0].index(entry['case_id'])
     for logical,value in ((4,count*100),(5,0)):
@@ -220,3 +220,96 @@ def test_unknown_finish_never_emits_a_success_to_projection(monkeypatch):
     progress.assert_not_called()
     with pytest.raises(StateError):runtime.process_pending(stage_sources=False,progress=progress)
     assert len(db.writes)==3;progress.assert_not_called()
+
+
+def registered_purchase(monkeypatch,*,payment='au PAY'):
+    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,inputs=dict(payment=payment))
+    expense=['existing-purchase',entry['draft']['date'],entry['draft']['merchant'],'Preserved product',400,
+        '食費','食料品','au PAY','au PAY','','aupay:existing-purchase','Preserved memo','active']
+    imported=[expense[10],'old timestamp','au PAY','old-import-source',expense[1],expense[2],400,'au PAY',
+        'auto_expense',expense[0],'old hash','Purchase']
+    db.data['支出明細'].append(expense);db.data['取込データ'].append(imported)
+    db.get=lambda region:[] if region=="'店舗'!A2:C" else db.get_raw(region)
+    def sheet_rows(region,**_):
+        title=region.split("'")[1]
+        if title in db.data:return db.get_raw(region)
+        if title=='要確認':return []  # This fixture has no historical review inputs.
+        rows=deepcopy(accounting.rows[title]);return rows if '!A1:' in region else rows[1:]
+    runtime.writer.readers=SimpleNamespace(sheet_rows=sheet_rows)
+    return runtime,bridge,entry,service,db,accounting,ai,parent
+
+
+def test_registered_pdf_uses_actual_purchase_writer_without_second_expense(monkeypatch):
+    runtime,bridge,entry,service,db,_,ai,_=registered_purchase(monkeypatch)
+    old=deepcopy(db.data);registry=deepcopy(service.store.load())
+    result=runtime.register(entry['request_id'])
+    assert result['state']=='記帳済み' and result['financial_write_count']==2 and result['exact_readback']
+    assert db.data['支出明細']==old['支出明細'] and len(db.writes)==2
+    assert db.data['レシート'][:-1]==old['レシート'] and db.data['取込データ'][:-1]==old['取込データ']
+    assert db.data['取込データ'][-1][8:10]==['matched_receipt','existing-purchase']
+    key=next(k for k,r in registry['pages'].items() if entry['native_ref']['key'] in r['units'])
+    unit=service.store.load()['pages'][key]['units'][entry['native_ref']['key']]
+    assert unit['candidate']==registry['pages'][key]['units'][entry['native_ref']['key']]['candidate']
+    assert unit['status']=='reconciled_existing' and unit['intent']['request_id']==entry['request_id']
+    assert unit['intent']['status']=='complete' and unit['readback']['spending_delta']==0
+    assert ai.analyze_receipt.call_count==0 and bridge.calls.count('finish')==1
+    state=runtime.owner.store.transport.read();writes=deepcopy(db.writes)
+    with pytest.raises(StateError):runtime.register(entry['request_id'])
+    assert state==runtime.owner.store.transport.read() and writes==db.writes
+
+
+@pytest.mark.parametrize('after',[1,2])
+def test_registered_pdf_link_lost_append_retains_native_and_root_fences(monkeypatch,after):
+    runtime,_,entry,service,db,_,ai,_=registered_purchase(monkeypatch);db.fail_after=after
+    try:runtime.register(entry['request_id'])
+    except StateError:pass
+    assert len(db.writes)==after
+    old=deepcopy(db.writes);root=runtime.owner.store.transport.read();native=service.store.load()
+    with pytest.raises(StateError):runtime.register(entry['request_id'])
+    assert old==db.writes and root==runtime.owner.store.transport.read() and native==service.store.load()
+    assert db.data['支出明細'][0][0]=='existing-purchase' and ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['blank_payment','wrong_provider','void','already_linked','ambiguous'])
+def test_registered_pdf_purchase_uncertainty_cannot_fall_through_to_new_spending(monkeypatch,change):
+    runtime,_,entry,_,db,_,_,_=registered_purchase(monkeypatch,
+        payment='' if change=='blank_payment' else 'PayPay' if change=='wrong_provider' else 'au PAY')
+    if change=='void':db.data['支出明細'][0][12]='void'
+    if change=='already_linked':
+        row=deepcopy(db.data['取込データ'][0]);row[0]='receipt:another-source';row[2]='receipt';db.data['取込データ'].append(row)
+    if change=='ambiguous':
+        row=deepcopy(db.data['取込データ'][0]);row[0]='aupay:second';db.data['取込データ'].append(row)
+    before=deepcopy(db.data)
+    with pytest.raises(StateError):runtime.register(entry['request_id'])
+    assert db.data==before and db.writes==[]
+
+
+@pytest.mark.parametrize('change',['purchase','source','parent','UI_reply'])
+def test_registered_link_checks_owner_source_and_UI_after_each_side_effect(monkeypatch,change):
+    runtime,_,entry,service,db,_,_,parent=registered_purchase(monkeypatch)
+    if change=='purchase':
+        write=runtime.review.writing
+        def changed(*args):
+            result=write(*args);db.data['支出明細'][0][4]+=1;return result
+        monkeypatch.setattr(runtime.review,'writing',changed)
+    elif change=='source':
+        verify=service.shared_sources.verify
+        def changed(*args,**kw):
+            result=verify(*args,**kw)
+            if db.writes:result=deepcopy(result);result['source']['version']='999'
+            return result
+        monkeypatch.setattr(service.shared_sources,'verify',changed)
+    elif change=='parent':
+        write=runtime.review.writing
+        def changed(*args):
+            result=write(*args);parent.fail('receipts');return result
+        monkeypatch.setattr(runtime.review,'writing',changed)
+    else:
+        finish=runtime.review.finish
+        def changed(*args):finish(*args);raise TimeoutError()
+        monkeypatch.setattr(runtime.review,'finish',changed)
+    with pytest.raises((StateError,TimeoutError)):runtime.register(entry['request_id'])
+    assert len(db.writes)==dict(purchase=0,source=1,parent=0,UI_reply=2)[change]
+    before=deepcopy(db.data);writes=deepcopy(db.writes);root=runtime.owner.store.transport.read()
+    with pytest.raises(StateError):runtime.register(entry['request_id'])
+    assert db.data==before and db.writes==writes and root==runtime.owner.store.transport.read()

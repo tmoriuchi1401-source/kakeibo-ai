@@ -71,9 +71,50 @@ def link_existing_unit(runtime,runner,key,uid,original):
     plan=json.loads(json.dumps(plan,ensure_ascii=False))
     require(plan.get('mode')==MODE and [t for t,row in plan['rows']]==['レシート','取込データ']
         and plan['rows'][0][1][5]==uri and plan['parsed']==validation['parsed'])
-    runner.gate().authorize(page);runtime._fresh(original);normal_context(runtime)
+    return apply_purchase_link(runtime,runner,key,uid,original,record,plan,str(uuid4()))
+
+
+def prepare_registered_link(runtime,parsed,uid,page,stamp,original):
+    """Same native purchase planner, with the registered Unit's stable stamp."""
+    from .models import ReceiptResult
+    from .receipt_hosted_writer import NativeReceiptWriter
+    from .pdf_intake_runner import ledger_source_id
+    from .pdf_review_fields import original_uri
+    from .receipt_purchase_link import MODE
+    require(original['source_id']==page['source']['source_file_id']
+        and original['sha256']==page['source']['source_content_hash'])
+    source=dict(original,source_id=ledger_source_id(uid),classification='normal',transaction_kind='purchase')
+    writer=NativeReceiptWriter(runtime.writer.db,runtime.writer.authority,
+        clock=lambda:stamp,readers=runtime.writer.readers)
+    uri=original_uri(original['source_id'],page['page_number'])
+    plan=json.loads(json.dumps(writer.prepare(ReceiptResult.model_validate(parsed),source,uri,receipt_uri=uri),ensure_ascii=False))
+    if plan.get('mode')!=MODE:return None
+    operations=[dict(table=title,rows=[row for t,row in plan['rows'] if t==title])
+        for title in ('レシート','支出明細','取込データ')]
+    return dict(operations=operations,digest=digest(operations),total=parsed['total'],receipt_count=1,
+        item_count=0,import_count=1,purchase_link=plan)
+
+
+def post_registered_link(execution,runner,key,uid,record,validation):
+    runtime=execution.normal_runtime;require(runtime is not None)
+    expected=prepare_registered_link(runtime,validation['parsed'],uid,record['page'],record['units'][uid]['candidate']['prepared_at'],execution.plan['entry']['source'])
+    require(expected is not None);execution.authorize(runner,key,uid,record,expected)
+    source=execution.plan['entry']['source']
+    result=apply_purchase_link(runtime,runner,key,uid,source,record,expected['purchase_link'],execution.request_id,execution=execution)
+    require(result['linked_existing'] and result['spending_delta']==0)
+    return dict(status='imported',write=1,items=0,total=expected['total'])
+
+
+def apply_purchase_link(runtime,runner,key,uid,original,record,plan,request_id,*,execution=None):
+    """One shared durable native link intent; no retry or new writer."""
+    normal_context(runtime)
+    unit=record['units'][uid];candidate=unit['candidate'];page=record['page'];source=plan['source']
+    require(unit['intent'] is None and unit['posting_authority'] is None and runner.written<runner.unit_limit)
+    if execution is None:runner.gate().authorize(page)
+    else:execution.guard()
+    runtime._fresh(original);normal_context(runtime)
     latest=runner.store.load();require(latest['pages'][key]==record)
-    intent=dict(schema=AUTOMATIC_LINK,request_id=str(uuid4()),source=deepcopy(original),unit_id=uid,candidate_digest=candidate['record']['digest'],
+    intent=dict(schema=AUTOMATIC_LINK,request_id=request_id,source=deepcopy(original),unit_id=uid,candidate_digest=candidate['record']['digest'],
         plan=plan,status='claimed',claimed_at=runner.clock(),posting_binding=None)
     latest['pages'][key]['units'][uid]['intent']=deepcopy(intent);latest['generation']+=1
     try:runner.store.save(latest)
@@ -83,7 +124,8 @@ def link_existing_unit(runtime,runner,key,uid,original):
     def guard(current_plan):
         normal_context(runtime);runtime._fresh(original)
         require(current_plan==plan and runner.store.load()['pages'][key]==claimed)
-        runner.gate().authorize(page)
+        if execution is None:runner.gate().authorize(page)
+        else:execution.guard()
     try:
         result=runtime.writer.apply(plan,verify_intent=guard);guard(plan)
         require(result['exact_readback']is True and result['write_count']==2
@@ -95,7 +137,7 @@ def link_existing_unit(runtime,runner,key,uid,original):
         latest['generation']+=1;runner.store.save(latest)
         require(runner.store.load()==latest);normal_context(runtime);runtime._fresh(original)
     except Exception:raise StateError('pdf_registered_reconciliation_required')from None
-    return dict(status='imported',write=1,linked_existing=True,spending_delta=0,items=len(parsed.items),total=parsed.total)
+    return dict(status='imported',write=1,linked_existing=True,spending_delta=0,items=len(plan['parsed']['items']),total=plan['parsed']['total'])
 
 
 def source_fingerprint(runtime,entry):
