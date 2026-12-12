@@ -248,7 +248,7 @@ def _run_from_environment(env,*,apply):
     if type(selected) is dict and selected.get('schema')in {analyzed_recovery.SCHEMA,analyzed_recovery.UNWRITTEN}:
         return analyzed_recovery.run_from_environment(env,apply=apply)
     from . import receipt_existing_parent_recovery as existing_recovery
-    if type(selected) is dict and selected.get('schema')==existing_recovery.SCHEMA:
+    if type(selected) is dict and selected.get('schema')in {existing_recovery.SCHEMA,existing_recovery.FENCED}:
         return existing_recovery.run_from_environment(env,apply=apply)
     from . import review_parent_reconciliation as review_recovery
     if type(selected) is dict and selected.get('schema')==review_recovery.SCHEMA:

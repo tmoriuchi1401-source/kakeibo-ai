@@ -646,7 +646,7 @@ function receiptReviewSourceAtRegistration_(source,c,entry,observeOnly=false) {
   const installed=receiptReviewSharedPlan_(c),identity=installed && receiptIdentityRecord_(installed.root,source);
   if(identity) {
     const m=identity.legacy_metadata;
-    if(receiptCanonical_(m.parents)!==receiptCanonical_([folder]) || m.owners[0].emailAddress!==c.owner_email)
+    if(receiptCanonical_(m.parents)!==receiptCanonical_([folder]) || !receiptReviewIdentityOwner_(installed,c,m,folder))
       throw Error('review_source_identity_changed');
     receiptIdentityVerify_(identity,()=>JSON.parse(get(root+'?fields='+encodeURIComponent(REVIEW_IDENTITY_FIELDS)).getContentText()));
     if(receiptCanonical_(receiptIdentityRecord_(receiptReviewSharedPlan_(c).root,source))!==receiptCanonical_(identity))throw Error('review_source_identity_changed');
@@ -670,6 +670,15 @@ function receiptReviewSourceAtRegistration_(source,c,entry,observeOnly=false) {
     .map(b=>('0'+((b+256)%256).toString(16)).slice(-2)).join('');
   if(hash!==source.sha256)throw Error('review_source_mismatch');
   if(receiptCanonical_(metadata())!==receiptCanonical_(before))throw Error('review_source_changed');
+}
+function receiptReviewIdentityOwner_(installed,c,m,folder) {
+  if(m.owners[0].emailAddress===c.owner_email)return true;
+  const key='receipt_normal_source_owners_v1',policy=installed.root[key],
+    owners=[...new Set([c.owner_email,...[...installed.plan.bindings,...(installed.plan.owned_bindings || [])].map(b=>b.metadata.owners[0].emailAddress)])].sort(),
+    value={schema:key,folder_id:folder,shared_plan_digest:installed.plan.digest,owners};
+  value.digest=receiptSheetsHash_(receiptCanonical_(value));
+  if(folder!==c.folder_id || receiptCanonical_(policy)!==receiptCanonical_(value) || !owners.includes(m.owners[0].emailAddress))return false;
+  return [c.owner_email,installed.plan.service_account_email].every(mail=>m.permissions.some(p=>p.emailAddress===mail && p.role==='writer'));
 }
 function receiptReviewEditor_(event,c) {
   // EffectiveUser is the installable trigger owner, never proof of who edited.
@@ -794,7 +803,7 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
   if(command.action==='policy_recheck')return receiptReviewPolicyCommand_(command,ports,c,entries,table);
   if(command.action==='status') {
     const shared=receiptReviewSharedPlan_(c);
-    return {enabled:c.enabled,source_identity:'receipt-source-identity-v1',
+    return {enabled:c.enabled,source_identity:'receipt-source-identity-v1',source_owner_policy:'existing-native-owners-v1',
     ...(typeof receiptHostedRestoreRegistration==='function'?{registration_restoration:'receipt-source-restoration-v1',
       registration_root_digest:shared?receiptSheetsHash_(receiptCanonical_(shared.root)):null}:{}),
     native_intake_ack:'entry-digest-v1',native_storage_reader:'receipt-hosted-store-v2',ui_width:ports.uiWidth?ports.uiWidth():98,...(ports.uiLayout?ports.uiLayout():{}),

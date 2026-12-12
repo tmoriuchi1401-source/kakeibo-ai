@@ -12,6 +12,7 @@ from .page_receipt_model import digest
 
 KEY = 'receipt_source_identity_baselines_v1'
 SCHEMA = 'receipt-source-identity-v1'
+OWNER_POLICY = 'receipt_normal_source_owners_v1'
 FIELDS = 'id,mimeType,parents,version,trashed,size,sha256Checksum,headRevisionId,owners(emailAddress),permissions,properties,appProperties,inheritedPermissionsDisabled'
 LEGACY = ('id','mimeType','parents','version','trashed','size','sha256Checksum','owners','permissions')
 PERMISSION = {'id','type','emailAddress','domain','role','deleted','allowFileDiscovery','expirationTime',
@@ -146,11 +147,45 @@ def add_baseline(root,record):
     return result
 
 
-def initial_capture(source,owners,accounts):
-    """Only for a newly reserved ordinary source, after the existing privacy gate."""
-    require(source.get('classification')=='normal' and len(owners)==len(accounts)==2)
+def initial_observation(source,owners,accounts):
+    """Initial metadata only. UNKNOWN/medical observations grant no AI or write."""
+    require(source.get('classification') in {'normal','unknown','medical'} and len(owners)==len(accounts)==2)
     owner,sa=observation(owners[0]),observation(accounts[0])
     require(owner==observation(owners[1]) and sa==observation(accounts[1]) and owner['version']==source['version'])
     record=dict(schema=SCHEMA,source=deepcopy(source),legacy_metadata=legacy(owner),owner=owner,service_account=sa,
                 approval_reference='existing ordinary intake initial capture',evidence_digest=digest(dict(source=source,owner=owner,service_account=sa)))
     record['digest']=digest(record);return check(record)
+
+
+def initial_capture(source,owners,accounts):
+    """Only for a newly reserved ordinary source, after the existing privacy gate."""
+    require(source.get('classification')=='normal')
+    return initial_observation(source,owners,accounts)
+
+
+def proposed_owner_policy(root):
+    """No new principal: exactly the already installed native source owners."""
+    from .receipt_shared_sources import KEY,validate_plan,all_bindings
+    from .receipt_normal_scope import completed
+    manifest=root['manifest'];plan=validate_plan(root[KEY],manifest['owner_email'],manifest['sa_email'])
+    normal=completed(root);require(normal is not None)
+    value=dict(schema=OWNER_POLICY,folder_id=normal['config']['after_binding']['folder_id'],
+        shared_plan_digest=plan['digest'],owners=sorted({manifest['owner_email'],
+            *(b['metadata']['owners'][0]['emailAddress'] for b in all_bindings(plan))}))
+    value['digest']=digest(value);return value
+
+
+def check_owner_policy(root):
+    if OWNER_POLICY in root:require(root[OWNER_POLICY]==proposed_owner_policy(root))
+
+
+def admitted_owner(root,metadata,folder):
+    """Existing actor/SA access stays required; never infer trust from sharing."""
+    current=observation(metadata);manifest=root['manifest'];actor=manifest['owner_email']
+    require(current['parents']==[folder]);check_owner_policy(root)
+    owner=current['owners'][0]['emailAddress']
+    if owner==actor:return True
+    policy=root.get(OWNER_POLICY);sa=manifest['sa_email']
+    require(policy is not None and policy['folder_id']==folder and owner in policy['owners'])
+    require(all(any(p['emailAddress']==mail and p['role']=='writer' for p in current['permissions']) for mail in (actor,sa)))
+    return True

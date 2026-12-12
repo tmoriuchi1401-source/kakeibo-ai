@@ -39,7 +39,8 @@ class ReceiptOwner:
         analyzed_history(self.store.value)
         from .receipt_source_restoration import guard_history as restoration_history
         restoration_history(self.store.value)
-        from .receipt_source_identity import lookup
+        from .receipt_source_identity import lookup,check_owner_policy
+        check_owner_policy(self.store.value)
         lookup(self.store.value,{})  # Validate every installed baseline, even before intake.
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
@@ -754,17 +755,18 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
     from .receipt_intake_application import configuration as intake_application_configuration
     from .daily_history_correction import open_selection
     def capture_identity(source):
-        from .receipt_source_identity import FIELDS,initial_capture,require
+        from .receipt_source_identity import FIELDS,initial_observation,admitted_owner,require
         from .google_clients import read_only_drive_service
-        require(review.status().get('source_identity')=='receipt-source-identity-v1')
+        status=review.status();require(status.get('source_identity')=='receipt-source-identity-v1')
         reader=read_only_drive_service();owners=[];accounts=[];sid=source['source_id']
         for _ in range(2):
             response=review.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=FIELDS),timeout=30,allow_redirects=False)
             require(response.status_code==200);owners.append(response.json())
             accounts.append(reader.files().get(fileId=sid,fields=FIELDS).execute(num_retries=0))
-        require(owners[0]['owners']==[dict(emailAddress=store.value['manifest']['owner_email'])]
-                and owners[0]['parents']==[review_source_folder(settings,store,env,source)])
-        return initial_capture(source,owners,accounts)
+        admitted_owner(store.value,owners[0],review_source_folder(settings,store,env,source))
+        if owners[0]['owners']!=[dict(emailAddress=store.value['manifest']['owner_email'])]:
+            require(status.get('source_owner_policy')=='existing-native-owners-v1')
+        return initial_observation(source,owners,accounts)
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=native_apply, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
