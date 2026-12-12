@@ -134,7 +134,12 @@ def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
     check_case(entry)
     capacity = MAX_ITEMS if type(row) is list and len(row) == COLUMN_WIDTH else LEGACY_ITEMS
     flat_items = item_values(row) if type(row) is list and len(row) in (WIDTH,112,COLUMN_WIDTH) else []
-    if capacity == MAX_ITEMS:row = row[:112]
+    payment = row[103] if capacity == MAX_ITEMS else ''
+    if payment != '' and (type(payment) is not str or not payment.strip() or len(payment)>200
+            or payment.strip().startswith('=') or '\n' in payment or '\r' in payment):
+        raise ValueError('payment_method_invalid')
+    if capacity == MAX_ITEMS:
+        row = row[:112];row[103] = ''  # Only this existing input is newly editable.
     if type(row) is list and len(row) == 112:
         from .receipt_review_purposes import ordinary_row
         row = ordinary_row(row)
@@ -193,6 +198,8 @@ def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
         total_confirmed=True if approval_method == APPROVAL_METHOD else row[-1], note=row[7])
     if approval_method == APPROVAL_METHOD:
         inputs["approval_method"] = approval_method
+    if payment:
+        inputs['payment_method'] = payment
     return dict(schema=SCHEMA, case_id=entry["case_id"], source=deepcopy(entry["source"]),
         baseline_digest=entry["baseline_digest"], input_version=digest(inputs), inputs=inputs, operations=operations)
 
@@ -217,6 +224,9 @@ def validate_snapshot(snapshot, entry):
     if capacity == MAX_ITEMS and approval_method != APPROVAL_METHOD:raise ValueError('approval_method_invalid')
     row = make_row(entry,capacity=capacity)
     row[8] = "register:"+entry["request_id"]
+    if 'payment_method' in inputs:
+        if capacity!=MAX_ITEMS:raise ValueError('payment_method_invalid')
+        row[103] = inputs['payment_method']
     row[3], row[7], row[96], row[97] = inputs["receipt_total"], inputs["note"], inputs["tax_mode"], inputs["total_confirmed"]
     for i, item in enumerate(inputs["items"]):
         if i >= capacity:
