@@ -14,6 +14,7 @@ from . import receipt_pdf_posting as posting
 SCHEMA='receipt-posted-normal-completion-v1'
 HISTORY='receipt_posted_normal_completion_history'
 DELIVERED='receipt-posted-normal-delivery-completion-v1'
+ORDINARY='receipt-posted-ordinary-parent-completion-v1'
 HASHES=('native_sha256','parent_sha256','financial_sha256','financial_metadata_sha256','registry_sha256','ui_sha256','source_binding_digest')
 
 def validate(record):
@@ -29,7 +30,7 @@ def validate(record):
 
 def parent_after(raw,binding,record):
     from .production_ledger import validate_ledger,ProductionLedger
-    validate(record);require(sha256(raw).hexdigest()==record['parent_sha256'])
+    (validate_ordinary if type(record)is dict and record.get('schema')==ORDINARY else validate)(record);require(sha256(raw).hexdigest()==record['parent_sha256'])
     initial=validate_ledger(base64.b64decode(record['initial_parent_exact_b64']),binding);expected=deepcopy(initial)
     require(all(s['phase']=='ready'and not s['attempt']and not s['error']for s in initial['sources'].values()))
     expected['generation']+=2;expected['sources']['receipts'].update(phase='pending',attempt=record['parent_attempt'],error='source_execution_failed')
@@ -90,6 +91,107 @@ def root_write_transport(transport,wire):
     guarded=ReleaseOnlyTransport(transport,sha256(wire).hexdigest())
     guarded.binding=transport.binding  # The original read-only identity is still required after save.
     return guarded
+
+
+def validate_ordinary(record):
+    fields={'schema','failed_run','failed_sha','parent_attempt','initial_parent_exact_b64','source_id','request_id',
+        'native_logical_sha256','manifest_digest','review_binding_digest','before_financial_sha256','before_financial_metadata_sha256',
+        'effect_evidence_sha256','history_present','evidence_reference',*HASHES}
+    require(type(record)is dict and set(record)==fields and record['schema']==ORDINARY
+        and type(record['failed_run'])is int and record['failed_run']>0 and type(record['history_present'])is bool)
+    for name,pattern in [('failed_sha','[a-f0-9]{40}'),('parent_attempt','[a-f0-9]{32}'),('source_id','[A-Za-z0-9_-]{10,150}')]:
+        require(type(record[name])is str and re.fullmatch(pattern,record[name]))
+    require(record['request_id']is None or type(record['request_id'])is str and re.fullmatch('[a-f0-9-]{36}',record['request_id']))
+    for name in fields-{'schema','failed_run','failed_sha','parent_attempt','source_id','request_id','initial_parent_exact_b64','history_present'}:
+        require(type(record[name])is str and re.fullmatch('[a-f0-9]{64}',record[name]))
+    require(type(record['initial_parent_exact_b64'])is str and len(record['initial_parent_exact_b64'])<=88000)
+    base64.b64decode(record['initial_parent_exact_b64'],validate=True)
+    require(record['evidence_reference']==digest({k:v for k,v in record.items()if k!='evidence_reference'}))
+    return record
+
+
+def ordinary_effect(record,native,port,db,financial,readers=None):
+    """Existing native reconcile + exact seven-table reversal; never apply/finish."""
+    from .receipt_hosted import ReceiptOwner
+    from .receipt_hosted_writer import NativeReceiptWriter
+    from .models import ReceiptResult,ReceiptItem
+    from .receipt_validation import validate_receipt_result
+    from . import receipt_review_cases as cases
+    state=ReceiptOwner(native,financial_apply=True).read();item=state['records'][record['source_id']]
+    require(state['financial_write_enabled']is True and not state['stopped']and 'review_only_plan'not in state
+        and all(q['state']!='started'and q.get('posting',{}).get('phase','complete')=='complete'for q in state['requests'].values())
+        and all(r['state']in {'posted','review','held','validated_unposted'}for r in state['records'].values()))
+    plan=item['native_plan'];proof=item['native_readback'];rid=record['request_id']
+    require(item['state']=='posted'and plan['source']==item['source']and item['source']['classification']=='normal'
+        and plan.get('mode')in {None,'receipt-existing-purchase-link-v1'}and 2<=len(plan['rows'])<=42)
+    if rid is not None:
+        frozen=port.read(rid);entry=cases.check_case(item['entry']);row=frozen['row'];request=state['requests'][rid]
+        require(entry['request_id']==item['active_request']==rid and entry['source']==item['source']and frozen['entry']==entry
+            and row[:5]==[rid,entry['case_id'],record['source_id'],entry['source']['version'],entry['source']['sha256']]
+            and request['state']=='complete'and row[7]=='記帳済み'and json.loads(row[8])==request['result']
+            and digest(json.loads(row[5]))==row[6]==request['snapshot_digest']and request['source_id']==record['source_id'])
+        snapshot=json.loads(row[5]);require(cases.validate_snapshot(snapshot,entry)['state']=='検証済み・未記帳')
+        corrected=cases.preview(entry,snapshot['operations'],total_confirmed=True)
+        parsed=ReceiptResult.model_validate(item['parsed']).model_copy(update={'items':[ReceiptItem(name=i['name'],quantity=i['quantity'],amount=i['amount'],major_category=i['category'][0],minor_category=i['category'][1])for i in corrected['items']]})
+        require(request['result']['exact_readback']is True and request['result']['financial_write_count']==len(plan['rows'])
+            and request['result']['plan_digest']==plan['digest'])
+    else:
+        require('entry'not in item and 'active_request'not in item);parsed=ReceiptResult.model_validate(item['parsed'])
+    require(parsed.transaction_kind=='purchase'and plan['parsed']==parsed.model_dump()and validate_receipt_result(parsed,db.categories())[0]
+        and proof['exact_readback']is True and proof['plan_digest']==plan['digest'])
+    outcome,fingerprint=NativeReceiptWriter(db,None,clock=lambda:None,readers=readers).reconcile(plan)
+    require(outcome=='written'and proof['ledger_digest']==fingerprint and proof.get('write_count',len(plan['rows']))==len(plan['rows']))
+    posting.verify_financial(dict(native_plan=dict(operations=[dict(table=t,rows=[r])for t,r in plan['rows']]),
+        before_financial_digest=record['before_financial_sha256'],before_financial_metadata_digest=record['before_financial_metadata_sha256']),financial)
+    return len(plan['rows'])
+
+
+def ordinary_archive(record,original,proposed):
+    return dict(record_json=json.dumps(record,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False),
+        original_parent_exact_b64=base64.b64encode(original).decode(),expected_parent_after_sha256=sha256(proposed).hexdigest(),
+        financial_effect_already_present=True,financial_write_requests=0,owner_finish_requests=0)
+
+
+def reconcile_ordinary(*,record,native,parent,binding,port,db,observe,guard,apply,operator,store=None,readers=None):
+    """Completed normal source: immutable evidence archive and parent only."""
+    from .production_ledger import ProductionLedger
+    from .receipt_reimport_production import encoded
+    from .receipt_storage import encode_root
+    from .bank_pending_recovery import ReleaseOnlyTransport
+    validate_ordinary(record);guard();require(digest(native.value['manifest'])==record['manifest_digest'])
+    key=record['evidence_reference'];saved=native.value.get(HISTORY,{}).get(key)
+    if saved is None:
+        require(sha256(native.payload).hexdigest()==record['native_sha256']and digest(native.value)==record['native_logical_sha256']
+            and (HISTORY in native.value)==record['history_present'])
+        original=parent.read()
+    else:
+        require(type(saved)is dict and set(saved)=={'record_json','original_parent_exact_b64','expected_parent_after_sha256',
+            'financial_effect_already_present','financial_write_requests','owner_finish_requests'}and saved['record_json']==json.dumps(record,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+            and saved['financial_effect_already_present']is True and saved['financial_write_requests']==saved['owner_finish_requests']==0)
+        previous=deepcopy(native.value);previous[HISTORY].pop(key)
+        if not record['history_present']:require(previous[HISTORY]=={});previous.pop(HISTORY)
+        require(digest(previous)==record['native_logical_sha256']);original=base64.b64decode(saved['original_parent_exact_b64'],validate=True)
+    proposed=parent_after(original,binding,record);raw=parent.read();require(raw in (original,proposed))
+    if saved is not None:require(encoded(saved)==encoded(ordinary_archive(record,original,proposed)))
+    stable_keys=set(HASHES)-{'native_sha256','parent_sha256'}
+    def stable():
+        seen=observe();require({k:seen[k]for k in stable_keys}=={k:record[k]for k in stable_keys});return seen
+    before=stable();count=ordinary_effect(record,native,port,db,before['financial'],readers)
+    require(parent.read()==raw and native.transport.read()==native.payload)
+    if not apply:return dict(success=True,mode='preview_completed_ordinary',already_posted_rows=count,financial_write_requests=0,owner_finish_requests=0,parent_write_requests=0)
+    archive_writes=parent_writes=0
+    if saved is None:
+        archive=ordinary_archive(record,original,proposed)
+        value=deepcopy(native.value);value.setdefault(HISTORY,{})[key]=archive
+        wire=encoded(encode_root(value));guard();stable();require(parent.read()==raw and native.transport.read()==native.payload)
+        native.transport=root_write_transport(native.transport,wire);native.save(value);require(native.value==value);archive_writes=1
+    guard();stable();require(native.transport.read()==native.payload and parent.read()==raw)
+    if raw==original:
+        ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding).release_after_reconciliation('receipts',
+            observed_digest=record['parent_sha256'],evidence_reference=key);parent_writes=1
+    guard();stable();require(parent.read()==proposed and native.transport.read()==native.payload)
+    return dict(success=True,mode='completed_ordinary_existing_effect',already_posted_rows=count,financial_write_requests=0,owner_finish_requests=0,
+        parent_write_requests=parent_writes,native_archive_write_requests=archive_writes,operator_run_id=operator['run_id'])
 
 
 def validate_delivery(record):
@@ -231,29 +333,54 @@ def run_from_environment(env,*,apply):
     from .drive_run_state import StateBinding,DriveStateTransport
     from .receipt_reimport_production import ReimportStore
     from .aupay_card_window_preview import GitHub
-    record=configuration(env);delivered=record.get('schema')==DELIVERED if type(record)is dict else False
-    record=validate_delivery(record)if delivered else validate(record);require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'))
+    record=configuration(env);kind=record.get('schema')if type(record)is dict else None
+    delivered=kind==DELIVERED;ordinary=kind==ORDINARY
+    record=(validate_ordinary if ordinary else validate_delivery if delivered else validate)(record)
+    require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'))
     info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);require(not any(k.startswith('review_')and k!='review_shared_sources'for k in info))
     github=GitHub(env);guard=lambda:execution_guard(env,record,github);guard()
     settings,native,db,verify=open_context(env,False);folder=review_source_folder(settings,native,env)
     owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder);port=open_review(env,native.value['manifest'],settings.spreadsheet_id,folder)
     from .sheets import SheetsReadPacer
     pacer=SheetsReadPacer();db._read_pacer=pacer
-    services=open_services(settings,native,verify,env,read_pacer=pacer);service=services._get('pdf');entry=native.value['receipt_hosted_v1']['requests'][record['request_id']]['posting']['plan']['entry']
-    require(port.binding==native.value['receipt_hosted_v1']['requests'][record['request_id']]['posting']['plan']['review_binding'])
-    runtime=SimpleNamespace(owner=SimpleNamespace(store=native),review=port,purpose_services=services,
-        _fresh=lambda source:require(service.source(json.loads(entry['native_snapshot_json'])['page']['source'],native_ref=entry['native_ref'])==source))
+    services=open_services(settings,native,verify,env,read_pacer=pacer);service=services._get('pdf')
+    if ordinary:
+        from . import receipt_source_identity as identity
+        require(digest(port.binding)==record['review_binding_digest'])
+        source=native.value['receipt_hosted_v1']['records'][record['source_id']]['source'];pins={};reader=read_only_drive_service()
+        def source_digest():
+            baseline=identity.lookup(native.value,source);require(baseline is not None)
+            def owner_metadata():
+                response=port.session.get('https://www.googleapis.com/drive/v3/files/'+record['source_id'],params=dict(fields=identity.FIELDS),timeout=35,allow_redirects=False)
+                require(response.status_code==200);return response.json()
+            def sa_metadata():return reader.files().get(fileId=record['source_id'],fields=identity.FIELDS).execute(num_retries=0)
+            proof=identity.verify(baseline,[owner_metadata(),owner_metadata()],[sa_metadata(),sa_metadata()],pin=pins.get('source'))
+            identity.admitted_owner(native.value,proof['owner'],folder);pins['source']=proof;return digest(proof)
+    else:
+        entry=native.value['receipt_hosted_v1']['requests'][record['request_id']]['posting']['plan']['entry']
+        require(port.binding==native.value['receipt_hosted_v1']['requests'][record['request_id']]['posting']['plan']['review_binding'])
+        runtime=SimpleNamespace(owner=SimpleNamespace(store=native),review=port,purpose_services=services,
+            _fresh=lambda source:require(service.source(json.loads(entry['native_snapshot_json'])['page']['source'],native_ref=entry['native_ref'])==source))
+        source_digest=lambda:source_fingerprint(runtime,entry)
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     parent=DriveStateTransport(read_only_drive_service(),binding);sheets=read_only_sheets_service()
     def observe():
         fin=financial_observation(settings,sheets,include_values=True);registry=service.store.load();catalog=owner.catalog();book,grid=read_grid(owner)
-        status=port.normal_scope_status();reg=port._execute('receiptReviewRegistrationStatus',[record['request_id'],True]);st=port.status()
-        receiver_ready(record,catalog,st,status,reg,port.binding,port.pending())
+        status=port.normal_scope_status();st=port.status();pending=port.pending()
+        if record['request_id']is not None:
+            reg=port._execute('receiptReviewRegistrationStatus',[record['request_id'],True]);receiver_ready(record,catalog,st,status,reg,port.binding,pending)
+        else:
+            from .receipt_review_layout import supported_status
+            require(pending==[]and st['enabled']is True and not st['stopped']and st['processing_count']==st['financial_write_count']==0
+                and supported_status(st)and status['registration_enabled']is True and status['backend_enabled']is True and not status['stopped']
+                and status['binding']==st['binding']=={k:v for k,v in port.binding.items()if k!='deployment_id'})
         return dict(financial=fin,registry=registry,book=book,grid=grid,catalog=catalog,financial_sha256=fin['financial_sha256'],
             financial_metadata_sha256=fin['financial_metadata_sha256'],registry_sha256=digest(registry),ui_sha256=digest(dict(book=book,grid=grid,catalog=catalog)),
-            parent_sha256=sha256(parent.read()).hexdigest(),source_binding_digest=source_fingerprint(runtime,entry))
+            parent_sha256=sha256(parent.read()).hexdigest(),source_binding_digest=source_digest())
     if apply:
         writer=drive_service();parent=DriveStateTransport(writer,binding)
-        native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id);runtime.owner.store=native
-    return (reconcile_delivery if delivered else reconcile)(record=record,native=native,parent=parent,binding=binding,port=port,db=db,store=service.store,observe=observe,guard=guard,apply=apply,
+        native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
+        if not ordinary:runtime.owner.store=native
+    reconcile_selected=reconcile_ordinary if ordinary else reconcile_delivery if delivered else reconcile
+    return reconcile_selected(record=record,native=native,parent=parent,binding=binding,port=port,db=db,store=service.store,observe=observe,guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1))

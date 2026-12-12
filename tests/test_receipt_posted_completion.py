@@ -82,7 +82,7 @@ def test_lost_finish_reply_never_repeats_native_write_or_releases_parent(monkeyp
     with pytest.raises(StateError):c.reconcile(**k)
     assert bridge.calls.count('finish')==1 and db.writes==writes
 
-@pytest.mark.parametrize('schema',[c.SCHEMA,c.DELIVERED])
+@pytest.mark.parametrize('schema',[c.SCHEMA,c.DELIVERED,c.ORDINARY])
 def test_route_reuses_existing_parent_reconciliation_entry(monkeypatch,schema):
     from app import receipt_parent_recovery as route
     called=Mock(return_value=dict(success=True));monkeypatch.setattr(c,'run_from_environment',called)

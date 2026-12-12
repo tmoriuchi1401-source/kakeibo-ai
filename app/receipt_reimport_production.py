@@ -68,10 +68,10 @@ class ReimportStore:
         self.expected_digest=expected_digest
         self.spreadsheet_id=spreadsheet_id
         self.payload=transport.read()
-        from .receipt_storage import decode_root,PHYSICAL_SCHEMA,MARKER
+        from .receipt_storage import decode_root,PHYSICAL_SCHEMA,MARKER,MAX_TEXT_UNITS
         wire=json.loads(self.payload)
         self.storage_enabled=isinstance(wire,dict) and wire.get('schema')==PHYSICAL_SCHEMA
-        if self.storage_enabled and len(self.payload.decode('utf-8').encode('utf-16-le'))//2>1000000:
+        if self.storage_enabled and len(self.payload.decode('utf-8').encode('utf-16-le'))//2>MAX_TEXT_UNITS:
             raise StateError('receipt_storage_invalid')
         decoded=decode_root(wire) if isinstance(wire,dict) and (self.storage_enabled or MARKER in wire) else wire
         self.value=validate_store(decoded,expected_digest,spreadsheet_id)
