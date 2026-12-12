@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   local-ocr-runtime:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       KAKEIBO_OCR_MODEL_DIR: /tmp/kakeibo-ocr-models
@@ -52,7 +52,7 @@ jobs:
           assert source_error_code(TimeoutError('synthetic private input')) == 'source_timeout'
           PY
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
