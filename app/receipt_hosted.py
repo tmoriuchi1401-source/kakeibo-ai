@@ -471,6 +471,8 @@ class HostedReceiptPipeline:
         self._fresh(entry['source'])
         validation = validate_snapshot(snapshot, entry)
         parsed_before = ReceiptResult.model_validate(record['parsed'])
+        if 'payment_method' in snapshot['inputs']:
+            parsed_before = parsed_before.model_copy(update={'payment_method': snapshot['inputs']['payment_method']})
         if 'legacy' in record:
             from .receipt_hosted_writer import NativeReceiptWriter
             if type(self.writer) is not NativeReceiptWriter:
@@ -489,7 +491,7 @@ class HostedReceiptPipeline:
         posted = None
         if validation['state'] == '検証済み・未記帳':
             corrected = preview(entry, snapshot['operations'], total_confirmed=True)
-            original = ReceiptResult.model_validate(record['parsed'])
+            original = parsed_before  # Frozen payment input; historical analysis stays unchanged.
             parsed = original.model_copy(update={'items': [ReceiptItem(name=i['name'], quantity=i['quantity'],
                 amount=i['amount'], major_category=i['category'][0], minor_category=i['category'][1])
                 for i in corrected['items']]})

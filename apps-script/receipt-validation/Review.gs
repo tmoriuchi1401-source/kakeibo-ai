@@ -51,6 +51,7 @@ function receiptReviewRegistrationEnableCore_() {
     const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports);
     receiptReviewRequests_(ports,catalog.entries);
     receiptColumnRepairNativePresentation_(c,ports,catalog.entries);
+    receiptColumnRepairGeneralPayment_(c,ports,catalog.entries);
     props.setProperty(REVIEW_REGISTER_ALLOWED,'true');
     return {registration_enabled:true,financial_write_count:0};
 }
@@ -150,7 +151,10 @@ function receiptReviewSnapshot_(row,e) {
   if(e.schema==='receipt-review-purpose-v1')return purposeReviewSnapshot_(row,e);
   const expanded=row.length===REVIEW_COLUMN_LAYOUT.width,capacity=expanded?REVIEW_COLUMN_LAYOUT.max_items:REVIEW_LIMIT;
   const flat=receiptColumnItems_(row);
-  if(expanded)row=row.slice(0,112);
+  const payment=expanded?row[103]:'';
+  if(payment!=='' && (typeof payment!=='string' || !payment.trim() || payment.length>200 ||
+     payment.trim().startsWith('=') || /[\r\n]/.test(payment)))throw Error('payment_method_invalid');
+  if(expanded){row=row.slice(0,112);row[103]='';}
   if(row.length===112)row=purposeExtendGeneral_(row).slice(0,98);
   const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b);
   if(row.length!==98 || row[0]!==e.case_id || row[1]!=='一般' ||
@@ -191,6 +195,7 @@ function receiptReviewSnapshot_(row,e) {
   }
   const inputs={items,receipt_total:row[3],tax_mode:row[96],total_confirmed:true,note:row[7],
     approval_method:REVIEW_APPROVAL_METHOD};
+  if(payment)inputs.payment_method=payment;
   return {schema:e.schema,case_id:e.case_id,source:e.source,baseline_digest:e.baseline_digest,
     input_version:receiptSheetsHash_(receiptCanonical_(inputs)),inputs,operations:converted.operations};
 }

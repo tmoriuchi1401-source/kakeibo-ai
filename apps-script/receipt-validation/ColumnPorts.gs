@@ -294,6 +294,7 @@ function receiptColumnLiteral_(v) {
 function receiptColumnEditable_(e,registered=false) {
   if(registered || e.hold_reason || e.schema==='receipt-review-b1' && e.candidate_rows.length>REVIEW_COLUMN_LAYOUT.max_items)return new Set();
   const out=new Set([7,8]);
+  if(e.schema==='receipt-review-b1')out.add(103);
   if(e.schema==='receipt-review-b1' || ['legacy_manual','pdf_accounting'].includes(e.kind)) {
     for(let i=0;i<REVIEW_COLUMN_LAYOUT.max_items;i++)for(let j=0;j<8;j++)out.add(receiptColumnOffset_(i)+j);
     if(e.kind!=='pdf_accounting')out.add(96);
@@ -510,4 +511,25 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     const observed=receiptColumnVerifyControls_(ss,base);
     receiptColumnUpdateWarning_(ss,base,observed);
   }
+}
+
+/** Existing payment cell only; cosmetic failure never grants authority or blocks CORE. */
+function receiptColumnRepairGeneralPayment_(c,ports,entries) {
+  try {
+    if(!receiptColumnActive_())return;
+    const ss=SpreadsheetApp.openById(c.spreadsheet_id),sheet=ss.getSheetByName('確認');
+    const before=receiptColumnRead_(c,sheet,entries),latest=new Map(entries.map(e=>[e.case_id,e]));
+    const registered=new Set(receiptReviewRequests_(ports,entries).slice(1).map(r=>r[0]));
+    const index=REVIEW_COLUMN_LAYOUT.fields.findIndex(f=>f[1]===103),requests=[];
+    before.forEach((row,col)=>{
+      const e=latest.get(row[0]);
+      if(e?.schema==='receipt-review-b1' && receiptColumnEditable_(e,registered.has(e.request_id)).has(103))
+        requests.push({repeatCell:{range:{sheetId:sheet.getSheetId(),startRowIndex:index,endRowIndex:index+1,startColumnIndex:col+1,endColumnIndex:col+2},
+          cell:{userEnteredFormat:{backgroundColor:{red:1,green:.97,blue:.83}}},fields:'userEnteredFormat.backgroundColor'}});
+    });
+    if(!requests.length)return;
+    receiptReviewSendRequests_(requests,c);
+    if(receiptCanonical_(receiptColumnRead_(c,sheet,entries))!==receiptCanonical_(before))throw Error('review_presentation_readback_unknown');
+    receiptColumnUpdateWarning_(ss,ports);
+  } catch(_) {try {console.warn(JSON.stringify({event:'review_payment_style_unconfirmed'}));}catch(_) {}}
 }
