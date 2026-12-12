@@ -537,8 +537,8 @@ class HostedReceiptPipeline:
             self.owner.save(state)
         return result
 
-    def process_pending(self, *, stage_sources=True):
-        if type(stage_sources) is not bool:
+    def process_pending(self, *, stage_sources=True, progress=None):
+        if type(stage_sources) is not bool or progress is not None and not callable(progress):
             raise StateError('receipt_hosted_pending_invalid')
         if self.restricted_intake:stage_sources=False
         state = self.owner.read()
@@ -572,7 +572,14 @@ class HostedReceiptPipeline:
                 if entry.get('schema')!=general_schema or not receipt_intake_source_matches(self.intake_restriction,entry.get('source',{})):
                     raise StateError('receipt_intake_scope_pending')
         for rid in pending[:1]:
-            self.register(rid)
+            result = self.register(rid)
+            written = result.get('financial_write_count', 0)
+            if written:
+                if (type(written) is not int or written < 0 or result.get('state') != '記帳済み'
+                        or result.get('exact_readback') is not True):
+                    raise StateError('receipt_hosted_pending_readback_required')
+                if progress is not None:
+                    progress('receipt_review', dict(status='imported', financial_write_count=written))
         return min(len(pending), 1)
 
     def process_multipage(self, settings, plans, env):

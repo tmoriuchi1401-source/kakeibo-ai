@@ -202,7 +202,7 @@ def receipts(settings, *, apply: bool) -> dict:
                     from .sheets import SheetsReadPacer
                     counts['needs_review']+=stage_questions(pipeline,scan_plan['native_questions'],
                         normalize_folder_id(settings.receipt_drive_folder_id),case_pacer=SheetsReadPacer(interval=61))
-                pipeline.process_pending()
+                pipeline.process_pending(progress=progress)
             process_inbox(
                 settings.receipt_drive_folder_id, pipeline,
                 settings.processed_drive_folder_id, progress=progress,
