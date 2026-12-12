@@ -186,3 +186,37 @@ def test_original_version_changed_after_one_append_stops_before_the_next(monkeyp
     with pytest.raises(StateError):runtime.register(entry['request_id'])
     assert len(db.writes)==1
     with pytest.raises(StateError,match='unknown_no_retry'):runtime.owner.read()
+
+
+@pytest.mark.parametrize('financial',[True,False])
+def test_actual_source_routes_registered_posting_to_existing_projection(monkeypatch,tmp_path,financial):
+    from unittest.mock import Mock
+    from app import production_source as source,receipt_hosted,expense_view
+    runtime,_,entry,_,db,_,ai,_=setup(monkeypatch)
+    if not financial:
+        value=deepcopy(runtime.owner.store.value);value[KEY]['financial_write_enabled']=False;runtime.owner.store.save(value)
+    path=tmp_path/'existing-scan.json';path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True)))
+    monkeypatch.setenv('RECEIPT_SCAN_PLAN',str(path));monkeypatch.setenv('RECEIPT_CONFIRMATION_BINDING','existing')
+    monkeypatch.setenv('RECEIPT_HOSTED_REVIEW_BINDING','existing')
+    monkeypatch.setattr(source,'SheetsDB',Mock(return_value=db));monkeypatch.setattr(source,'make_receipt_pipeline',Mock(return_value=runtime.pipeline))
+    monkeypatch.setattr(receipt_hosted,'open_pipeline',Mock(return_value=runtime));inbox=Mock();monkeypatch.setattr(source,'process_inbox',inbox)
+    view=Mock();monkeypatch.setattr(expense_view,'ExpenseViewPipeline',Mock(return_value=view))
+    settings=SimpleNamespace(spreadsheet_id=db.sid,receipt_drive_folder_id='synthetic-folder',processed_drive_folder_id='',validate=Mock())
+    result=source.receipts(settings,apply=True)
+    assert result['written']==int(financial) and view.refresh.call_count==int(financial)
+    assert len(db.writes)==(3 if financial else 0)and ai.analyze_receipt.call_count==0
+    row=runtime.review.read(entry['request_id'])['row']
+    assert row[7]==('記帳済み'if financial else'検証済み・未記帳')
+    inbox.assert_called_once()
+
+
+def test_unknown_finish_never_emits_a_success_to_projection(monkeypatch):
+    from unittest.mock import Mock
+    runtime,_,_,_,db,_,ai,_=setup(monkeypatch);finish=runtime.review.finish
+    def lost(*args):finish(*args);raise TimeoutError()
+    monkeypatch.setattr(runtime.review,'finish',lost);progress=Mock()
+    with pytest.raises(TimeoutError):runtime.process_pending(stage_sources=False,progress=progress)
+    assert len(db.writes)==3 and ai.analyze_receipt.call_count==0
+    progress.assert_not_called()
+    with pytest.raises(StateError):runtime.process_pending(stage_sources=False,progress=progress)
+    assert len(db.writes)==3;progress.assert_not_called()

@@ -97,3 +97,32 @@ def test_receiver_processing_count_is_only_the_exact_already_written_target(monk
     other=deepcopy(catalog);other['valueRanges'][1]['values'].append(['another']+['']*6+['検証中'])
     with pytest.raises(StateError):c.receiver_ready(k['record'],other,status,normal,dict(source_verified=True),binding,[])
     with pytest.raises(StateError):c.receiver_ready(k['record'],catalog,status,normal,dict(source_verified=False),binding,[])
+
+def test_environment_entry_uses_the_existing_initialized_owner_port(monkeypatch):
+    from types import SimpleNamespace
+    from app import receipt_parent_recovery as route,receipt_confirmation_production as context
+    from app import receipt_hosted_review as review,receipt_pdf_review,google_clients,drive_run_state,aupay_card_window_preview
+    k,runtime,_,db,_=fixture(monkeypatch);native=k['native'];config=deepcopy(runtime.review.binding)
+    unbound=review.OwnerReviewPort(runtime.review.session,config['script_id'],config['deployment_id'])
+    assert not hasattr(unbound,'binding')
+    monkeypatch.setattr(review,'_open_port',Mock(return_value=(unbound,config)))
+    monkeypatch.setattr(review,'open_registration_observer',Mock(return_value=Mock()))
+    settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id,receipt_drive_folder_id=config['folder_id'])
+    monkeypatch.setattr(context,'open_context',Mock(return_value=(settings,native,db,Mock())))
+    monkeypatch.setattr(receipt_pdf_review,'open_reviews',Mock(return_value=runtime.purpose_services._get('pdf')))
+    monkeypatch.setattr(google_clients,'read_only_drive_service',Mock());monkeypatch.setattr(google_clients,'read_only_sheets_service',Mock())
+    forbidden=Mock(side_effect=AssertionError('Preview cannot construct a writable client'))
+    monkeypatch.setattr(google_clients,'drive_service',forbidden)
+    monkeypatch.setattr(drive_run_state,'DriveStateTransport',Mock(return_value=k['parent']))
+    monkeypatch.setattr(aupay_card_window_preview,'GitHub',Mock());monkeypatch.setattr(route,'execution_guard',Mock())
+    def reconcile(**kwargs):
+        assert kwargs['port']is unbound and unbound.binding==config and kwargs['db']is db and kwargs['apply']is False
+        return dict(success=True,mode='preview',financial_write_requests=0)
+    monkeypatch.setattr(c,'reconcile',reconcile)
+    env=dict(MANUAL_SCOPE='receipt_confirmation',MANUAL_MODE='preview',GITHUB_RUN_ID='456',GITHUB_SHA='b'*40,
+        KAKEIBO_STATE_FOLDER_ID='synthetic-folder',KAKEIBO_RUN_LEDGER_FILE_ID='synthetic-parent',PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',
+        GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(receipt_parent_reconciliation=k['record'])))
+    root=native.payload;parent=k['parent'].read();writes=deepcopy(db.writes)
+    assert c.run_from_environment(env,apply=False)==dict(success=True,mode='preview',financial_write_requests=0)
+    assert native.payload==root and k['parent'].read()==parent and db.writes==writes
+    forbidden.assert_not_called()

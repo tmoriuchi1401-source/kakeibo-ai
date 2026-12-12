@@ -129,7 +129,7 @@ def run_from_environment(env,*,apply):
     from .receipt_parent_recovery import configuration,execution_guard,financial_observation
     from .receipt_confirmation_production import open_context
     from .receipt_purpose_owner import open_services,review_source_folder
-    from .receipt_hosted_review import open_registration_observer,_open_port
+    from .receipt_hosted_review import open_registration_observer,open_review
     from .receipt_review_column_cutover import read_grid
     from .google_clients import read_only_sheets_service,read_only_drive_service,drive_service
     from .drive_run_state import StateBinding,DriveStateTransport
@@ -139,7 +139,7 @@ def run_from_environment(env,*,apply):
     info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);require(not any(k.startswith('review_')and k!='review_shared_sources'for k in info))
     github=GitHub(env);guard=lambda:execution_guard(env,record,github);guard()
     settings,native,db,verify=open_context(env,False);folder=review_source_folder(settings,native,env)
-    owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder);port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
+    owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder);port=open_review(env,native.value['manifest'],settings.spreadsheet_id,folder)
     from .sheets import SheetsReadPacer
     pacer=SheetsReadPacer();db._read_pacer=pacer
     services=open_services(settings,native,verify,env,read_pacer=pacer);service=services._get('pdf');entry=native.value['receipt_hosted_v1']['requests'][record['request_id']]['posting']['plan']['entry']
