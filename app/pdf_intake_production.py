@@ -209,6 +209,7 @@ class Projection:
 def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
     if unified_runtime is not None:
         state=unified_runtime.owner.read()
+        from .receipt_normal_pdf_posting import has_unit_review
         if (apply is not True or type(financial_write) is not bool
                 or financial_write is not (unified_runtime.native_apply and state['financial_write_enabled'])):
             raise StateError('receipt_scan_pdf_review_changed')
@@ -275,7 +276,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                         # Retained native completion is not a new registration
                         # or a reason to replay the old projection's inputs.
                         outcome={'status':'terminal','write':0}
-                    elif unified_runtime is not None and unit['candidate'].get('ui_projected'):
+                    elif unified_runtime is not None and (unit['candidate'].get('ui_projected')or has_unit_review(unified_runtime,uid)):
                         # Legacy input/confirmation belongs to its native owner.
                         # Display its native hold; never read/adopt old UI cells.
                         outcome={'status':'posting_authority_required','write':0}

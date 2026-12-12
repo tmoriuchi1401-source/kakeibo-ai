@@ -34,6 +34,11 @@ def normal_context(runtime):
     require(runtime.owner.store.transport.read()==runtime.owner.store.payload)
 
 
+def has_unit_review(runtime,uid):
+    return any(r.get('native_ref',{}).get('key')==uid
+        for r in runtime.owner.store.value['receipt_hosted_v1']['requests'].values())
+
+
 def link_existing_unit(runtime,runner,key,uid,original):
     """Untouched native Unit -> existing purchase planner/writer, spending +0."""
     from .pdf_intake_runner import ledger_source_id
@@ -42,7 +47,8 @@ def link_existing_unit(runtime,runner,key,uid,original):
     from .receipt_purchase_link import existing_purchase,MODE
     from .models import ReceiptResult
     from uuid import uuid4
-    normal_context(runtime);record=runner.store.load()['pages'][key];page=record['page'];unit=record['units'][uid]
+    normal_context(runtime);require(not has_unit_review(runtime,uid))
+    record=runner.store.load()['pages'][key];page=record['page'];unit=record['units'][uid]
     if unit['intent']is not None:raise StateError('pdf_registered_reconciliation_required')
     require(page['automatic_classification']=='normal'and page['observation_complete']and not page['clearly_sensitive']
         and record['status']not in {'analysis_started','privacy_observation_changed'}and unit['intent']is None

@@ -301,6 +301,8 @@ def test_native_pdf_ai_unknown_is_restored_without_another_send(monkeypatch):
     from app.pdf_intake_registry import RegistryStore
     from test_pdf_intake_runner import rig
     runner, key, _, db = rig()
+    from test_pdf_intake_authority import page
+    for number in (1,3):runner.store.register(page(number,classification='normal',source_id='newPDFSourceFile01'))
     analyzer = Mock(return_value=object())
     runner.analyzer_factory = analyzer
     external = Mock()
