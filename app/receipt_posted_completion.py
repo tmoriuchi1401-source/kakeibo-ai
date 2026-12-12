@@ -13,6 +13,7 @@ from . import receipt_pdf_posting as posting
 
 SCHEMA='receipt-posted-normal-completion-v1'
 HISTORY='receipt_posted_normal_completion_history'
+DELIVERED='receipt-posted-normal-delivery-completion-v1'
 HASHES=('native_sha256','parent_sha256','financial_sha256','financial_metadata_sha256','registry_sha256','ui_sha256','source_binding_digest')
 
 def validate(record):
@@ -84,6 +85,101 @@ def receiver_ready(record,catalog,status,normal,registration,binding,pending):
         and status['enabled']is True and status['financial_write_count']==0 and supported_status(status)
         and status['binding']==normal['binding']=={k:v for k,v in binding.items()if k!='deployment_id'})
 
+def root_write_transport(transport,wire):
+    from .bank_pending_recovery import ReleaseOnlyTransport
+    guarded=ReleaseOnlyTransport(transport,sha256(wire).hexdigest())
+    guarded.binding=transport.binding  # The original read-only identity is still required after save.
+    return guarded
+
+
+def validate_delivery(record):
+    require(type(record)is dict and set(record)=={'schema','failed_run','failed_sha','request_id','native_sha256','ui_sha256',
+        'before_native_logical_sha256','original_evidence_reference','before_result_text','evidence_reference'}and record['schema']==DELIVERED
+        and type(record['failed_run'])is int and record['failed_run']>0 and re.fullmatch('[a-f0-9]{40}',record['failed_sha'])
+        and re.fullmatch('[a-f0-9-]{36}',record['request_id'])and type(record['before_result_text'])is str and 1<=len(record['before_result_text'])<=500)
+    require(all(type(record[k])is str and re.fullmatch('[a-f0-9]{64}',record[k])for k in
+        ('native_sha256','ui_sha256','before_native_logical_sha256','original_evidence_reference','evidence_reference'))
+        and record['evidence_reference']==digest({k:v for k,v in record.items()if k!='evidence_reference'}))
+    return record
+
+
+def original_ui(after,entry,writing,finished,before_result_text):
+    """Undo only the independently delivered result; verify the old full UI hash."""
+    from .receipt_existing_parent_recovery import _ui_cells
+    before={k:deepcopy(after[k])for k in ('book','grid','catalog')}
+    rows=before['catalog']['valueRanges'][1]['values'];indices=[i for i,r in enumerate(rows)if r and r[0]==entry['request_id']]
+    require(len(indices)==1 and rows[indices[0]]==finished);rows[indices[0]]=deepcopy(writing)
+    cells,_,_,_=_ui_cells(before['grid']);cols=[c for(r,c),v in cells.items()if r==0 and v.get('effectiveValue',{}).get('stringValue')==entry['case_id']]
+    require(len(cols)==1);column=cols[0];changed=0
+    for chunk in before['grid']:
+        for sheet in chunk['sheets']:
+            for block in sheet.get('data',[]):
+                r=8-block.get('startRow',0);c=column-block.get('startColumn',0);data=block.get('rowData',[])
+                if 0<=r<len(data)and 0<=c<len(data[r].get('values',[])):
+                    cell=data[r]['values'][c];cell['effectiveValue']={'stringValue':before_result_text}
+                    if 'formattedValue'in cell:cell['formattedValue']=before_result_text
+                    changed+=1
+    require(changed==1);complete_ui(before,after,entry,finished)
+    return before
+
+
+def reconcile_delivery(*,record,native,parent,binding,port,db,store,observe,guard,apply,operator):
+    """Already-delivered owner result: Root/parent only, NEVER another finish RPC."""
+    from .receipt_reimport_production import encoded
+    from .receipt_storage import encode_root
+    from .bank_pending_recovery import ReleaseOnlyTransport
+    from .production_ledger import ProductionLedger
+    validate_delivery(record);guard();require(sha256(native.payload).hexdigest()==record['native_sha256'])
+    key=record['original_evidence_reference'];archive=native.value[HISTORY][key];original=validate(archive['record'])
+    rid=record['request_id'];require(original['request_id']==rid and original['evidence_reference']==key)
+    request=native.value['receipt_hosted_v1']['requests'][rid];intent=deepcopy(request['posting']);plan=intent['plan'];entry=plan['entry']
+    require(intent['phase']==archive['phase']and intent['phase']in {'publishing','complete'})
+    expected_keys={'record','operator','original_parent_exact_b64','expected_parent_after_sha256','financial_effect_already_present','financial_write_requests','phase'}
+    if intent['phase']=='complete':expected_keys|={'after_ui_sha256','completion_record','completion_operator'}
+    require(set(archive)==expected_keys and archive['financial_effect_already_present']is True
+        and type(archive['financial_write_requests'])is int and archive['financial_write_requests']==0)
+    failed=archive['operator']if intent['phase']=='publishing'else archive['completion_operator']
+    require(failed==dict(run_id=record['failed_run'],sha=record['failed_sha'],attempt=1))
+    raw=parent.read();old_parent=base64.b64decode(archive['original_parent_exact_b64']);proposed=parent_after(old_parent,binding,original)
+    require(raw in (old_parent,proposed)and archive['expected_parent_after_sha256']==sha256(proposed).hexdigest())
+    state=native.value['receipt_hosted_v1']
+    require(state['enabled']is True and state['financial_write_enabled']is True and state['stopped']is False and 'review_only_plan'not in state
+        and all(r.get('state')!='started'and r.get('posting',{}).get('phase','complete')=='complete'for k,r in state['requests'].items()if k!=rid)
+        and all(r['state']in {'posted','review','held','validated_unposted'}for r in state['records'].values()))
+    started=deepcopy(intent);started['phase']='writer_started'
+    for name in ('readback','result','finished_row'):started.pop(name,None)
+    restored=deepcopy(native.value);restored['receipt_hosted_v1']['requests'][rid]['posting']=started;restored[HISTORY].pop(key)
+    variants=[restored]
+    if not restored[HISTORY]:
+        absent=deepcopy(restored);absent.pop(HISTORY);variants.append(absent)
+    require(sum(digest(v)==record['before_native_logical_sha256']for v in variants)==1)
+    before=observe();require(before['ui_sha256']==record['ui_sha256']and before['parent_sha256']==sha256(raw).hexdigest()
+        and all(before[k]==original[k]for k in ('financial_sha256','financial_metadata_sha256','registry_sha256','source_binding_digest')))
+    proof=effect_proof(original,started,dict(request,posting=started),before['registry'],before['financial'],db,store)
+    result=posting.posted_result(rid,intent['before_row'][6],plan,proof);frozen=port.read(rid);finished=frozen['row']
+    require(frozen['entry']==entry and finished[:7]==intent['writing_row'][:7]and finished[7]=='記帳済み'
+        and json.loads(finished[8])==result and intent['result']==result and intent['readback']==proof
+        and digest(original_ui(before,entry,intent['writing_row'],finished,record['before_result_text']))==original['ui_sha256'])
+    if intent['phase']=='publishing':require(raw==old_parent and 'finished_row'not in intent)
+    else:
+        previous=validate_delivery(archive['completion_record'])
+        require(previous['original_evidence_reference']==key and previous['before_native_logical_sha256']==record['before_native_logical_sha256']
+            and archive['after_ui_sha256']==before['ui_sha256']and intent['finished_row']==finished)
+    require(observe()==before and parent.read()==raw and native.transport.read()==native.payload);guard()
+    if not apply:return dict(success=True,mode='preview_delivered_result',financial_write_requests=0,owner_finish_requests=0,parent_write_requests=0)
+    if intent['phase']=='publishing':
+        value=deepcopy(native.value);intent.update(phase='complete',finished_row=finished);value['receipt_hosted_v1']['requests'][rid]['posting']=intent
+        value[HISTORY][key].update(phase='complete',after_ui_sha256=before['ui_sha256'],completion_record=deepcopy(record),completion_operator=operator)
+        check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid);wire=encoded(encode_root(value))
+        native.transport=root_write_transport(native.transport,wire);native.save(value)
+        require(native.transport.read()==wire and observe()==before and parent.read()==raw);guard()
+    if raw==old_parent:
+        ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding).release_after_reconciliation(
+            'receipts',observed_digest=original['parent_sha256'],evidence_reference=record['evidence_reference'])
+    require(parent.read()==proposed and native.transport.read()==native.payload);guard()
+    return dict(success=True,mode='completed_delivered_result',financial_write_requests=0,owner_finish_requests=0,already_posted_rows=proof['write_count'])
+
+
 def reconcile(*,record,native,parent,binding,port,db,store,observe,guard,apply,operator):
     from .receipt_reimport_production import encoded
     from .receipt_storage import encode_root
@@ -108,7 +204,7 @@ def reconcile(*,record,native,parent,binding,port,db,store,observe,guard,apply,o
     wire=encoded(encode_root(value));require(len(wire.decode().encode('utf-16-le'))//2<1000000)
     require(observe()==before and parent.read()==raw and native.transport.read()==native.payload);guard()
     if not apply:return dict(success=True,mode='preview',financial_write_requests=0,parent_write_requests=0,already_posted_rows=proof['write_count'])
-    transport=native.transport;native.transport=ReleaseOnlyTransport(transport,sha256(wire).hexdigest());native.save(value)
+    transport=native.transport;native.transport=root_write_transport(transport,wire);native.save(value)
     require(native.transport.read()==wire and parent.read()==raw);guard()
     finished=port.finish(rid,intent['writing_row'],result)
     require(port.read(rid)==dict(entry=entry,row=finished)and finished[:7]==intent['writing_row'][:7]
@@ -118,7 +214,7 @@ def reconcile(*,record,native,parent,binding,port,db,store,observe,guard,apply,o
     posting.verify_financial(plan,financial_view(after['financial']));require(parent.read()==raw);guard()
     intent.update(phase='complete',finished_row=finished);value['receipt_hosted_v1']['requests'][rid]['posting']=deepcopy(intent)
     value[HISTORY][key].update(phase='complete',after_ui_sha256=after['ui_sha256']);check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid)
-    wire=encoded(encode_root(value));native.transport=ReleaseOnlyTransport(transport,sha256(wire).hexdigest());native.save(value)
+    wire=encoded(encode_root(value));native.transport=root_write_transport(transport,wire);native.save(value)
     require(native.transport.read()==wire and observe()==after and parent.read()==raw);guard()
     ledger=ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding)
     ledger.release_after_reconciliation('receipts',observed_digest=record['parent_sha256'],evidence_reference=key)
@@ -135,7 +231,8 @@ def run_from_environment(env,*,apply):
     from .drive_run_state import StateBinding,DriveStateTransport
     from .receipt_reimport_production import ReimportStore
     from .aupay_card_window_preview import GitHub
-    record=validate(configuration(env));require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'))
+    record=configuration(env);delivered=record.get('schema')==DELIVERED if type(record)is dict else False
+    record=validate_delivery(record)if delivered else validate(record);require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'))
     info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);require(not any(k.startswith('review_')and k!='review_shared_sources'for k in info))
     github=GitHub(env);guard=lambda:execution_guard(env,record,github);guard()
     settings,native,db,verify=open_context(env,False);folder=review_source_folder(settings,native,env)
@@ -158,5 +255,5 @@ def run_from_environment(env,*,apply):
     if apply:
         writer=drive_service();parent=DriveStateTransport(writer,binding)
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id);runtime.owner.store=native
-    return reconcile(record=record,native=native,parent=parent,binding=binding,port=port,db=db,store=service.store,observe=observe,guard=guard,apply=apply,
+    return (reconcile_delivery if delivered else reconcile)(record=record,native=native,parent=parent,binding=binding,port=port,db=db,store=service.store,observe=observe,guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1))

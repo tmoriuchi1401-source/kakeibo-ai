@@ -33,7 +33,7 @@ def fixture(monkeypatch):
         catalog={'valueRanges':[{},dict(values=[['Synthetic header'],row]),{}]};book={}
         return dict(financial=fin,registry=registry,book=book,grid=grid,catalog=catalog,financial_sha256=fin['financial_sha256'],
             financial_metadata_sha256=fin['financial_metadata_sha256'],registry_sha256=digest(registry),ui_sha256=digest(dict(book=book,grid=grid,catalog=catalog)),
-            parent_sha256=sha256(parent.read()).hexdigest(),source_binding_digest=plan['source_binding_digest'])
+            parent_sha256=sha256(parent.read()).hexdigest(),source_binding_digest=normal.source_fingerprint(runtime,entry))
     seen=observe();record=dict(schema=c.SCHEMA,failed_run=123,failed_sha='a'*40,parent_attempt='c'*32,initial_parent_exact_b64=base64.b64encode(initial).decode(),
         request_id=rid,before_unit=old_registry['pages'][plan['page_key']]['units'][plan['unit_id']],native_sha256=sha256(native.payload).hexdigest(),
         **{k:seen[k]for k in c.HASHES if k!='native_sha256'})
@@ -82,10 +82,11 @@ def test_lost_finish_reply_never_repeats_native_write_or_releases_parent(monkeyp
     with pytest.raises(StateError):c.reconcile(**k)
     assert bridge.calls.count('finish')==1 and db.writes==writes
 
-def test_route_reuses_existing_parent_reconciliation_entry(monkeypatch):
+@pytest.mark.parametrize('schema',[c.SCHEMA,c.DELIVERED])
+def test_route_reuses_existing_parent_reconciliation_entry(monkeypatch,schema):
     from app import receipt_parent_recovery as route
     called=Mock(return_value=dict(success=True));monkeypatch.setattr(c,'run_from_environment',called)
-    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(receipt_parent_reconciliation=dict(schema=c.SCHEMA))))
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(receipt_parent_reconciliation=dict(schema=schema))))
     assert route._run_from_environment(env,apply=False)==dict(success=True)
     called.assert_called_once_with(env,apply=False)
 
@@ -126,3 +127,61 @@ def test_environment_entry_uses_the_existing_initialized_owner_port(monkeypatch)
     assert c.run_from_environment(env,apply=False)==dict(success=True,mode='preview',financial_write_requests=0)
     assert native.payload==root and k['parent'].read()==parent and db.writes==writes
     forbidden.assert_not_called()
+
+
+def delivered_fixture(monkeypatch):
+    from app.receipt_reimport_production import ReimportStore
+    k,runtime,bridge,db,ai=fixture(monkeypatch);old=deepcopy(k['native'].value);transport=k['native'].transport;observe=k['observe'];before_text=observe()['grid'][0]['sheets'][0]['data'][0]['rowData'][8]['values'][1]['effectiveValue']['stringValue']
+    def stopped_after_delivery():
+        value=observe()
+        if k['port'].read(k['record']['request_id'])['row'][7]=='記帳済み':raise AttributeError('synthetic post-delivery stop')
+        return value
+    with pytest.raises(AttributeError):c.reconcile(**dict(k,observe=stopped_after_delivery))
+    original=k['record'];fresh=ReimportStore(transport,k['native'].expected_digest,k['native'].spreadsheet_id)
+    k['native']=fresh;runtime.owner.store=fresh
+    record=dict(schema=c.DELIVERED,failed_run=k['operator']['run_id'],failed_sha=k['operator']['sha'],request_id=original['request_id'],
+        native_sha256=sha256(fresh.payload).hexdigest(),ui_sha256=observe()['ui_sha256'],before_native_logical_sha256=digest(old),original_evidence_reference=original['evidence_reference'],before_result_text=before_text)
+    record['evidence_reference']=digest(record);k['record']=record;k['operator']=dict(run_id=789,sha='d'*40,attempt=1)
+    return k,runtime,bridge,db,ai,transport
+
+
+def test_delivered_result_finalizes_only_root_and_parent_without_another_owner_command(monkeypatch):
+    k,runtime,bridge,db,ai,transport=delivered_fixture(monkeypatch);writes=deepcopy(db.writes);calls=list(bridge.calls);root=k['native'].payload;parent=k['parent'].read()
+    assert c.reconcile_delivery(**dict(k,apply=False))['owner_finish_requests']==0
+    assert k['native'].payload==root and k['parent'].read()==parent
+    result=c.reconcile_delivery(**k);assert result['owner_finish_requests']==result['financial_write_requests']==0
+    assert db.writes==writes and bridge.calls.count('finish')==calls.count('finish')==1 and ai.analyze_receipt.call_count==0
+    assert k['native'].value['receipt_hosted_v1']['requests'][k['record']['request_id']]['posting']['phase']=='complete'
+    assert json.loads(k['parent'].read())['generation']==json.loads(parent)['generation']+1
+    assert c.validate(k['native'].value[c.HISTORY][k['record']['original_evidence_reference']]['record'])
+
+
+@pytest.mark.parametrize('fault',['root_hash','old_logical_hash','source','partial','parent','original_display'])
+def test_delivered_result_never_adopts_an_unexplained_difference(monkeypatch,fault):
+    k,_,bridge,db,_,_=delivered_fixture(monkeypatch);root=k['native'].payload;parent=k['parent'].read();writes=deepcopy(db.writes);calls=list(bridge.calls)
+    if fault in {'root_hash','old_logical_hash'}:
+        k['record']['native_sha256'if fault=='root_hash'else'before_native_logical_sha256']='f'*64
+        k['record']['evidence_reference']=digest({n:v for n,v in k['record'].items()if n!='evidence_reference'})
+    elif fault=='original_display':
+        k['record']['before_result_text']='Synthetic wrong prior display';k['record']['evidence_reference']=digest({n:v for n,v in k['record'].items()if n!='evidence_reference'})
+    elif fault=='partial':db.data['支出明細'].pop()
+    elif fault=='parent':k['parent'].payload+=b' ';parent=k['parent'].read()
+    else:
+        observe=k['observe']
+        def changed():
+            value=observe();value['source_binding_digest']='f'*64;return value
+        k['observe']=changed
+    with pytest.raises((StateError,AssertionError)):c.reconcile_delivery(**k)
+    assert k['native'].payload==root and k['parent'].read()==parent and db.writes==writes and bridge.calls.count('finish')==calls.count('finish')
+
+
+def test_existing_complete_root_can_release_pending_parent_without_rewriting_or_redelivery(monkeypatch):
+    from app.receipt_reimport_production import ReimportStore
+    k,runtime,bridge,db,_,transport=delivered_fixture(monkeypatch);old=deepcopy(k['record']);writes=deepcopy(db.writes);k['parent'].fail_before=True
+    with pytest.raises((StateError,TimeoutError,OSError)):c.reconcile_delivery(**k)
+    root=transport.read();root_writes=transport.writes;calls=bridge.calls.count('finish');k['parent'].fail_before=False
+    fresh=ReimportStore(transport,k['native'].expected_digest,k['native'].spreadsheet_id);k['native']=fresh;runtime.owner.store=fresh
+    record=dict(old,failed_run=789,failed_sha='d'*40,native_sha256=sha256(root).hexdigest())
+    record['evidence_reference']=digest({n:v for n,v in record.items()if n!='evidence_reference'});k['record']=record;k['operator']=dict(run_id=790,sha='e'*40,attempt=1)
+    assert c.reconcile_delivery(**k)['owner_finish_requests']==0
+    assert transport.read()==root and transport.writes==root_writes and db.writes==writes and bridge.calls.count('finish')==calls==1
