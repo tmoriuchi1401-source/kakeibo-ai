@@ -136,6 +136,31 @@ def test_nonfinancial_intake_grid_growth_does_not_become_a_false_unknown_account
     assert runtime.owner.read()['requests'][entry['request_id']]['posting']['phase']=='complete'
 
 
+@pytest.mark.parametrize('wrong_dependency',[False,True])
+def test_existing_category_return_formula_has_a_separate_exact_native_dependency(monkeypatch,wrong_dependency):
+    from app.category_navigation import return_formula,WORKFLOW
+    runtime,_,entry,_,db,accounting,_,_=setup(monkeypatch)
+    def observe(_):
+        value=financial(db,accounting);value['metadata']['spreadsheetId']=db.sid
+        value['metadata']['sheets'].append(dict(properties=dict(title=WORKFLOW,sheetId=9999 if wrong_dependency else 8888,
+            gridProperties=dict(rowCount=1000,columnCount=26))))
+        for region in value['values']['FORMULA']:
+            if region['range'].startswith("'支出明細'!"):
+                for row in region.get('values',[])[1:]:
+                    if row and str(row[0]).startswith('R-pdf-receipt-'):
+                        row.extend(['']*max(0,13-len(row)));row.append(return_formula(db.sid,8888))
+        value['financial_sha256']=digest(value['values']);value['financial_metadata_sha256']=digest(value['metadata'])
+        return normal.financial_view(value)
+    monkeypatch.setattr(normal,'observe_financial',observe)
+    if wrong_dependency:
+        with pytest.raises(StateError):runtime.register(entry['request_id'])
+        assert runtime.owner.store.value[KEY]['requests'][entry['request_id']]['posting']['phase']=='writer_started'
+    else:
+        assert runtime.register(entry['request_id'])['state']=='記帳済み'
+        assert runtime.owner.read()['requests'][entry['request_id']]['posting']['phase']=='complete'
+    assert len(db.writes)==3
+
+
 @pytest.mark.parametrize('operation',['writing','finish'])
 def test_lost_delivered_UI_reply_does_not_reclaim_or_repeat_native_write(monkeypatch,operation):
     runtime,_,entry,service,db,_,ai,_=setup(monkeypatch)

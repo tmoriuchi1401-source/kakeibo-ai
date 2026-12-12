@@ -291,7 +291,13 @@ def verify_financial(plan,observation):
                 tail=row[width:]
                 if title=='支出明細' and render=='FORMULA' and tail and tail[0]:
                     from .category_navigation import return_formula,WORKFLOW
-                    workflow=next(s['properties']['sheetId'] for s in before_meta['sheets'] if s['properties']['title']==WORKFLOW)
+                    navigation=[s['properties']['sheetId'] for s in before_meta['sheets'] if s['properties']['title']==WORKFLOW]
+                    if not navigation:
+                        dependency=observation.get('category_navigation')
+                        require(type(dependency)is dict and set(dependency)=={'sheetId','title'}
+                            and dependency['title']==WORKFLOW and type(dependency['sheetId'])is int and dependency['sheetId']>0)
+                        navigation=[dependency['sheetId']]
+                    require(len(navigation)==1);workflow=navigation[0]
                     require(width==13 and tail[0]==return_formula(before_meta['spreadsheetId'],workflow))
                     tail=tail[1:]
                 require(all(cell=='' for cell in tail))
