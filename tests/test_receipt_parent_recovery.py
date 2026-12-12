@@ -205,3 +205,69 @@ def test_operator_preview_uses_bound_historical_originals_without_loosening_live
     assert k['parent'].read()==parent_before and k['parent'].writes==writes
     assert k['native'].transport.read()==native_before and k['native'].transport.writes==0
     assert session.post.call_count==session.get.call_count==0
+
+
+@pytest.mark.parametrize('persistent',[False,True])
+def test_incomplete_inventory_gets_one_readonly_reobservation_then_remains_strict(persistent):
+    env=operator_environment();github=github_fixture(env);original=github.get.side_effect;seen=[]
+    def get(path):
+        if path.startswith('actions/runs?status=in_progress&'):
+            seen.append(path)
+            if persistent or len(seen)==1:return dict(total_count=1,workflow_runs=[])
+        return original(path)
+    github.get.side_effect=get
+    if persistent:
+        with pytest.raises(StateError,match='receipt_reconciliation_inventory_incomplete'):
+            recovery.execution_guard(env,fixture()['record'],github)
+    else:recovery.execution_guard(env,fixture()['record'],github)
+    assert len(seen)==2
+
+
+@pytest.mark.parametrize('incomplete',[False,True])
+def test_visible_competitor_is_never_read_again_until_it_disappears(incomplete):
+    env=operator_environment();github=github_fixture(env);original=github.get.side_effect;seen=[]
+    def get(path):
+        if path.startswith('actions/runs?'):
+            seen.append(path)
+            return dict(total_count=2 if incomplete else 1,workflow_runs=[dict(id=999,path='existing-writer.yml')]) if len(seen)==1 else dict(total_count=0,workflow_runs=[])
+        return original(path)
+    github.get.side_effect=get
+    with pytest.raises(StateError,match='receipt_reconciliation_competing_run'):
+        recovery.execution_guard(env,fixture()['record'],github)
+    assert len(seen)==1
+
+
+@pytest.mark.parametrize('response',[None,{},dict(total_count=-1,workflow_runs=[]),dict(total_count=True,workflow_runs=[{}]),dict(total_count=0,workflow_runs={})])
+def test_malformed_inventory_stops_without_another_read(response):
+    env=operator_environment();github=github_fixture(env);original=github.get.side_effect;seen=[]
+    def get(path):
+        if path.startswith('actions/runs?'):
+            seen.append(path);return response
+        return original(path)
+    github.get.side_effect=get
+    with pytest.raises(StateError,match='receipt_reconciliation_inventory_incomplete'):
+        recovery.execution_guard(env,fixture()['record'],github)
+    assert len(seen)==1
+
+
+def test_boundary_failure_reports_existing_caller_site_without_exception_text():
+    from app.receipt_execution_diagnostics import failure,child_failure
+    env=operator_environment();env['GITHUB_TRIGGERING_ACTOR']='SYNTHETIC_PRIVATE_IDENTITY'
+    with pytest.raises(StateError)as raised:
+        recovery.execution_guard(env,fixture()['record'],github_fixture(env))
+    diagnostic=failure(raised.value,phase='context')
+    assert diagnostic['site'].startswith('receipt_parent_recovery.py:')
+    assert diagnostic['site']!='receipt_parent_recovery.py:'+str(recovery.require.__code__.co_firstlineno+1)
+    assert 'SYNTHETIC_PRIVATE'not in json.dumps(diagnostic)
+    assert child_failure(json.dumps(dict(failure=1,receipt_diagnostic=diagnostic)),'',default_phase='owner')==diagnostic
+
+
+def test_inventory_http_failure_is_not_replayed():
+    env=operator_environment();github=github_fixture(env);original=github.get.side_effect;seen=[]
+    def get(path):
+        if path.startswith('actions/runs?'):
+            seen.append(path);raise ConnectionError('SYNTHETIC_PRIVATE_HTTP_DETAIL')
+        return original(path)
+    github.get.side_effect=get
+    with pytest.raises(ConnectionError):recovery.execution_guard(env,fixture()['record'],github)
+    assert len(seen)==1

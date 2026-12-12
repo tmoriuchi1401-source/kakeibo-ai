@@ -208,9 +208,20 @@ def execution_guard(env,record,github,*,failed_event='workflow_dispatch'):
         and failed['event']==failed_event and failed['status']=='completed' and failed['conclusion']=='failure',
         'receipt_reconciliation_failed_run_changed')
     for status in ('in_progress','queued','waiting','pending','requested'):
-        runs=github.get('actions/runs?status='+status+'&per_page=100')
-        require(runs['total_count']==len(runs['workflow_runs'])<=100
-            and all(str(r['id'])==env['GITHUB_RUN_ID'] or r['path']=='.github/workflows/synthetic-tests.yml'
+        query='actions/runs?status='+status+'&per_page=100'
+        runs=github.get(query)
+        # Search counts can lag the returned page. Reobserve only an incomplete
+        # inventory, never a visible competitor or a failed HTTP request.
+        def shaped(value):
+            return (type(value)is dict and type(value.get('total_count'))is int and value['total_count']>=0
+                and type(value.get('workflow_runs'))is list)
+        if shaped(runs) and runs['total_count']!=len(runs['workflow_runs']):
+            require(all(str(r['id'])==env['GITHUB_RUN_ID'] or r['path']=='.github/workflows/synthetic-tests.yml'
+                for r in runs['workflow_runs']),'receipt_reconciliation_competing_run')
+            runs=github.get(query)
+        require(shaped(runs) and runs['total_count']==len(runs['workflow_runs'])<=100,
+            'receipt_reconciliation_inventory_incomplete')
+        require(all(str(r['id'])==env['GITHUB_RUN_ID'] or r['path']=='.github/workflows/synthetic-tests.yml'
                 for r in runs['workflow_runs']),'receipt_reconciliation_competing_run')
 
 
