@@ -201,6 +201,11 @@ def financial_view(observation):
     require(observation['financial_sha256']==digest(observation['values'])
         and observation['financial_metadata_sha256']==digest(observation['metadata']))
     value=deepcopy(observation)
+    from .category_navigation import WORKFLOW
+    navigation=[s['properties'] for s in value['metadata']['sheets'] if s['properties']['title']==WORKFLOW]
+    if navigation:
+        require(len(navigation)==1)
+        value['category_navigation']=dict(sheetId=navigation[0]['sheetId'],title=WORKFLOW)
     value['metadata']['sheets']=[s for s in value['metadata']['sheets'] if s['properties']['title'] in TABLES]
     require(len(value['metadata']['sheets'])==len(TABLES)
         and {s['properties']['title'] for s in value['metadata']['sheets']}==TABLES)
