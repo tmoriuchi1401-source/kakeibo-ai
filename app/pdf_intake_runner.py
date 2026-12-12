@@ -230,7 +230,8 @@ class PageIntake:
                                    self.grant,analyzer,self.db.categories(),completion_drafts=True)
         report=runner.run(page['source']['source_file_id'],page['page_number'])
         if report['status'] not in {'would_import','would_need_review'}:
-            return {'status':report['status'],'units':0}
+            from .receipt_execution_diagnostics import pdf_hold_counts
+            return {'status':report['status'],'units':0,'hold_counts':pdf_hold_counts(report)}
         latest=self.store.load()
         if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
         candidates={}

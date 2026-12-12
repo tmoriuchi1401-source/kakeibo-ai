@@ -128,3 +128,41 @@ def child_failure(stdout, stderr, *, default_phase):
         match=re.fullmatch(r'\s*File "[^"]*[/\\]app[/\\]([a-z_]+\.py)", line ([1-9][0-9]{0,4}), in [A-Za-z0-9_<>]+',line)
         if match and match[1] in FILES:out['site']=match[1]+':'+match[2]
     return safe(out)
+
+
+# Existing PDF analysis diagnostics cross the child boundary as fixed counts.
+# Never copy a report, model response, original identity or SDK error message.
+PDF_HOLD_STATUSES = frozenset({'privacy_blocked', 'authority_held', 'analysis_failed',
+    'receipt_segmentation_review', 'medical_manual_pending', 'payroll_held',
+    'human_general_authority_required'})
+PDF_HOLD_KINDS = frozenset({'gemini_api', 'response_schema', 'adapter_contract', 'response_processing'})
+PDF_HOLD_STAGES = frozenset({'api', 'response_schema'})
+PDF_HOLD_HTTP = frozenset({400, 401, 403, 404, 408, 413, 422, 429, 500, 502, 503, 504})
+PDF_HOLD_REASONS = frozenset({'schema_complexity', 'unsupported_feature', 'background',
+    'tool_required', 'model', 'response_format', 'input_shape', 'media', 'resource_size',
+    'authentication', 'parameter', 'required', 'invalid_request'})
+PDF_HOLD_COUNTS = frozenset({'pdf_analysis_held', 'pdf_analysis_requests',
+    'pdf_analysis_other_status', *('pdf_hold_'+s for s in PDF_HOLD_STATUSES),
+    *('pdf_api_'+str(s) for s in PDF_HOLD_HTTP), *('pdf_failure_'+s for s in PDF_HOLD_KINDS),
+    *('pdf_stage_'+s for s in PDF_HOLD_STAGES), *('pdf_reason_'+s for s in PDF_HOLD_REASONS)})
+
+
+def pdf_hold_counts(report):
+    out={'pdf_analysis_held': 1}
+    status=report.get('status')
+    out['pdf_hold_'+status if type(status)is str and status in PDF_HOLD_STATUSES else 'pdf_analysis_other_status']=1
+    calls=report.get('gemini_calls')
+    if type(calls)is int and 0<=calls<=2:out['pdf_analysis_requests']=calls
+    diagnostic=report.get('analysis_diagnostic')
+    if type(diagnostic)is not dict:return out
+    for field,allowed,prefix in (('failure_kind',PDF_HOLD_KINDS,'pdf_failure_'),
+                                ('failure_stage',PDF_HOLD_STAGES,'pdf_stage_')):
+        value=diagnostic.get(field)
+        if type(value)is str and value in allowed:out[prefix+value]=1
+    code=diagnostic.get('http_status')
+    if type(code)is int and code in PDF_HOLD_HTTP:out['pdf_api_'+str(code)]=1
+    labels=diagnostic.get('api_reason_labels')
+    if type(labels)is list:
+        for label in labels:
+            if type(label)is str and label in PDF_HOLD_REASONS:out['pdf_reason_'+label]=1
+    return out

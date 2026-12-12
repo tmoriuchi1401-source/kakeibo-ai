@@ -87,7 +87,9 @@ DEPENDENCIES = {
     "review_refresh": ("auto_expense",),
     "expenses_refresh": ("auto_expense",),
 }
-COUNT_KEYS = frozenset({
+from .receipt_execution_diagnostics import PDF_HOLD_COUNTS
+
+COUNT_KEYS = PDF_HOLD_COUNTS | frozenset({
     'archived', 'review_eligible', 'review_closable',
     "projection_months", "projection_rows", "projection_sheet_requests", "projection_sheet_cells",
     "projection_drive_reads", "projection_drive_writes",
