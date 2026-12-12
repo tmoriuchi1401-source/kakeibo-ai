@@ -91,8 +91,10 @@ def test_incomplete_registration_cannot_skip_privacy_observation(monkeypatch):
                        observer=lambda *_:(_ for _ in ()).throw(RuntimeError('observer reached')))
 
 
-def test_bounded_analysis_rotates_without_privacy_upgrade_or_write(monkeypatch):
+@pytest.mark.parametrize("limit",[1,3])
+def test_bounded_analysis_rotates_without_privacy_upgrade_or_write(monkeypatch,limit):
     import app.pdf_intake_production as production
+    monkeypatch.setattr(production,'MAX_NEW_PAGE_ANALYSES',limit)
     store,keys=registered();before=deepcopy(store.load());calls=[]
     runner=SimpleNamespace(written=0,unit_limit=3,analyze=lambda key:calls.append(key))
     context=SimpleNamespace(store=store,source=lambda _:RAW,runner=lambda _:runner)
@@ -104,8 +106,10 @@ def test_bounded_analysis_rotates_without_privacy_upgrade_or_write(monkeypatch):
     first=production.process(context,None,plans,apply=False)
     monkeypatch.setattr(production,'time',lambda:10800)
     second=production.process(context,None,plans,apply=False)
-    assert len(calls)==2 and calls[0]!=calls[1]
-    assert first['deferred']==second['deferred']==2
+    assert len(calls)==2*limit
+    if limit==1:assert calls[0]!=calls[1]
+    else:assert set(calls[:3])==set(calls[3:])==set(keys)
+    assert first.get('deferred',0)==second.get('deferred',0)==3-limit
     assert store.load()==before
 
 

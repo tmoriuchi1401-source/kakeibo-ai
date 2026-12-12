@@ -273,3 +273,30 @@ def test_shared_source_receiver_reads_same_large_Root_without_authority_change(m
     assert db.rows==before[1]and parent.value==before[2]and db.calls==calls
     assert port.state['cases']==before[0]['cases']and port.state['requests']==before[0]['requests']and port.state['ui']==before[0]['ui']
     assert s.decode_root(json.loads(transport.read()))==value
+
+
+def test_metadata_only_save_preserves_every_existing_compressed_fragment_byte():
+    import gzip,base64
+    value=logical();wire=s.encode_root(value)
+    for fragment in wire[s.MARKER]['archives']:
+        raw=gzip.decompress(base64.b64decode(fragment['data_b64']))
+        fragment['data_b64']=base64.b64encode(gzip.compress(raw,compresslevel=1,mtime=0)).decode()
+    assert s.decode_root(wire)==value and wire[s.MARKER]!=s.encode_root(value)[s.MARKER]
+    memory=MemoryTransport(encoded(wire));store=ReimportStore(memory,sha256(encoded(value['manifest'])).hexdigest(),'synthetic-sheet')
+    changed=deepcopy(value);changed['synthetic_nonfinancial_archive']={'unchanged_fence':True}
+    store.save(changed,preserve_hosted=True)
+    actual=json.loads(memory.read())
+    assert actual[s.MARKER]==wire[s.MARKER]and actual['receipt_hosted_v1']==wire['receipt_hosted_v1']
+    actual.pop('synthetic_nonfinancial_archive');assert encoded(actual)==encoded(wire)
+    assert ReimportStore(memory,store.expected_digest,store.spreadsheet_id).value==changed and memory.writes==1
+    out,errors=js_decode(json.loads(memory.read()));assert not errors and out==[changed]
+
+
+def test_metadata_preservation_cannot_change_financial_setting_or_record_body():
+    value=logical();memory=MemoryTransport(encoded(s.encode_root(value)));store=ReimportStore(memory,sha256(encoded(value['manifest'])).hexdigest(),'synthetic-sheet')
+    for kind in ('financial','record'):
+        changed=deepcopy(value)
+        if kind=='financial':changed['receipt_hosted_v1']['financial_write_enabled']=True
+        else:next(iter(changed['receipt_hosted_v1']['records'].values()))['unexpected']='change'
+        with pytest.raises(StateError):store.save(changed,preserve_hosted=True)
+    assert memory.writes==0 and s.decode_root(json.loads(memory.read()))==value

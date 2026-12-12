@@ -24,7 +24,7 @@ from .pdf_review_fields import SHEET_ID, original_uri
 CONFIG_SCHEMA='pdf-intake-production-config-v1'
 PAGE_MARKER='pdf-intake-page-review-v1'
 MAX_FILES=3
-MAX_NEW_PAGE_ANALYSES=1
+MAX_NEW_PAGE_ANALYSES=3
 PROCESS_BUDGET_SECONDS=600
 
 
@@ -222,8 +222,9 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
     started=monotonic();analyzed=0
     if len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
     sources={p['source_id'] for p in plans}
+    held_sources={r['page']['source']['source_file_id'] for r in context.store.load()['pages'].values()if r['status']=='analysis_started'}
     pending=[key for key,r in context.store.load()['pages'].items()
-             if r['page']['source']['source_file_id'] in sources and not r['analysis']
+             if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
              and not r['page']['clearly_sensitive']
              and (r['page']['automatic_classification']=='normal' or r['authority'].get('single_page_ai'))]
@@ -247,6 +248,11 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
             state=context.store.load();keys=[k for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
             if len(keys)!=source['page_count']:raise StateError('pdf_intake_source_pages_missing')
         except Exception:counts['failure']+=1;continue
+        unknown=[k for k in keys if state['pages'][k]['status']=='analysis_started']
+        if unknown and unified_runtime is not None:
+            counts['needs_review']+=1
+            if apply:projection.pending(unknown[0])
+            continue  # Keep the AI fence; another original may still proceed.
         for key in keys:
             record=context.store.load()['pages'][key]
             new_analysis=key in pending

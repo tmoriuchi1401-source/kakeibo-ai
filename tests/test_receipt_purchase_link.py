@@ -221,3 +221,43 @@ def test_permission_loss_after_final_write_is_not_reported_as_success(monkeypatc
     with pytest.raises(StateError): actual.process_bytes(raw, source['mime_type'], source['source_id'])
     assert db.calls == 2
     with pytest.raises(StateError): actual.owner.read()
+
+
+def card_ready(monkeypatch):
+    from app.auto_expense import expense_id
+    actual,ai,port,db,source,raw,expense,payment=ready(monkeypatch)
+    eid=expense_id('aupaycard-mail:'+'a'*24+':001')
+    for row in (expense,db.rows['支出明細'][-1]):
+        row[0]=eid;row[7]='通常払い';row[8]='au PAYカード';row[10]='aupaycard-mail:'+'a'*24+':001'
+    for row in (payment,db.rows['取込データ'][-1]):
+        row[0]=expense[10];row[2]='au PAYカード';row[7]='通常払い';row[9]=eid
+    ai.analyze_receipt.return_value.payment_method='au PAYカード'
+    return actual,ai,port,db,source,raw,expense,payment
+
+
+def test_real_card_importer_payment_kind_links_through_actual_factory_without_spending(monkeypatch):
+    actual,ai,_,db,source,raw,expense,payment=card_ready(monkeypatch)
+    before=deepcopy(db.rows)
+    result=actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['linked_expense_id']==expense[0]and result['spending_delta']==result['additional_expense_rows']==0
+    assert db.calls==2 and db.rows['支出明細']==before['支出明細']
+    assert db.rows['取込データ'][:-1]==before['取込データ']
+    saved=deepcopy(db.rows);actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert db.rows==saved and db.calls==2 and ai.analyze_receipt.call_count==1
+
+
+@pytest.mark.parametrize('change',['generic','wrong_id','different_kind','revolving','transfer'])
+def test_card_kind_support_never_infers_provider_or_other_payment_contract(monkeypatch,change):
+    actual,ai,_,db,source,raw,_,_=card_ready(monkeypatch)
+    if change=='generic':ai.analyze_receipt.return_value.payment_method='クレジット'
+    elif change=='wrong_id':db.rows['支出明細'][-1][0]='another-expense'
+    elif change=='different_kind':db.rows['取込データ'][-1][7]='au PAYカード'
+    elif change=='revolving':db.rows['取込データ'][-1][7]=db.rows['支出明細'][-1][7]='リボ払い'
+    else:db.rows['取込データ'][-1][11]='au PAY 残高オートチャージ'
+    before=deepcopy(db.rows)
+    if change=='transfer':
+        assert link.existing_purchase(db,ai.analyze_receipt.return_value)is None
+        assert actual.process_bytes(raw,source['mime_type'],source['source_id'])['status']=='needs_review'
+    else:
+        with pytest.raises(StateError):link.existing_purchase(db,ai.analyze_receipt.return_value)
+    assert db.rows==before and db.calls==0
