@@ -51,7 +51,7 @@ def test_other_general_purpose_fields_and_old_eight_slot_contract_stay_closed():
 
 
 def test_real_normal_factory_links_owner_corrected_payment_once_and_keeps_original_analysis(monkeypatch):
-    actual,ai,port,db,source,raw,expense,_=ready(monkeypatch)
+    actual,ai,port,db,source,raw,expense,_=ready(monkeypatch,mismatch=True)
     ai.analyze_receipt.return_value.payment_method='Smart Code'
     assert actual.process_bytes(raw,source['mime_type'],source['source_id'])['status']=='needs_review'
     before=deepcopy(db.rows);original=deepcopy(actual.owner.read()['records'][source['source_id']]['parsed'])
@@ -72,15 +72,21 @@ def test_real_normal_factory_links_owner_corrected_payment_once_and_keeps_origin
 
 
 @pytest.mark.parametrize('payment',['現金','PayPay','SmartCode'])
-def test_wrong_or_generic_user_payment_still_cannot_duplicate_existing_purchase(monkeypatch,payment):
-    actual,ai,port,db,source,raw,*_=ready(monkeypatch)
+def test_user_payment_label_preserves_purchase_identity_and_existing_expense(monkeypatch,payment):
+    actual,ai,port,db,source,raw,expense,_=ready(monkeypatch,mismatch=True)
     ai.analyze_receipt.return_value.payment_method='Smart Code'
-    actual.process_bytes(raw,source['mime_type'],source['source_id']);before=deepcopy(db.rows)
+    assert actual.process_bytes(raw,source['mime_type'],source['source_id'])['status']=='needs_review'
+    before=deepcopy(db.rows);original=deepcopy(actual.owner.read()['records'][source['source_id']]['parsed'])
     entry=port.lookup_source(source['source_id'],source['sha256'])
     port.register_case(entry,dict(payment=payment),{0:['Synthetic item',1,100,'食費','食品','商品','指定なし','採用',False]})
     result=actual.register(entry['request_id'])
-    assert result['state']=='保留'and 'existing_receipt_duplicate'in result['issues']
-    assert db.calls==0 and db.rows==before
+    assert result['state']=='記帳済み' and result['exact_readback'] and db.calls==2
+    record=actual.owner.read()['records'][source['source_id']]
+    assert record['parsed']==original and record['native_plan']['parsed']['payment_method']==payment
+    assert record['native_readback']['linked_expense_id']==expense[0]
+    assert record['native_readback']['spending_delta']==record['native_readback']['additional_expense_rows']==0
+    assert db.rows['支出明細']==before['支出明細']
+    assert db.rows['レシート'][:-1]==before['レシート'] and db.rows['取込データ'][:-1]==before['取込データ']
 
 
 def test_existing_registration_maintenance_exposes_only_payment_warning_and_keeps_all_inputs():
