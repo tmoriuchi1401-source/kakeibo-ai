@@ -72,7 +72,8 @@ def test_unknown_single_page_admission_never_downloads_ocr_or_ai(monkeypatch,tmp
     download.assert_not_called();gate.assert_not_called()
 
 
-def test_unknown_memo_reaches_existing_column_without_registration(monkeypatch):
+@pytest.mark.parametrize('processing_hold',[None,'privacy_unknown'])
+def test_unknown_memo_reaches_existing_column_without_registration(monkeypatch,processing_hold):
     from test_receipt_scan_questions import rig
     from test_receipt_column_layout import ColumnScriptReview
     from app import receipt_scan_questions as questions
@@ -82,7 +83,7 @@ def test_unknown_memo_reaches_existing_column_without_registration(monkeypatch):
     source=deepcopy(next(iter(service.items.values()))['source'])
     value=deepcopy(runtime.owner.store.value);value['confirmation_items']={};runtime.owner.store.save(value)
     service.verify_source=Mock(return_value=dict(version=source['version']))
-    service.observe_intake_hold(source,'synthetic-folder',classify_receipt_text(''),processing_hold='privacy_unknown')
+    service.observe_intake_hold(source,'synthetic-folder',classify_receipt_text(''),processing_hold=processing_hold)
     before=deepcopy((service.items,db.rows,parent.value));port=ColumnScriptReview();runtime.review=port
     rows=questions.references({},service.items,'synthetic-folder')
     assert questions.stage(runtime,rows,'synthetic-folder')==1

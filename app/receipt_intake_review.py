@@ -56,7 +56,7 @@ class IntakeReviews:
         selected={'一般の買物':'一般（非医療）','医療':'医療','対象外':'対象外'}.get(answer,'')
         return make_case('intake',key,item,source=source,hold_reason=held,
             original_url='https://drive.google.com/file/d/'+item['source']['source_id']+'/view',
-            draft=dict(action='',kind=selected,note=item['reason'] if item.get('reason') in {MULTIPAGE_DISABLED_REASON,PRIVACY_UNKNOWN_REASON} else ''),choices=['種類を確認','保留する'])
+            draft=dict(action='',kind=selected,note=item['reason'] if item.get('reason') in {MULTIPAGE_DISABLED_REASON,PRIVACY_UNKNOWN_REASON} else PRIVACY_UNKNOWN_REASON if not held else ''),choices=['種類を確認','保留する'])
 
     def validate(self,snapshot,entry):
         from .receipt_review_purposes import validate_snapshot

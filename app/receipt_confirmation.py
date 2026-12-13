@@ -12,7 +12,7 @@ from .utils import now_jst_string, canonical_hash
 
 TITLE = "領収書確認"
 MULTIPAGE_DISABLED_REASON='複数ページPDFの自動取込は停止中です。原本と入力を保持して統合確認で保留します。AI未送信・未記帳。'
-PRIVACY_UNKNOWN_REASON='原本全体のprivacy未確定。AI未送信・未記帳です。原本リンクから種類だけ確認し、判断できなければ「判断不可」のまま保留してください。'
+PRIVACY_UNKNOWN_REASON='【保留】privacy未確定。原本の種類だけ選択。不明は「判断不可」。回答済みは再回答不要。AI未送信・未記帳。'
 INTAKE_REHELD_REASON='種類確認は終了しています。原本全体のprivacy・処理条件が未確定のため保留。AI未送信・未記帳。種類の再回答・再登録は不要です。'
 SUPERSEDED_REVIEW_REASON = '同じ原本の新しい確認行あり。この旧行への追加判断は不要。'
 INTAKE_CLOSED_NO_EFFECT_REASON = '受付保留の対象外になりました。原本・記帳は変更していません。'
