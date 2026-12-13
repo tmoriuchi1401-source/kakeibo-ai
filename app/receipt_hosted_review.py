@@ -37,7 +37,7 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileDrafts','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings','receiptHostedNormalScope','receiptHostedNormalScopeStatus'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings','receiptHostedNormalScope','receiptHostedNormalScopeStatus'}:
             raise StateError('receipt_review_command_forbidden')
         from .receipt_execution_diagnostics import mark
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
@@ -104,9 +104,6 @@ class OwnerReviewPort:
     def writing(self, rid, before, result): return self.rpc('writing', request_id=rid, before=before, result=result)
     def finish(self, rid, before, result): return self.rpc('finish', request_id=rid, before=before, result=result)
     def rearm(self, rid, before, entry): return self.rpc('rearm', request_id=rid, before=before, entry=entry)
-
-    def reconcile_drafts(self, action, record, file_id, payload_sha256):
-        return self._execute('receiptHostedReconcileDrafts',[dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256)])
 
     def reconcile_validation(self, action, record, file_id, payload_sha256):
         return self._execute('receiptHostedReconcileValidation',[dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256)])

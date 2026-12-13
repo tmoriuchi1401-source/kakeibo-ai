@@ -1,4 +1,4 @@
-"""Synthetic exact-source/draft repair through the actual ScriptLock receiver."""
+"""Archived evidence and native manual-route compatibility after write retirement."""
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -8,13 +8,11 @@ import pytest
 
 from app import receipt_draft_reconciliation as d,receipt_review_purposes as p
 from app.drive_run_state import StateError
-from app.receipt_hosted import KEY,ReceiptOwner
+from app.receipt_hosted import KEY
 from app.receipt_reimport_production import target_snapshot,digest as manifest_digest
 from app.receipt_legacy_posting import planner,ConfirmationView,manual_plan
 from app.receipt_review_migration import prepare_manual
 from test_receipt_purpose_owner import manual_rig,review_only_plan
-from test_receipt_hosted_connection import script
-from test_receipt_hosted import RAW
 
 
 def rig(monkeypatch):
@@ -63,49 +61,8 @@ def rig(monkeypatch):
     port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
     port.state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='false'
     calls=[];fault={}
-    class Adapter:
-        def reconcile_drafts(self,action,record,file_id,payload_sha256):
-            calls.append(action)
-            if fault.get('before')==action:raise TimeoutError()
-            result=script([dict(action='draft_reconcile',command=dict(action=action,record=record,file_id=file_id,payload_sha256=payload_sha256))],
-                **port.state,bootstrap_file_id=file_id,bootstrap_state_text=native.transport.read().decode(),http_ports=True,persist_formulas=True,
-                drive_bytes_by_id={first['source']['source_id']:list(RAW),sid:list(other_raw)},
-                drive_versions_by_id={s['id']:s['version'] for s in sources},**fault.get('script',{}))
-            port.state.update({k:result[k] for k in ('cases','requests','ui','ui_width','properties')})
-            if result['errors']:raise StateError(result['errors'][0])
-            if fault.get('after')==action:raise TimeoutError()
-            return result['outputs'][0]
-    def observe(stopped):
-        assert bool(port.state['properties'].get('RECEIPT_REVIEW_STOPPED'))==stopped
-        result={k:record[k] for k in ('financial_sha256','financial_metadata_sha256','ui_sha256','sources')}
-        return deepcopy(result)
-    def validate(entry,row):
-        amended=deepcopy(row);amended[81:96]=p.machine(entry);amended[8]='register:'+entry['request_id']
-        snap=p.snapshot_from_row(amended,entry)
-        result=manual_plan(entry,p.validate_snapshot(snap,entry),db,db)
-        assert result['financial_write_count']==0
-        return dict(state='existing_duplicate_hold' if result['issues'] else 'validated_unposted',duplicate_expense_ids=result['duplicate_expense_ids'])
-    args=dict(observe=observe,guard=lambda:None,port=Adapter(),validate=validate,apply=True)
+    args={}
     return native,record,args,port,db,parent,ai,calls,fault
-
-
-def test_reconciliation_preserves_raw_history_inputs_same_uuid_and_financial_parent(monkeypatch):
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
-    old=deepcopy(native.value);ui=deepcopy(port.state['ui']);history=deepcopy(port.state['requests']);ledger=deepcopy(db.rows);parent_raw=parent.payload
-    result=d.reconcile(native,record,**args)
-    assert result['written']==0 and calls==['apply','finish']
-    state=ReceiptOwner(native).read();archive=native.value[d.HISTORY][p.digest(record)]
-    assert archive['phase']=='complete' and archive['record']==record and archive['before_requests']==old[KEY]['requests']
-    assert archive['before_plan']==old[KEY]['review_only_plan'] and port.state['requests']==history
-    assert set(state['requests'])==set(old[KEY]['requests'])
-    assert {k:v for k,v in native.value.items() if k not in {KEY,d.HISTORY}}=={k:v for k,v in old.items() if k!=KEY}
-    for row,oldrow,change in zip(port.state['ui'],ui,record['changes']):
-        assert row[:6]+row[7:81]==oldrow[:6]+oldrow[7:81] and row[96:]==oldrow[96:] and row[81:96]==p.machine(change['after_entry'])
-        assert '既存支出があります' in row[6]
-        assert state['requests'][change['after_entry']['request_id']]['state']=='draft'
-    assert db.rows==ledger and db.calls==ai.analyze_receipt.call_count==0 and parent.payload==parent_raw
-    with pytest.raises(StateError):d.reconcile(native,record,**args)
-    assert calls==['apply','finish']
 
 
 @pytest.mark.parametrize('field',['version','hash','source_id','classification','judgment','old_note','import','expense'])
@@ -121,51 +78,6 @@ def test_replacement_rejects_real_identity_judgment_and_accounting_changes(monke
     with pytest.raises(StateError):d.replacement(old,source,before)
 
 
-@pytest.mark.parametrize('stage',['apply_before','apply_after','finish_before','finish_after'])
-def test_unknown_response_never_replays_or_clears_fence(monkeypatch,stage):
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
-    action,where=stage.split('_');fault[where]=action;parent_raw=parent.payload
-    with pytest.raises(TimeoutError):d.reconcile(native,record,**args)
-    saved=deepcopy(native.value);past=list(calls)
-    with pytest.raises(StateError):d.reconcile(native,record,**args)
-    assert native.value==saved and calls==past and parent.payload==parent_raw and db.calls==ai.analyze_receipt.call_count==0
-
-
-@pytest.mark.parametrize('fault_name',['hash','parent','owner','network','version'])
-def test_real_script_source_guards_survive_draft_reconciliation(monkeypatch,fault_name):
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch);fault['script']=dict(drive_fault=fault_name)
-    with pytest.raises(StateError):d.reconcile(native,record,**args)
-    with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(native).read()
-    assert db.calls==ai.analyze_receipt.call_count==0 and calls==['apply']
-
-
-@pytest.mark.parametrize('change',['financial_on','changed_input','registered','catalog','archive_hash','permanent_stop','business'])
-def test_independent_preconditions_fail_closed_without_overwriting_inputs_or_history(monkeypatch,change):
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
-    if change=='financial_on':
-        value=deepcopy(native.value);value[KEY]['financial_write_enabled']=True;native.save(value)
-        record['native_sha256']=sha256(native.payload).hexdigest()
-    elif change=='changed_input':port.state['ui'][0][7]='New concurrent owner input'
-    elif change=='registered':
-        from test_receipt_purpose_owner import register
-        port.state['config']['enabled']=True
-        port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(port.state['config'])
-        port.state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='true'
-        register(port,record['changes'][0]['before_entry'])
-        port.state['config']['enabled']=False;port.state['properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='false'
-        port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(port.state['config'])
-    elif change=='catalog':port.state['cases'][1][5]='f'*64
-    elif change=='archive_hash':fault['script']=dict(bootstrap_status=503)
-    elif change=='permanent_stop':port.state['properties']['RECEIPT_REVIEW_STOPPED']='existing permanent stop'
-    else:
-        before=args['observe'];args['observe']=lambda stopped:dict(before(stopped),financial_sha256='d'*64)
-    ui=deepcopy(port.state['ui']);history=deepcopy(port.state['requests']);parent_raw=parent.payload
-    with pytest.raises((StateError,AssertionError)):d.reconcile(native,record,**args)
-    assert port.state['ui']==ui and port.state['requests']==history and parent.payload==parent_raw
-    if change=='permanent_stop':assert port.state['properties']['RECEIPT_REVIEW_STOPPED']=='existing permanent stop'
-    assert db.calls==ai.analyze_receipt.call_count==0
-
-
 @pytest.mark.parametrize('field',['request_id','draft','categories','source_hash'])
 def test_record_cannot_change_nonce_drafts_categories_or_original_hash(monkeypatch,field):
     native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
@@ -174,18 +86,12 @@ def test_record_cannot_change_nonce_drafts_categories_or_original_hash(monkeypat
     elif field=='draft':new['draft']['note']='Replacement draft'
     elif field=='categories':new['categories'].append('その他｜未分類')
     else:new['source']['sha256']='f'*64
-    with pytest.raises(StateError):d.reconcile(native,record,**args)
+    with pytest.raises(StateError):d.validate_record(record)
     assert calls==[] and d.HISTORY not in native.value and db.calls==ai.analyze_receipt.call_count==0
 
 
-def test_preview_checks_everything_but_changes_no_state_or_script(monkeypatch):
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
-    saved=deepcopy((native.value,port.state,parent.payload));args['apply']=False
-    assert d.reconcile(native,record,**args)['written']==0
-    assert (native.value,port.state,parent.payload)==saved and calls==[]
-
-
-def test_existing_source_entry_selects_operator_only_after_typed_review_scan_plan(monkeypatch,tmp_path):
+@pytest.mark.parametrize('apply',[False,True])
+def test_retired_packet_is_rejected_before_constructing_IO(monkeypatch,tmp_path,apply):
     from app import production_source as source
     from unittest.mock import Mock
     path=tmp_path/'existing-scan-plan.json';path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)))
@@ -195,22 +101,11 @@ def test_existing_source_entry_selects_operator_only_after_typed_review_scan_pla
     monkeypatch.setattr(source,'SheetsDB',Mock())
     monkeypatch.setattr(source,'read_only_sheets_service',Mock())
     monkeypatch.setattr(source,'make_receipt_pipeline',Mock(side_effect=AssertionError('AI factory forbidden')))
-    monkeypatch.setattr(d,'run_from_environment',Mock(return_value=dict(written=0,needs_review=2)))
     settings=SimpleNamespace(validate=Mock(),spreadsheet_id='synthetic-financial-sheet')
-    assert source.receipts(settings,apply=True)==dict(written=0,needs_review=2)
-    d.run_from_environment.assert_called_once()
-
-
-def test_reference_reconciliation_retains_explicit_duplicate_hold_without_minting_posting_authority(monkeypatch):
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
-    expense=deepcopy(db.rows['支出明細'][1]);expense[0]='synthetic-paypay-expense'
-    expense[1]='2026-01-02';expense[4]=1368;expense[9]='';expense[10]='paypay:synthetic-payment'
-    db.rows['支出明細'].append(expense)
-    for c in record['changes']:c['validation']=dict(state='existing_duplicate_hold',duplicate_expense_ids=[expense[0]])
-    before=deepcopy(db.rows);assert all(x['phase']=='ready' for x in parent.value['sources'].values())
-    assert d.reconcile(native,record,**args)['written']==0
-    assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
-    assert all(r['state']=='draft' for r in ReceiptOwner(native).read()['requests'].values())
+    with pytest.raises(ValueError,match='receipt_draft_reconciliation_retired'):
+        source.receipts(settings,apply=apply)
+    source.SheetsDB.assert_not_called()
+    source.make_receipt_pipeline.assert_not_called()
 
 
 def reviewed_payment(record,port,db):
@@ -233,12 +128,11 @@ def reviewed_payment(record,port,db):
 def test_explicit_same_payment_uses_existing_link_planner_without_new_expense(monkeypatch):
     native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
     expense,payment=reviewed_payment(record,port,db);before=deepcopy(db.rows)
-    assert d.reconcile(native,record,**args)['written']==0
-    entry=record['changes'][0]['after_entry'];row=deepcopy(port.state['ui'][0]);row[8]='register:'+entry['request_id']
+    assert d.validate_record(record)==record
+    entry=record['changes'][0]['after_entry'];row=deepcopy(port.state['ui'][0]);row[81:96]=p.machine(entry);row[8]='register:'+entry['request_id']
     result=manual_plan(entry,p.validate_snapshot(p.snapshot_from_row(row,entry),entry),db,db)
     assert result['state']=='検証済み・未記帳' and not any(t=='支出明細' for t,r in result['native_plan'])
     assert next(r for t,r in result['native_plan'] if t=='取込データ')[9]==expense[0]
-    assert '既存支出と同一（追加支出なし・未反映）' in port.state['ui'][0][6]
     assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
 
 
@@ -277,49 +171,6 @@ def test_same_payment_witness_does_not_require_matching_receipt_payment_label(mo
     assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('boundary',['distinct_inbox','wrong_actor','wrong_parent','financial_authority'])
-def test_actual_operator_factory_keeps_historical_scope_and_review_only_cloud_authority(monkeypatch,boundary):
-    from unittest.mock import Mock
-    from app import receipt_hosted as h,receipt_confirmation_production as context,receipt_hosted_review as review,google_clients as clients,receipt_parent_recovery as recovery,receipt_purpose_owner as purposes
-    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority,ProductionReceiptAuthority
-    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
-    env=dict(GITHUB_ACTIONS='true',GITHUB_REF='refs/heads/main',GITHUB_REPOSITORY='tmoriuchi1401-source/kakeibo-ai',
-        KAKEIBO_PRODUCTION_ENABLED='true',KAKEIBO_VALIDATED_MAIN_SHA='b'*40,GITHUB_SHA='b'*40,
-        RUNNER_ENVIRONMENT='github-hosted',RUNNER_OS='Linux',KAKEIBO_LEGACY_DISABLED='true',
-        WORKFLOW_REF='tmoriuchi1401-source/kakeibo-ai/.github/workflows/kakeibo-production.yml@refs/heads/main',
-        WORKFLOW_SHA='b'*40,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
-        GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
-        RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest(),
-        GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_only_plan=native.value[KEY]['review_only_plan'],review_draft_reconciliation=record)))
-    if boundary=='wrong_actor':env['GITHUB_ACTOR']='another-owner'
-    if boundary=='wrong_parent':record['parent_sha256']='f'*64;env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(review_only_plan=native.value[KEY]['review_only_plan'],review_draft_reconciliation=record))
-    if boundary=='distinct_inbox':env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(review_only_plan=native.value[KEY]['review_only_plan'],review_draft_reconciliation=d.pack_record(record)))
-    authority=(ProductionReceiptAuthority if boundary=='financial_authority' else ReviewOnlyReceiptAuthority)(env,parent)
-    settings=SimpleNamespace(spreadsheet_id=native.spreadsheet_id,receipt_drive_folder_id='ordinary-current-inbox')
-    monkeypatch.setattr(h,'production_authority',lambda *_:authority)
-    verified=[]
-    def verify(source,folder):
-        assert folder==native.value['manifest']['folder_id'] and folder!=settings.receipt_drive_folder_id
-        verified.append(source['source_id']);return dict(version=source['version'])
-    monkeypatch.setattr(context,'open_context',lambda *_:(settings,native,None,verify))
-    monkeypatch.setattr(review,'open_registration_observer',lambda env,manifest,sid,folder:folder)
-    def opened(env,manifest,sid,folder):
-        assert folder==manifest['folder_id'];return args['port'],{}
-    monkeypatch.setattr(review,'_open_port',opened)
-    monkeypatch.setattr(clients,'read_only_drive_service',Mock(return_value=object()))
-    monkeypatch.setattr(clients,'read_only_sheets_service',Mock(return_value=object()))
-    monkeypatch.setattr(purposes,'open_services',lambda *_:SimpleNamespace(_get=lambda _:dict(db=db,readers=db,owner_check=lambda _:True)))
-    monkeypatch.setattr(h,'pdf_source_unowned',lambda *_:True)
-    monkeypatch.setattr(recovery,'observation',lambda *_,expected_stop=False:args['observe'](expected_stop))
-    before=deepcopy((db.rows,parent.payload));saved=deepcopy(native.value)
-    if boundary=='distinct_inbox':
-        assert d.run_from_environment(settings,env)['written']==0 and len(verified)==4 and calls==['apply','finish']
-    else:
-        with pytest.raises(StateError):d.run_from_environment(settings,env)
-        assert native.value==saved and calls==[]
-    assert (db.rows,parent.payload)==before and db.calls==ai.analyze_receipt.call_count==0
-
-
 @pytest.mark.parametrize('change',['none','digest','invalid_base64','trailing','oversize'])
 def test_existing_secret_record_compression_is_bounded_and_hash_verified(monkeypatch,change):
     import base64,zlib
@@ -333,3 +184,20 @@ def test_existing_secret_record_compression_is_bounded_and_hash_verified(monkeyp
     if change=='none':assert d.configuration(env)==record
     else:
         with pytest.raises(StateError):d.configuration(env)
+
+
+def test_retired_owner_RPC_cannot_make_any_transport_request():
+    from unittest.mock import Mock
+    from app.receipt_hosted_review import OwnerReviewPort
+    port=OwnerReviewPort(Mock(),'synthetic-script-id','synthetic-deployment-id')
+    with pytest.raises(StateError,match='receipt_review_command_forbidden'):
+        port._execute('receiptHostedReconcileDrafts',[{}])
+    port.session.post.assert_not_called()
+
+
+def test_retired_Script_writer_is_absent_but_live_legacy_result_formula_remains():
+    from pathlib import Path
+    text=(Path(__file__).resolve().parents[1]/'apps-script/receipt-validation/Hosted.gs').read_text('utf8')
+    assert 'function receiptHostedReconcileDrafts('not in text
+    assert 'function receiptHostedDraftReplacement_('not in text
+    assert 'function receiptHostedDraftResultFormula_('in text
