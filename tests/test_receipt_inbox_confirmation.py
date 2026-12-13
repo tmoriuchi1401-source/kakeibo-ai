@@ -112,6 +112,20 @@ def test_sanitized_scan_configuration_remains_strict_and_non_global():
     changed=deepcopy(cfg);changed['reference']='different'
     with pytest.raises(StateError):c.configuration({c.SCAN_ENV:json.dumps(changed),'GOOGLE_RECEIPT_OWNER_TOKEN_JSON':json.dumps({c.KEY:cfg})})
 
+
+@pytest.mark.parametrize('source',['bank','amazon','aupay_card','paypay','receipt_reimport'])
+def test_manifest_forwarding_never_extends_to_other_children(monkeypatch,source):
+    from app import production_flow as flow
+    seen=[]
+    def child(command,**kwargs):
+        seen.append(kwargs['env'])
+        assert c.SCAN_ENV not in kwargs['env'] and 'GOOGLE_RECEIPT_OWNER_TOKEN_JSON'not in kwargs['env']
+        return SimpleNamespace(returncode=0,stdout='{"written":0}',stderr='')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({c.KEY:config()}))
+    flow.invoke(source,apply=True,env=env)
+    assert len(seen)==1
+
 def test_fresh_pdf_render_permission_does_not_outlive_exact_source_scope(monkeypatch):
     from contextlib import contextmanager
     from PIL import Image

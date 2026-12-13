@@ -41,6 +41,18 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 def without_existing_review_delta(path, source):
     if path=='app/production_flow.py':
+        # A finite declaration is forwarded only in the confirmation branch.
+        # Removing this exact block must reconstruct the already-reviewed
+        # shared file; all existing whole-file and bank mutation checks stay.
+        inbox=("    if source=='receipt_confirmation':\n"
+               "        # The scanner receives only the finite, validated source declaration;\n"
+               "        # OAuth credentials and AI keys still never cross this boundary.\n"
+               "        from .receipt_inbox_confirmation import configuration as inbox_configuration,SCAN_ENV\n"
+               "        child_env.pop(SCAN_ENV,None)\n"
+               "        inbox=inbox_configuration(env)\n"
+               "        if inbox is not None:child_env[SCAN_ENV]=json.dumps(inbox,ensure_ascii=False,separators=(',',':'))\n")
+        assert source.count(inbox)==1,'fixed inbox declaration boundary changed'
+        source=source.replace(inbox,'',1)
         before="            if posting_plan is None and pdf_plan is None and review_only_configuration(env) is not None:\n"
         after=("            source_operation = source_configuration(env)\n"
                "            if posting_plan is None and pdf_plan is None and (review_only_configuration(env) is not None\n"
@@ -203,6 +215,8 @@ def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta(
     ('app/production_flow.py',"source=='receipts' and not apply and column_configuration(env)","source in {'receipts','bank'} and not apply and column_configuration(env)"),
     ('app/production_flow.py',"source=='receipts' and not apply and normal_configuration(env)","source in {'receipts','bank'} and not apply and normal_configuration(env)"),
     ('app/production_flow.py','scan=prepare_normal_scan(prepared)','scan=prepare_normal_scan(env)'),
+    ('app/production_flow.py',"if source=='receipt_confirmation':","if source in {'receipt_confirmation','bank'}:"),
+    ('app/production_flow.py','inbox=inbox_configuration(env)','inbox=inbox_configuration(child_env)'),
     ('app/production_run.py',"if source=='receipts' and error.receipt_diagnostics:","if error.receipt_diagnostics:"),
     ('app/production_run.py','return str(error) if','return str(error) or'),
 ])
