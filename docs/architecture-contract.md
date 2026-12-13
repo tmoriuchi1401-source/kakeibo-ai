@@ -32,9 +32,26 @@ test configuration. Any change requires separate explicit owner approval naming
 the affected IDs, scope and safety impact. Preserve the decision reference in
 version control. Never infer an exception from credentials being available.
 
-## Phase restrictions, implementation choices and approvals
+## Current operation and historical approval phases
 
-* **Current phase:** financial writes OFF; no real AI, new credentials, original
+The owner has accepted the existing GitHub Cloud normal receipt path and issued
+comprehensive authorization for the active completion Goal. The current
+operating procedures are [daily operation and maintenance](receipt-operations.md).
+Normal receipt financial processing, its 07:31 JST schedule, unified registration
+and its backend are ON. New multipage PDF automatic intake remains OFF. H, CORE,
+bank, card and Payroll operation and their existing permissions are preserved.
+
+A01–A15, medical/manual privacy, UNKNOWN, duplicate protection, native ownership,
+original content/security/concurrency checks and permanent fences remain binding.
+P-1 assets and the unsafe address-only completed-column deletion remain NO-GO.
+Within the active owner's authorized Goal, a new head/hash or a legitimate,
+strictly reconciled scheduled increment does not by itself require new approval.
+This document records the operating boundary; it does not grant authority for an
+unrelated task, broader permissions, a new authentication system or real payments.
+
+### Historical phases, implementation choices and approvals
+
+* **Historical isolated phase (2026-11-26):** financial writes OFF; no real AI, new credentials, original
   moves/deletes or fence release. The subsequent 2026-11-26 owner instruction
   permits fixed isolated Google connections/settings and synthetic hosted E2E
   dispatch. Production Script overwrite, scope expansion, new grants/infra,
@@ -62,7 +79,7 @@ version control. Never infer an exception from credentials being available.
   This does not permit deleting an unposted or uncertain case, or relaxing
   concurrent-edit guards. See UI spec 10.11 for the unresolved address-only
   deletion race and its production activation hold.
-* **Separate approvals:** main merge, production connection/deployment/state
+* **Separate approvals in that historical phase:** main merge, production connection/deployment/state
   migration, scope/new credential changes, real canary financial authority and
   scheduled activation. The fixed isolated connection authorization is recorded
   in [live connection status](receipt-live-connection-status.md); it grants none
@@ -138,7 +155,13 @@ approved. The mutation owner's started/UNKNOWN fences remain mandatory even
 when a metadata observer reads its own in-flight request.
 Existing cash/category PAT migration and receipt-buyback income reconciliation
 are separate changes. Their known violations do not become approved exceptions.
-Production remains **NO-GO** until the implemented native financial adapter and
+The original activation gate below is retained as a historical acceptance
+requirement, not a blanket stop on the currently accepted normal operation.
+Do not reopen accepted postings or device checks simply because this record is
+still present. Current unresolved restrictions are identified above and in the
+operating procedures.
+
+Historical gate: Production remains **NO-GO** until the implemented native financial adapter and
 PAT-free review transport are accepted live, and actual Google durability,
 iPhone and PC-OFF schedule acceptance are independently demonstrated under
 separate owner approval.

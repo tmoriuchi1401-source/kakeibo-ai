@@ -12,6 +12,8 @@ from .utils import now_jst_string, canonical_hash
 
 TITLE = "領収書確認"
 MULTIPAGE_DISABLED_REASON='複数ページPDFの自動取込は停止中です。原本と入力を保持して統合確認で保留します。AI未送信・未記帳。'
+PRIVACY_UNKNOWN_REASON='【保留】privacy未確定。原本の種類だけ選択。不明は「判断不可」。回答済みは再回答不要。AI未送信・未記帳。'
+INTAKE_REHELD_REASON='種類確認は終了しています。原本全体のprivacy・処理条件が未確定のため保留。AI未送信・未記帳。種類の再回答・再登録は不要です。'
 SUPERSEDED_REVIEW_REASON = '同じ原本の新しい確認行あり。この旧行への追加判断は不要。'
 INTAKE_CLOSED_NO_EFFECT_REASON = '受付保留の対象外になりました。原本・記帳は変更していません。'
 HEADERS = ["確認ID", "種別", "状態", "原本リンク", "確認する内容", "既存値", "候補（未確定）",
@@ -235,16 +237,23 @@ class ReceiptConfirmation:
 
     def observe_intake_hold(self,source,folder_id,gate,*,processing_hold=None):
         """Record only safe gate metadata; no OCR text, AI candidate or write authority."""
-        if (processing_hold not in {None,'multipage_automation_disabled'} or
+        if (processing_hold not in {None,'multipage_automation_disabled','privacy_unknown'} or
                 processing_hold and gate.classification!='sensitive_unknown'):
             raise StateError('confirmation_processing_hold_invalid')
-        technical_reason=MULTIPAGE_DISABLED_REASON if processing_hold else None
+        technical_reason={'multipage_automation_disabled':MULTIPAGE_DISABLED_REASON,'privacy_unknown':PRIVACY_UNKNOWN_REASON}.get(processing_hold)
         key=_intake_key(self.items,source)
         details={'classification':gate.classification,
                  'reason':getattr(gate,'reason_code','insufficient_evidence'),
                  'extraction':getattr(gate,'extraction_status','unknown')}
         if key in self.items:
             old=self.items[key]
+            if (gate.classification in {'unknown','sensitive_unknown'}
+                    and closed_intake_metadata(key,old,source,exact_source=True)):
+                if old['folder_id']!=folder_id:raise StateError('confirmation_source_changed')
+                # A new conservative observation is not another kind request.
+                # Keep its completed registration/history and native identity.
+                item=deepcopy(old);item.update(status='waiting',gate=details,reason=INTAKE_REHELD_REASON)
+                self.save_item(key,item);return False
             reason=technical_reason or _intake_hold_reason(gate, owner_general=old['inputs']==['']*7+['一般の買物'])
             if (old['status']=='waiting'
                     and (not any(old['inputs']) or old['inputs']==['']*7+['一般の買物'])

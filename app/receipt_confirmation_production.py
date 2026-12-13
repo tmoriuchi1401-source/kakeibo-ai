@@ -142,7 +142,7 @@ def execute(env,apply,diagnostic=lambda _:None):
     mark('context')
     diagnostic('confirmation_context')
     if env.get('GEMINI_API_KEY'):raise StateError('medical_process_must_not_receive_ai_key')
-    from .drive_receipts import receipt_batch,receipt_intake_exclusions,receipt_intake_check_bytes
+    from .drive_receipts import receipt_batch,receipt_intake_exclusions,receipt_intake_check_bytes,receipt_intake_metadata_hold
     receipt_batch([],env.get('RECEIPT_INTAKE_LIMIT','1'))
     receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
     from .google_clients import read_only_drive_service,download_drive_file
@@ -272,6 +272,23 @@ def execute(env,apply,diagnostic=lambda _:None):
         counts['found']+=1
         source=dict(source_id=f['id'],mime_type=f['mimeType'],version=f['version'])
         before=metadata(source,folder)
+        hold=receipt_intake_metadata_hold(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),f['id'])
+        if hold:
+            # No byte retrieval, OCR, candidate or financial plan. The normal
+            # owner still verifies source ownership before publishing the case.
+            from .medical_receipt_privacy import classify_receipt_text
+            fields='id,version,mimeType,sha256Checksum,size,parents,trashed'
+            observed=reader.files().get(fileId=f['id'],fields=fields).execute(num_retries=0)
+            if (any(observed.get(k)!=hold[k] for k in ('id','version','mimeType','sha256Checksum','size'))
+                    or observed.get('trashed') is not False or observed.get('parents')!=[folder]
+                    or observed!=reader.files().get(fileId=f['id'],fields=fields).execute(num_retries=0)
+                    or before!=metadata(source,folder)):
+                raise StateError('confirmation_source_changed')
+            source['sha256']=observed['sha256Checksum']
+            if any(source['sha256']==s['source_content_hash'] for s in owned):
+                raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
+            review.observe_intake_hold(source,folder,classify_receipt_text(''),processing_hold='privacy_unknown')
+            counts['blocked']+=1;blocked_sources.add(f['id']);continue
         payload=download_drive_file(f['id'],reader)
         if before!=metadata(source,folder):raise StateError('confirmation_source_changed')
         source['sha256']=sha256(payload).hexdigest()
@@ -291,6 +308,12 @@ def execute(env,apply,diagnostic=lambda _:None):
                 old_sources=[r.get('source',{}) for r in review.items.values()]
                 old_sources += [r['source'] for r in store.value.get('receipt_hosted_v1',{}).get('records',{}).values()]
                 if hosted_mode and any(s.get('source_id')==f['id'] or s.get('sha256')==source['sha256'] for s in old_sources):
+                    from .receipt_confirmation import closed_intake_metadata
+                    conflicts=[(k,x)for k,x in review.items.items()if x['source']['source_id']==f['id']or x['source']['sha256']==source['sha256']]
+                    owned_elsewhere=any(r['source']['source_id']==f['id']or r['source']['sha256']==source['sha256']for r in hosted_records.values())
+                    if conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)for k,x in conflicts):
+                        from .medical_receipt_privacy import classify_receipt_text
+                        review.observe_intake_hold(source,folder,classify_receipt_text(''))
                     counts['blocked']+=1;blocked_sources.add(f['id']);continue
                 intake_enabled=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
                 if not intake_enabled or not env.get('PDF_INTAKE_CONFIG_FILE_ID') or len(multipage_plans)>=MAX_FILES:
