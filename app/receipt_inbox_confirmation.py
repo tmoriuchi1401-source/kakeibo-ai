@@ -14,6 +14,7 @@ import json,re
 from .drive_run_state import StateError
 
 KEY='review_current_inbox_confirmation'
+SCAN_ENV='RECEIPT_CURRENT_INBOX_CONFIRMATION_JSON'
 SCHEMA='current-inbox-nonmedical-v1'
 REASON='owner_current_inbox_confirmation'
 _bound=ContextVar('receipt_current_inbox_confirmation',default=None)
@@ -44,9 +45,15 @@ def checked(value):
     return deepcopy(value)
 
 def configuration(env):
-    try:info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
+    try:
+        info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
+        scan=json.loads(env.get(SCAN_ENV,'null'))
     except (TypeError,ValueError):raise StateError('receipt_inbox_confirmation_invalid') from None
-    return checked(info[KEY]) if type(info) is dict and KEY in info else None
+    owner=checked(info[KEY]) if type(info) is dict and KEY in info else None
+    if scan is None:return owner
+    scan=checked(scan)
+    if owner is not None and owner!=scan:raise StateError('receipt_inbox_confirmation_invalid')
+    return scan
 
 def match(config,source):
     if config is None:return None
