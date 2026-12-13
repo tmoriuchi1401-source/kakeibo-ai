@@ -1,4 +1,4 @@
-"""One acknowledgment after delivered registration, never another registration."""
+"""Archived delivered-registration evidence survives retired execution entry."""
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -42,78 +42,53 @@ def completion_for(native,bridge,record):
     return completion
 
 
-def checks(bridge,record,completion):
-    def observe():
-        return dict(record['observations'],script_peer_sha256=bridge.status()['source_binding_operator']['peer_properties_sha256'])
-    def inspect():
-        rid=record['registration']['entry']['request_id']
-        restoration.require(bridge.pending()==[rid] and digest(bridge.read(rid)['row'])==completion['row_digest'])
-    return dict(guard=lambda:None,observe=observe,inspect=inspect)
+def historical_completed(native,record,completion):
+    """Test-only archived fixture, not a callable production recovery path."""
+    value=deepcopy(native.value)
+    value[restoration.HISTORY][digest(record)]=dict(phase='complete',record_packed=restoration.packed(record),
+        verified=True,row_digest=completion['row_digest'],delivered_readback=deepcopy(completion))
+    restoration.guard_history(value);native.save(value)
 
 
-def test_delivered_configuration_uses_existing_metadata_route_and_refuses_financial_mix(monkeypatch):
+def test_retired_completion_configuration_cannot_write_or_replay(monkeypatch):
     from app.receipt_source_operation import configuration,preflight
     from app.receipt_shared_sources import KEY
     runtime,bridge,entry,service,db,accounting,ai,record,completion=delivered(monkeypatch)
-    native=runtime.owner.store;before=deepcopy(native.value)
+    native=runtime.owner.store;before=deepcopy((native.value,bridge.state,service.store.load(),db.data))
     owner=dict(review_source_binding_installation=completion,review_shared_sources=dict(schema=KEY,
         native_file_id=native.transport.binding.file_id,digest=native.value[KEY]['digest']))
-    config=configuration(dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(owner)))
-    assert config['mode']=='restore' and config['record']==record and config['completion']==completion
-    assert preflight(native,config)==native.value[KEY] and native.value==before
-    for forbidden in ('review_pdf_posting','review_manual_posting','review_only_plan','review_shared_source_migration'):
-        changed=dict(owner,**{forbidden:True})
-        with pytest.raises(StateError):configuration(dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(changed)))
-    assert native.value==before and not db.writes
-
-
-def test_lost_registration_response_is_acknowledged_once_and_preserves_failure_evidence(monkeypatch):
-    runtime,bridge,entry,service,db,accounting,ai,record,completion=delivered(monkeypatch)
-    native=runtime.owner.store;before=deepcopy((native.value,bridge.state,service.store.load(),db.data));calls=bridge.calls.count('restore_registration')
-    from app.receipt_hosted import ReceiptOwner
-    with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(native)
-    kw=checks(bridge,record,completion)
-    assert restoration.complete_delivered(native,completion,**kw,apply=False)['registrations']==0
+    with pytest.raises(StateError,match='completion_retired'):
+        configuration(dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(owner)))
+    with pytest.raises(StateError):preflight(native,dict(mode='restore',record=record,completion=completion))
+    assert not hasattr(restoration,'complete_delivered')and not hasattr(restoration,'completion_preflight')
     assert (native.value,bridge.state,service.store.load(),db.data)==before
-    saves=[];save=native.save
-    def counted(value):saves.append(deepcopy(value));return save(value)
-    monkeypatch.setattr(native,'save',counted)
-    assert restoration.complete_delivered(native,completion,**kw,apply=True)['financial_write_count']==0
-    assert len(saves)==1 and bridge.calls.count('restore_registration')==calls==1
-    archive=native.value[restoration.HISTORY][digest(record)]
-    assert archive['phase']=='complete' and archive['record_packed']==before[0][restoration.HISTORY][digest(record)]['record_packed']
-    assert archive['delivered_readback']==completion and archive['delivered_readback']['failed_run_id']=='12345'
-    assert {k:v for k,v in native.value.items()if k!=restoration.HISTORY}=={k:v for k,v in before[0].items()if k!=restoration.HISTORY}
-    assert ReceiptOwner(native).read()['financial_write_enabled'] is False
-    assert (bridge.state,service.store.load(),db.data)==before[1:]
-    with pytest.raises(StateError):restoration.complete_delivered(native,completion,**kw,apply=True)
-    assert len(saves)==1 and bridge.calls.count('restore_registration')==1
-    assert not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('restore_registration')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('change',['Root','wire','row','peer','credential','other_unknown','pending','source_observation','financial_observation','lost_ack'])
-def test_delivered_completion_refuses_changes_and_never_resends(monkeypatch,change):
+def test_archived_completion_keeps_existing_receipt_owner_readable(monkeypatch):
+    from app.receipt_hosted import ReceiptOwner
     runtime,bridge,entry,service,db,accounting,ai,record,completion=delivered(monkeypatch)
-    native=runtime.owner.store;kw=checks(bridge,record,completion)
-    if change=='Root':completion['before_root_digest']='0'*64
-    elif change=='wire':completion['before_native_sha256']='0'*64
-    elif change=='row':completion['row_digest']='0'*64
-    elif change=='peer':completion['peer_properties']['RECEIPT_REVIEW_REGISTER_ENABLED']='false'
-    elif change=='credential':completion['peer_properties']['PRIVATE_TOKEN']='synthetic-forbidden';record['observations']['script_peer_sha256']=digest(completion['peer_properties']);completion['record_packed']=restoration.packed(record)
-    elif change=='other_unknown':
-        native.value['receipt_hosted_v1']['stopped']=True;completion['before_native_sha256']=sha256(native.payload).hexdigest();completion['before_root_digest']=digest(native.value)
-    elif change=='pending':kw['inspect']=lambda:restoration.require(False)
-    elif change=='source_observation':kw['observe']=lambda:dict(record['observations'],originals_sha256='0'*64)
-    elif change=='financial_observation':kw['observe']=lambda:dict(record['observations'],financial_sha256='0'*64)
-    else:
-        save=native.save
-        def lost(value):save(value);raise TimeoutError('Synthetic lost acknowledgment save response')
-        monkeypatch.setattr(native,'save',lost)
-    before=deepcopy((native.value,bridge.state,service.store.load(),db.data));calls=bridge.calls.count('restore_registration')
-    with pytest.raises((StateError,TimeoutError)):
-        restoration.complete_delivered(native,completion,**kw,apply=True)
-    assert bridge.calls.count('restore_registration')==calls==1 and (bridge.state,service.store.load(),db.data)==before[1:]
-    if change!='lost_ack':assert native.value==before[0]
-    else:
-        with pytest.raises(StateError):restoration.complete_delivered(native,completion,**kw,apply=True)
-    assert not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+    native=runtime.owner.store
+    with pytest.raises(StateError,match='unknown_no_retry'):ReceiptOwner(native)
+    historical_completed(native,record,completion)
+    before=deepcopy((native.value,bridge.state,service.store.load(),db.data))
+    assert ReceiptOwner(native).read()['financial_write_enabled']is False
+    assert restoration.completion_record(native.value[restoration.HISTORY][digest(record)]['delivered_readback'])==record
+    assert (native.value,bridge.state,service.store.load(),db.data)==before
+    assert bridge.calls.count('restore_registration')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('change',['phase','verified','row','delivered_row','packed','credential','failed_run'])
+def test_archived_completion_fence_still_rejects_tampered_evidence(monkeypatch,change):
+    runtime,bridge,entry,service,db,accounting,ai,record,completion=delivered(monkeypatch)
+    native=runtime.owner.store;historical_completed(native,record,completion)
+    root=deepcopy(native.value);archive=root[restoration.HISTORY][digest(record)]
+    if change=='phase':archive['phase']='started'
+    elif change=='verified':archive['verified']=False
+    elif change=='row':archive['row_digest']='0'*64
+    elif change=='delivered_row':archive['delivered_readback']['row_digest']='0'*64
+    elif change=='packed':archive['delivered_readback']['record_packed']={}
+    elif change=='credential':archive['delivered_readback']['peer_properties']['PRIVATE_TOKEN']='synthetic-forbidden'
+    else:archive['delivered_readback']['failed_run_id']=''
+    with pytest.raises(StateError):restoration.guard_history(root)
+    assert bridge.calls.count('restore_registration')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
