@@ -83,6 +83,28 @@ def test_configuration_has_no_global_or_future_source_allow_flag():
     for mutation in [dict(cfg,all_sources=True),dict(cfg,sources={}),dict(cfg,schema='always-general')]:
         with pytest.raises(StateError):c.checked(mutation)
 
+def test_fresh_pdf_render_permission_does_not_outlive_exact_source_scope(monkeypatch):
+    from contextlib import contextmanager
+    from PIL import Image
+    from app.receipt_pdf_units import _render_png
+    class Bitmap:
+        width=height=2
+        def to_pil(self):return Image.new('RGB',(2,2),'white')
+        def close(self):pass
+    page=SimpleNamespace(render=lambda **k:Bitmap())
+    extracted(monkeypatch,'店舗名 100')
+    payload=_render_png(page)
+    assert not c.content_bound(payload,'image/png')
+    with c.scope(config(),SOURCE,RAW):
+        assert not c.content_bound(payload,'image/png')
+        fresh=_render_png(page)
+        assert c.content_bound(fresh,'image/png')
+        assert g.evaluate_receipt_privacy(fresh,'image/png').gemini_allowed
+    assert not c.content_bound(fresh,'image/png')
+    with c.scope(config(),dict(SOURCE,source_id='future-original-id'),RAW):
+        fresh=_render_png(page)
+        assert not c.content_bound(fresh,'image/png')
+
 def test_existing_scanner_answers_kind_and_routes_only_fixed_multipage(monkeypatch,tmp_path):
     from test_receipt_normal_scan import scanner
     from app import receipt_confirmation_production as scan

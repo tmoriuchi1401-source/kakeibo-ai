@@ -90,7 +90,7 @@ def scope(config,source,raw):
     s=match(config,source)
     if s is not None and (type(raw) is not bytes or len(raw)!=s['size'] or sha256(raw).hexdigest()!=s['sha256']):
         raise StateError('receipt_inbox_confirmation_source_changed')
-    token=_bound.set(s)
+    token=_bound.set(dict(s,_fresh_render_hashes=set()) if s is not None else None)
     try:yield
     finally:_bound.reset(token)
 
@@ -98,7 +98,19 @@ def content_bound(content,mime):
     s=_bound.get()
     return bool(s is not None and type(content) is bytes and
         ((mime==s['mime_type'] and len(content)==s['size'] and sha256(content).hexdigest()==s['sha256'])
-         or mime=='image/png' and sha256(content).hexdigest() in s['page_hashes']))
+         or mime=='image/png' and sha256(content).hexdigest() in set(s['page_hashes'])|s['_fresh_render_hashes']))
+
+def _fresh_pdf_render(payload):
+    """Called only by the existing trusted RGB PDF renderer, never by the UI.
+
+    The enclosing source scope verified exact original bytes. Keeping the
+    fingerprint local to that scope avoids treating PNG encoder differences
+    as a new original, and never authorizes a caller-supplied image.
+    """
+    s=_bound.get()
+    if s is not None and s['mime_type']=='application/pdf':
+        if len(s['_fresh_render_hashes'])>=100:raise StateError('receipt_inbox_confirmation_render_limit')
+        s['_fresh_render_hashes'].add(sha256(payload).hexdigest())
 
 def text_safe(text):
     from .receipt_unruled_policy import text_compatible

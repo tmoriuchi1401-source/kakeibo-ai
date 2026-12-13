@@ -136,7 +136,10 @@ def _render_png(page, scale=RENDER_SCALE, pixel_budget=MAX_PAGE_PIXELS) -> bytes
             rgb.info.clear()
             output = BytesIO()
             rgb.save(output, format='PNG')
-            return output.getvalue()
+            payload=output.getvalue()
+            from .receipt_inbox_confirmation import _fresh_pdf_render
+            _fresh_pdf_render(payload)
+            return payload
 
 
 def _checked_gate(payload: bytes, known: str | None, *, observation=None):
