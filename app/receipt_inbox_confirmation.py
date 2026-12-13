@@ -59,6 +59,26 @@ def metadata_history(key,item,source,config):
     return (match(config,source) is not None
             and closed_intake_metadata(key,item,source,exact_source=False))
 
+def resumable_pdf(config,source,registry,root=None):
+    """Keep completed, uncertain and UI-owned PDFs out of the normal slot."""
+    if match(config,source) is None:return False
+    records=[r for r in registry['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
+    if not records:return False
+    if (len(records)!=records[0]['page']['source']['page_count'] or any(
+        r['page']['source']['source_content_hash']!=source['sha256']
+        or r['status'] in {'analysis_started','privacy_observation_changed'}
+        or r['page']['automatic_classification']!='normal' or not r['page']['observation_complete']
+        or r['page']['clearly_sensitive'] or r['page'].get('human_page_kind') in {'medical','payroll','unknown'} for r in records)):
+        return False
+    from .pdf_intake_registry import TERMINAL
+    reviewed={r.get('native_ref',{}).get('key') for r in (root or {}).get('receipt_hosted_v1',{}).get('requests',{}).values() if r}
+    if any(u.get('intent') is not None and u['intent'].get('status')!='complete'
+           for r in records for u in r['units'].values()):return False
+    return (any(r['status'] not in TERMINAL and not r['analysis'] and not r['units'] for r in records)
+        or any(u['status'] not in TERMINAL and u.get('intent') is None and uid not in reviewed
+               and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')
+               for r in records for uid,u in r['units'].items()))
+
 @contextmanager
 def scope(config,source,raw):
     s=match(config,source)

@@ -264,11 +264,13 @@ def execute(env,apply,diagnostic=lambda _:None):
     owned=[]
     if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID') and env.get('PDF_INTAKE_AUTOMATION_ENABLED')!='true':
         from .pdf_intake_production import open_ownership_registry
-        owned=[p['page']['source'] for p in open_ownership_registry(env,settings).load()['pages'].values()]
+        ownership=open_ownership_registry(env,settings).load()
+        owned=[p['page']['source'] for p in ownership['pages'].values()]
+        from .receipt_inbox_confirmation import resumable_pdf
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
             f.get('sha256Checksum')==s['source_content_hash'] for s in owned)
-            and inbox_match(inbox_confirmation,dict(source_id=f['id'],version=f.get('version'),
-                sha256=f.get('sha256Checksum'),mime_type=f['mimeType'])) is None)
+            and not resumable_pdf(inbox_confirmation,dict(source_id=f['id'],version=f.get('version'),
+                sha256=f.get('sha256Checksum'),mime_type=f['mimeType']),ownership,store.value))
     excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}

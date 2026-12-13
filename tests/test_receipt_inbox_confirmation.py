@@ -116,3 +116,25 @@ def test_existing_scanner_answers_kind_and_routes_only_fixed_multipage(monkeypat
     assert store.value['confirmation_items'][key]['gate']==item['gate']
     # No cross-process or future-source permission is left behind.
     assert not c.content_bound(raw,'application/pdf') and env['PDF_INTAKE_AUTOMATION_ENABLED']=='false'
+
+def test_normal_slot_resumes_only_unanalyzed_safe_pdf_pages():
+    page=dict(source=dict(source_file_id=SID,source_content_hash=SOURCE['sha256'],page_count=2),
+        automatic_classification='normal',observation_complete=True,clearly_sensitive=False,human_page_kind=None)
+    records=dict(p1=dict(page=deepcopy(page),status='units_observed',analysis={'saved':True},units={'done':dict(status='imported')}),
+                 p2=dict(page=deepcopy(page),status='observed',analysis=None,units={}))
+    assert c.resumable_pdf(config(),SOURCE,dict(pages=records))
+    assert not c.resumable_pdf(None,SOURCE,dict(pages=records))
+    for status in ['analysis_started','privacy_observation_changed']:
+        bad=deepcopy(records);bad['p1']['status']=status
+        assert not c.resumable_pdf(config(),SOURCE,dict(pages=bad))
+    for kind in ['medical','payroll','unknown']:
+        bad=deepcopy(records);bad['p1']['page']['automatic_classification']=kind
+        assert not c.resumable_pdf(config(),SOURCE,dict(pages=bad))
+    completed=deepcopy(records);completed['p2'].update(analysis={'saved':True},units={'review':dict(status='needs_review')})
+    assert not c.resumable_pdf(config(),SOURCE,dict(pages=completed))
+    deferred=deepcopy(completed);deferred['p2']['units']['review']['candidate']=dict(record={'saved':True})
+    assert c.resumable_pdf(config(),SOURCE,dict(pages=deferred))
+    root=dict(receipt_hosted_v1=dict(requests={'UUID':dict(native_ref=dict(key='review'))}))
+    assert not c.resumable_pdf(config(),SOURCE,dict(pages=deferred),root)
+    deferred['p2']['units']['review']['intent']=dict(status='writing')
+    assert not c.resumable_pdf(config(),SOURCE,dict(pages=deferred))
