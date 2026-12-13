@@ -44,7 +44,7 @@ _MEDICAL_REASON_CODES = frozenset(
     }
 )
 _NON_MEDICAL_REASON_CODES: dict[str, frozenset[str]] = {
-    "normal": frozenset({"normal_receipt_evidence", "owner_unruled_receipt_policy"}),
+    "normal": frozenset({"normal_receipt_evidence", "owner_unruled_receipt_policy", "owner_current_inbox_confirmation"}),
     "payroll": frozenset({"payroll_strong_signal", "payroll_multiple_signals"}),
     "sensitive_unknown": frozenset(
         {
@@ -221,6 +221,17 @@ def evaluate_receipt_privacy(
             preview = ReceiptPrivacyPreview(classification='sensitive_unknown', status='not_applicable',
                 reason_code='insufficient_evidence', candidate_count=0)
 
+    from .receipt_inbox_confirmation import insufficient_only,content_bound,text_safe,REASON
+    confirmed_text='\n'.join([extracted.text or '', ' '.join(t.text for t in extracted.structured_tokens)])
+    if (known_source_classification in {None,'normal'} and preview.classification=='sensitive_unknown'
+            and preview.reason_code in {'insufficient_evidence','sensitive_signal_insufficient'}
+            and extracted.status=='extracted' and extracted.observation_complete
+            and insufficient_only(content,mime_type,confirmed_text)):
+        preview=ReceiptPrivacyPreview(classification='normal',status='not_applicable',reason_code=REASON,candidate_count=0)
+    if preview.classification=='normal' and content_bound(content,mime_type) and not text_safe(confirmed_text):
+        preview=ReceiptPrivacyPreview(classification='sensitive_unknown',status='not_applicable',
+            reason_code='known_sensitive_source',candidate_count=0)
+
     # Source provenance is a restriction, never an authorization. OCR cannot
     # downgrade an already-sensitive source, and a caller-supplied normal value
     # cannot override the local gate. Keep public result fields compatible.
@@ -239,7 +250,7 @@ def evaluate_receipt_privacy(
                   "medical_strong_signal", "medical_multiple_signals",
                   "payroll_strong_signal", "payroll_multiple_signals",
                   "conflicting_sensitive_evidence", "sensitive_signal_insufficient",
-              } and not (preview.reason_code == 'owner_unruled_receipt_policy'
+              } and not (preview.reason_code in {'owner_unruled_receipt_policy',REASON}
                          and text_compatible(
                              ' '.join(t.text for t in extracted.structured_tokens))))):
             preview = ReceiptPrivacyPreview(

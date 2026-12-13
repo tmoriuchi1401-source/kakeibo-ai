@@ -136,7 +136,10 @@ def _render_png(page, scale=RENDER_SCALE, pixel_budget=MAX_PAGE_PIXELS) -> bytes
             rgb.info.clear()
             output = BytesIO()
             rgb.save(output, format='PNG')
-            return output.getvalue()
+            payload=output.getvalue()
+            from .receipt_inbox_confirmation import _fresh_pdf_render
+            _fresh_pdf_render(payload)
+            return payload
 
 
 def _checked_gate(payload: bytes, known: str | None, *, observation=None):
@@ -146,7 +149,11 @@ def _checked_gate(payload: bytes, known: str | None, *, observation=None):
     complete = extracted.status == 'extracted' and extracted.observation_complete
     first_decision = classify_receipt_text('\n'.join(
         [extracted.text or '', ' '.join(t.text for t in extracted.structured_tokens)]))
-    if first_decision.reason_code in {
+    from .receipt_inbox_confirmation import insufficient_only
+    all_text='\n'.join([extracted.text or '', ' '.join(t.text for t in extracted.structured_tokens)])
+    cohort_plain=(first_decision.reason_code=='sensitive_signal_insufficient'
+                  and insufficient_only(payload,'image/png',all_text))
+    if not cohort_plain and first_decision.reason_code in {
         'medical_strong_signal', 'medical_multiple_signals',
         'payroll_strong_signal', 'payroll_multiple_signals',
         'conflicting_sensitive_evidence', 'sensitive_signal_insufficient',
@@ -156,7 +163,7 @@ def _checked_gate(payload: bytes, known: str | None, *, observation=None):
     if observation is not None:
         from dataclasses import asdict
         from .pdf_intake_evidence import evidence_from_text
-        observation['sensitive'] = (first_decision.classification if first_decision.reason_code in {
+        observation['sensitive'] = (first_decision.classification if not cohort_plain and first_decision.reason_code in {
             'medical_strong_signal', 'medical_multiple_signals', 'payroll_strong_signal',
             'payroll_multiple_signals', 'conflicting_sensitive_evidence', 'sensitive_signal_insufficient'} else None)
         observation['hints'] = asdict(evidence_from_text(extracted.text or '')) if complete else None
@@ -208,8 +215,9 @@ def _observe_page(page, embedded, source_id, source_hash, number, known, budget,
     page_hash = _digest([source_hash, number, 'unobserved'])
     scale, attempts, complete = 0.0, 0, False
     status, kind, reason = 'pdf_render_failed', 'sensitive_unknown', 'render_failed'
-    embedded_kind = classify_receipt_text(embedded).classification if embedded.strip() else None
-    sticky = _sticky((known, embedded_kind))
+    from .receipt_inbox_confirmation import embedded_kind
+    embedded_classification = embedded_kind(classify_receipt_text(embedded),embedded)
+    sticky = _sticky((known, embedded_classification))
     hints = None
     clearly_sensitive = False
     try:

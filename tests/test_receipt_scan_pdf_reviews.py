@@ -164,3 +164,28 @@ def test_unknown_original_does_not_consume_analysis_slots_or_stop_another_origin
     before=deepcopy(state);result=production.process(context,None,sources,apply=True,financial_write=False,unified_runtime=runtime)
     assert len(calls)==3 and all(k.startswith('synthetic-second-source:')for k in calls)
     assert state==before and result['written']==0
+
+def test_fixed_owner_cohort_reuses_saved_result_without_touching_unknown_page(monkeypatch):
+    from app.receipt_inbox_confirmation import SCHEMA,checked
+    from app.pdf_intake_authority import review_identity
+    runtime,_,ai,port,accounting,_,parent,service,db,metadata,key,uid,runner,plans,context=rig(monkeypatch,'normal')
+    native=service.store.load()
+    for record in native['pages'].values():
+        page=record['page'];page['automatic_classification']='normal';page['automatic_reason']='normal_receipt_evidence'
+        page['review_identity']=review_identity(page)
+    unknown=next(k for k,r in native['pages'].items()if not r['units'])
+    native['pages'][unknown]['status']='analysis_started'
+    native['pages'][key]['analysis']={'analyzed_at':'2026-12-01T00:00:00+00:00'}
+    native['generation']+=1;service.store.save(native)
+    source=plans[0]
+    context.inbox_confirmation=checked(dict(schema=SCHEMA,reference='synthetic-owner-declaration',folder_id='synthetic-current-inbox',
+        sources={source['source_id']:dict(version=source['version'],sha256=source['sha256'],size=len(PDF_RAW),
+            mime_type='application/pdf',page_hashes=[],intake=None)}))
+    before=deepcopy((service.store.load(),db.data,parent.value))
+    runner.analyze=Mock(return_value=dict(status='units_observed'))
+    result=production.process(context,None,plans,apply=True,financial_write=False,unified_runtime=runtime)
+    assert [call.args[0]for call in runner.analyze.call_args_list]==[key]
+    assert result['written']==result['failure']==0
+    assert (service.store.load(),db.data,parent.value)==before
+    assert not runner.analyzer_factory.called and ai.analyze_receipt.call_count==accounting.calls==0
+    assert any(json.loads(row[4])['hold_reason']=='native_pending_unknown_no_retry'for row in port.state['cases'][1:])

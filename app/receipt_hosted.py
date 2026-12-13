@@ -139,7 +139,7 @@ class HostedReceiptPipeline:
     def __init__(self, store, pipeline, *, sources, verify_source, review=None,
                  writer=None, duplicate_check=None, native_apply=False, pdf_owner_check=None,
                  legacy_migration=False, purpose_services=None, source_owner_check=None,intake_application=None,
-                 history_selection=None,identity_observer=None,intake_restriction=None):
+                 history_selection=None,identity_observer=None,intake_restriction=None,inbox_confirmation=None):
         self.owner = ReceiptOwner(store, financial_apply=native_apply)
         self.pipeline, self.sources = pipeline, sources
         self.verify_source, self.review = verify_source, review
@@ -162,6 +162,8 @@ class HostedReceiptPipeline:
         from .drive_receipts import receipt_intake_exclusions,receipt_intake_source_matches
         receipt_intake_exclusions(intake_restriction)
         self.intake_restriction=intake_restriction
+        from .receipt_inbox_confirmation import checked
+        self.inbox_confirmation=checked(inbox_confirmation) if inbox_confirmation is not None else None
         self.restricted_intake=not receipt_intake_source_matches(intake_restriction,{})
 
     def stage_native(self, entry):
@@ -249,6 +251,8 @@ class HostedReceiptPipeline:
         if self.verify_source(deepcopy(source)) is not True:
             raise StateError('receipt_hosted_source_changed')
 
+    from .receipt_inbox_confirmation import bound_pipeline
+    @bound_pipeline
     def process_bytes(self, raw, mime, sid, image_url='', *, known_source_classification=None):
         state = self.owner.read()
         before = self.sources[sid]
@@ -272,10 +276,12 @@ class HostedReceiptPipeline:
             return dict(status='privacy_blocked', classification=gate.classification)
         # Old native receipts/holds are never silently re-owned by a new UUID.
         from .receipt_confirmation import closed_intake_metadata
+        from .receipt_inbox_confirmation import metadata_history
         for key,old in self.owner.store.value.get('confirmation_items', {}).items():
             historical = old.get('source', {})
             if ((historical.get('source_id') == sid or historical.get('sha256') == source['sha256'])
-                    and not closed_intake_metadata(key,old,source,exact_source=True)):
+                    and not (closed_intake_metadata(key,old,source,exact_source=True)
+                             or metadata_history(key,old,source,self.inbox_confirmation))):
                 raise StateError('receipt_hosted_historical_owner_conflict')
         if sid in state['records']:
             record = state['records'][sid]
@@ -598,11 +604,12 @@ class HostedReceiptPipeline:
             raise StateError('receipt_intake_scope_multipage')
         from .pdf_intake_production import Context, process
         state = self.owner.read()
-        legacy = self.owner.store.value.get('confirmation_items', {}).values()
         safe, held = [], 0
         for source in plans:
             conflicts = [r['source'] for r in state['records'].values()]
-            conflicts += [r.get('source', {}) for r in legacy]
+            from .receipt_inbox_confirmation import metadata_history
+            conflicts += [r.get('source', {}) for key,r in self.owner.store.value.get('confirmation_items',{}).items()
+                          if not metadata_history(key,r,source,self.inbox_confirmation)]
             if any(s.get('source_id') == source['source_id'] or s.get('sha256') == source['sha256']
                    for s in conflicts):
                 held += 1
@@ -789,6 +796,7 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
         if owners[0]['owners']!=[dict(emailAddress=store.value['manifest']['owner_email'])]:
             require(status.get('source_owner_policy')=='existing-native-owners-v1')
         return initial_observation(source,owners,accounts)
+    from .receipt_inbox_confirmation import configuration as inbox_confirmation_configuration
     return HostedReceiptPipeline(store, pipeline, sources=by_id, verify_source=fresh,
                                  duplicate_check=duplicate, review=review, writer=writer,
                                  native_apply=native_apply, pdf_owner_check=lambda source:pdf_source_unowned(settings,env,source),
@@ -796,4 +804,5 @@ def open_pipeline(settings, pipeline, sources, env, *, native_apply=False):
                                  source_owner_check=lambda source:existing_source_owner(pipeline.db,source),
                                  intake_application=intake_application_configuration(env),
                                  history_selection=open_selection(pipeline.db,purposes,env),identity_observer=capture_identity,
-                                 intake_restriction=env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'))
+                                 intake_restriction=env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),
+                                 inbox_confirmation=inbox_confirmation_configuration(env))

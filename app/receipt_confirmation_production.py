@@ -235,6 +235,11 @@ def execute(env,apply,diagnostic=lambda _:None):
     plans=[];multipage_plans=[];pdf_context=None;blocked_sources=set();counts={'found':0,'medical_detected':0,'blocked':0,'written':0,'medical_local_written':0,'failure':0,'archived':resumed_archives}
     previous_medical={x['source']['source_id'] for x in review.items.values() if x['kind']=='medical'}
     files=result.get('files',[])
+    from .receipt_inbox_confirmation import configuration as inbox_configuration,answer_existing,scope as inbox_scope,match as inbox_match,metadata_history
+    inbox_confirmation=inbox_configuration(env) if hosted_mode else None
+    if inbox_confirmation is not None:
+        if inbox_confirmation['folder_id']!=folder:raise StateError('receipt_inbox_confirmation_invalid')
+        counts['owner_kind_answers']=answer_existing(review,inbox_confirmation,files)
     # Existing unchanged holds already have a durable review row. Do not let
     # them monopolize the bounded scan; owner answers are still processed.
     held={(x['source']['source_id'],x['source']['version']) for x in review.items.values()
@@ -248,7 +253,8 @@ def execute(env,apply,diagnostic=lambda _:None):
             observed=dict(source_id=f['id'],version=f.get('version'),mime_type=f['mimeType'],sha256=f.get('sha256Checksum'))
             conflicts=[(key,x) for key,x in review.items.items() if x['source']['source_id']==f['id']
                 or observed['sha256'] and x['source']['sha256']==observed['sha256']]
-            if any(not closed_intake_metadata(key,x,observed,exact_source=True) for key,x in conflicts):excluded.add(f['id'])
+            if any(not (closed_intake_metadata(key,x,observed,exact_source=True)
+                        or metadata_history(key,x,observed,inbox_confirmation)) for key,x in conflicts):excluded.add(f['id'])
     # Durable review/unposted holds have their own polling path. They must not
     # occupy every bounded inbox slot and starve independent normal originals.
     hosted_records=store.value.get('receipt_hosted_v1',{}).get('records',{})
@@ -258,9 +264,13 @@ def execute(env,apply,diagnostic=lambda _:None):
     owned=[]
     if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID') and env.get('PDF_INTAKE_AUTOMATION_ENABLED')!='true':
         from .pdf_intake_production import open_ownership_registry
-        owned=[p['page']['source'] for p in open_ownership_registry(env,settings).load()['pages'].values()]
+        ownership=open_ownership_registry(env,settings).load()
+        owned=[p['page']['source'] for p in ownership['pages'].values()]
+        from .receipt_inbox_confirmation import resumable_pdf
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
-            f.get('sha256Checksum')==s['source_content_hash'] for s in owned))
+            f.get('sha256Checksum')==s['source_content_hash'] for s in owned)
+            and not resumable_pdf(inbox_confirmation,dict(source_id=f['id'],version=f.get('version'),
+                sha256=f.get('sha256Checksum'),mime_type=f['mimeType']),ownership,store.value))
     excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}
@@ -293,7 +303,8 @@ def execute(env,apply,diagnostic=lambda _:None):
         if before!=metadata(source,folder):raise StateError('confirmation_source_changed')
         source['sha256']=sha256(payload).hexdigest()
         receipt_intake_check_bytes(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),source,payload)
-        if any(source['sha256']==s['source_content_hash'] for s in owned):
+        if any(source['sha256']==s['source_content_hash'] and
+               (inbox_match(inbox_confirmation,source) is None or s['source_file_id']!=f['id']) for s in owned):
             raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
         if f['mimeType']=='application/pdf':
             from .pdf_intake_production import page_count,Context,MAX_FILES
@@ -311,11 +322,17 @@ def execute(env,apply,diagnostic=lambda _:None):
                     from .receipt_confirmation import closed_intake_metadata
                     conflicts=[(k,x)for k,x in review.items.items()if x['source']['source_id']==f['id']or x['source']['sha256']==source['sha256']]
                     owned_elsewhere=any(r['source']['source_id']==f['id']or r['source']['sha256']==source['sha256']for r in hosted_records.values())
-                    if conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)for k,x in conflicts):
+                    closed_only=(conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)
+                        or metadata_history(k,x,source,inbox_confirmation)for k,x in conflicts))
+                    if closed_only and inbox_match(inbox_confirmation,source) is not None:
+                        pass  # Exact current-inbox answer; normal PDF privacy/Unit checks follow.
+                    elif closed_only:
                         from .medical_receipt_privacy import classify_receipt_text
                         review.observe_intake_hold(source,folder,classify_receipt_text(''))
-                    counts['blocked']+=1;blocked_sources.add(f['id']);continue
-                intake_enabled=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
+                        counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                    else:
+                        counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                intake_enabled=(env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true' or inbox_match(inbox_confirmation,source) is not None)
                 if not intake_enabled or not env.get('PDF_INTAKE_CONFIG_FILE_ID') or len(multipage_plans)>=MAX_FILES:
                     if hosted_mode and not intake_enabled and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
                         from .medical_receipt_privacy import classify_receipt_text
@@ -332,7 +349,9 @@ def execute(env,apply,diagnostic=lambda _:None):
                     archive_terminal(pdf_context,f['id'],source['sha256'])
                     counts['archived']+=1;continue
                 diagnostic('pdf_registration')
-                try:keys=observe_source(payload,f['id'],pdf_context.store,reuse_complete=True)
+                try:
+                    with inbox_scope(inbox_confirmation,source,payload):
+                        keys=observe_source(payload,f['id'],pdf_context.store,reuse_complete=True)
                 except StateError:
                     counts['blocked']+=1;blocked_sources.add(f['id']);continue
                 multipage_plans.append({**source,'page_count':number,'page_keys':keys})
@@ -342,14 +361,16 @@ def execute(env,apply,diagnostic=lambda _:None):
         owner_route='' if hosted_mode else review.route_owner_intake(source,folder)
         if owner_route and owner_route!='医療':
             continue
-        gate=evaluate_receipt_privacy(payload,f['mimeType'],**({'known_source_classification':'medical'} if f['id'] in previous_medical or owner_route=='医療' else {}))
+        with inbox_scope(inbox_confirmation,source,payload):
+            gate=evaluate_receipt_privacy(payload,f['mimeType'],**({'known_source_classification':'medical'} if f['id'] in previous_medical or owner_route=='医療' else {}))
         if gate.classification=='medical':
             review.observe_medical(source,folder);counts['medical_detected']+=1
             if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
         elif gate.classification=='normal' and gate.gemini_allowed:
             from .receipt_confirmation import closed_intake_metadata
             if hosted_mode and any((x['source'].get('source_id')==source['source_id']
-                    or x['source'].get('sha256')==source['sha256']) and not closed_intake_metadata(key,x,source,exact_source=True)
+                    or x['source'].get('sha256')==source['sha256']) and not (closed_intake_metadata(key,x,source,exact_source=True)
+                        or metadata_history(key,x,source,inbox_confirmation))
                     for key,x in review.items.items()):
                 counts['blocked']+=1;blocked_sources.add(f['id']);continue
             if not hosted_mode:review.resolve_intake_kind(source,folder,gate)

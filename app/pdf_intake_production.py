@@ -84,6 +84,8 @@ def open_ownership_registry(env,settings):
 
 class Context:
     def __init__(self,env,settings,db,*,writable,remote_proof=True):
+        from .receipt_inbox_confirmation import configuration
+        self.inbox_confirmation=configuration(env)
         from .settings import service_account_source
         path,info=service_account_source();self.info=info or json.loads(Path(path).read_bytes())
         config,self.reader=_registry_config(env,settings,self.info)
@@ -252,9 +254,15 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         if unknown and unified_runtime is not None:
             counts['needs_review']+=1
             if apply:projection.pending(unknown[0])
-            continue  # Keep the AI fence; another original may still proceed.
+            from .receipt_inbox_confirmation import match as inbox_match,complete_pdf_privacy
+            if (inbox_match(getattr(context,'inbox_confirmation',None),source) is None
+                    or not complete_pdf_privacy(source,[state['pages'][k]for k in keys])):
+                continue
+            # Preserve every UNKNOWN page and forbid ANY new AI in this source.
+            # Already saved results may still use their unchanged Unit validator.
         for key in keys:
             record=context.store.load()['pages'][key]
+            if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
             if (monotonic()-started>=PROCESS_BUDGET_SECONDS
                     or new_analysis and key not in selected
@@ -263,7 +271,9 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 counts['deferred']=counts.get('deferred',0)+1;continue
             try:
                 if new_analysis:analyzed+=1
-                result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
+                from .receipt_inbox_confirmation import scope as inbox_scope
+                with inbox_scope(getattr(context,'inbox_confirmation',None),source,raw):
+                    result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
                 for code,value in result.get('hold_counts',{}).items():counts[code]=counts.get(code,0)+value
                 if not context.store.load()['pages'][key]['units']:
                     counts['needs_review']+=1
