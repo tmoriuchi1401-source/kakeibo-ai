@@ -93,8 +93,8 @@ def test_configuration_absent_preserves_existing_validation_only_behavior(monkey
     assert ledger.calls==ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('kind,action',[('一般（非医療）','種類を確認'),('判断不可','種類を確認'),('医療','保留する')])
-def test_general_unknown_or_hold_never_becomes_ai_or_kind_application(monkeypatch,kind,action):
+@pytest.mark.parametrize('kind,action',[('判断不可','種類を確認'),('医療','保留する')])
+def test_unknown_or_hold_never_becomes_ai_or_kind_application(monkeypatch,kind,action):
     runtime,_,ai,ui,_,ledger,_,_,service,_,entry,_=rig(monkeypatch)
     before=deepcopy(service.items);ui.register_case(entry,dict(action=action,kind=kind))
     runtime.register(entry['request_id'])
@@ -291,3 +291,86 @@ def test_revoked_parent_after_native_readback_does_not_complete_or_stage_a_follo
     assert state['requests'][entry['request_id']]['application']['phase']=='verified'
     with pytest.raises(StateError):restored(runtime,transport,args)
     assert ledger.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('mime',['image/png','application/pdf'])
+def test_general_answer_closes_only_kind_history_and_preserves_unknown_gate(monkeypatch,mime):
+    from app.receipt_confirmation import closed_intake_metadata,INTAKE_CLOSED_NO_EFFECT_REASON
+    runtime,transport,ai,ui,port,ledger,args,parent,service,key,entry,calls=rig(monkeypatch,mime=mime)
+    old=deepcopy(service.items[key]);before=deepcopy((ledger.rows,parent.value))
+    ui.register_case(entry,dict(action='種類を確認',kind='一般（非医療）'))
+    result=runtime.register(entry['request_id'])
+    expected=dict(old,status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON)
+    assert service.items=={key:expected} and expected['gate']==old['gate'] and expected['inputs']==old['inputs']==['']*8
+    assert closed_intake_metadata(key,expected,entry['source'])
+    request=runtime.owner.read()['requests'][entry['request_id']]
+    assert request['application']['phase']=='complete' and request['application']['followup_ref'] is None
+    assert request['application']['entry_json']==a.text(entry)
+    assert json.loads(request['application']['registration_json'])[6]==request['snapshot_digest']
+    assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0
+    assert len(runtime.owner.read()['requests'])==1 and (ledger.rows,parent.value)==before
+    assert ledger.calls==ai.analyze_receipt.call_count==0 and not service.db.writes
+    saved=transport.read();old_calls=len(calls)
+    with pytest.raises(StateError):runtime.register(entry['request_id'])
+    assert transport.read()==saved and calls[old_calls:]==['read']
+
+
+def test_general_answer_then_fresh_normal_processing_posts_once_through_existing_writer(monkeypatch):
+    runtime,_,ai,ui,_,ledger,_,_,service,key,entry,_=rig(monkeypatch)
+    runtime.owner.financial_apply=True;runtime.native_apply=True
+    value=deepcopy(runtime.owner.store.value);value['receipt_hosted_v1']['financial_write_enabled']=True;runtime.owner.store.save(value)
+    ui.register_case(entry,dict(action='種類を確認',kind='一般（非医療）'))
+    assert runtime.register(entry['request_id'])['financial_write_count']==0
+    assert ledger.calls==ai.analyze_receipt.call_count==0
+    old_kind=deepcopy(service.items[key])
+    result=runtime.process_bytes(RAW,'image/png',SID)
+    assert result['status']=='imported' and result['accounting_readback_complete'] is True
+    assert ledger.calls==3 and ai.analyze_receipt.call_count==1
+    assert service.items[key]==old_kind
+    saved=deepcopy(ledger.rows)
+    assert runtime.process_bytes(RAW,'image/png',SID)['status']=='skipped'
+    assert ledger.rows==saved and ledger.calls==3 and ai.analyze_receipt.call_count==1
+
+
+@pytest.mark.parametrize('classification',['medical','payroll','sensitive_unknown'])
+def test_general_answer_cannot_authorize_ai_when_fresh_gate_is_sensitive_or_unknown(monkeypatch,classification):
+    runtime,_,ai,ui,_,ledger,_,_,service,key,entry,_=rig(monkeypatch)
+    ui.register_case(entry,dict(action='種類を確認',kind='一般（非医療）'));runtime.register(entry['request_id'])
+    saved=deepcopy(service.items)
+    monkeypatch.setattr('app.receipt_hosted.evaluate_receipt_privacy',lambda *_a,**_k:SimpleNamespace(classification=classification,gemini_allowed=False,buyback_evidence=False))
+    assert runtime.process_bytes(RAW,'image/png',SID)['status']=='privacy_blocked'
+    assert service.items==saved and ledger.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('classification',['medical','payroll'])
+def test_known_sensitive_kind_question_never_accepts_general_release(monkeypatch,classification):
+    runtime,_,ai,ui,_,ledger,_,_,service,_,entry,_=rig(monkeypatch,classification=classification)
+    before=deepcopy(service.items);ui.register_case(entry,dict(action='種類を確認',kind='一般（非医療）'))
+    assert runtime.register(entry['request_id'])['state']=='保留'
+    assert service.items==before and ledger.calls==ai.analyze_receipt.call_count==0
+
+
+def test_general_release_loss_after_native_save_keeps_unknown_owner_fence(monkeypatch):
+    runtime,transport,ai,ui,_,ledger,args,_,service,key,entry,_=rig(monkeypatch)
+    ui.register_case(entry,dict(action='種類を確認',kind='一般（非医療）'));original=transport.write;original_read=transport.read;writes=[];pending=[]
+    def write(payload):
+        value=json.loads(payload);original(payload)
+        if value['confirmation_items'][key]['status']=='closed_machine' and value['receipt_hosted_v1']['requests'][entry['request_id']]['application']['phase']=='applying':
+            writes.append(payload);pending.append(True)
+    def read():
+        if pending:pending.pop();raise TimeoutError('Synthetic lost native readback')
+        return original_read()
+    transport.write=write;transport.read=read
+    with pytest.raises((StateError,TimeoutError)):runtime.register(entry['request_id'])
+    assert len(writes)==1 and json.loads(original_read())['confirmation_items'][key]['status']=='closed_machine'
+    with pytest.raises(StateError):restored(runtime,transport,args)
+    assert ledger.calls==ai.analyze_receipt.call_count==0
+
+
+def test_general_release_does_not_permit_same_hash_with_new_source_version(monkeypatch):
+    runtime,_,ai,ui,_,ledger,_,_,service,key,entry,_=rig(monkeypatch)
+    ui.register_case(entry,dict(action='種類を確認',kind='一般（非医療）'));runtime.register(entry['request_id'])
+    old=deepcopy(service.items[key]);runtime.sources[SID]=dict(runtime.sources[SID],version='2')
+    with pytest.raises(StateError,match='historical_owner_conflict'):
+        runtime.process_bytes(RAW,'image/png',SID)
+    assert service.items[key]==old and ledger.calls==ai.analyze_receipt.call_count==0
