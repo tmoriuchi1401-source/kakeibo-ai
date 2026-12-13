@@ -36,8 +36,9 @@ def checked(value):
             require(s['mime_type'] in {'application/pdf','image/png','image/jpeg','image/jpg'})
             require(type(s['page_hashes']) is list and len(s['page_hashes'])<=50)
             require(all(type(h) is str and re.fullmatch(r'[0-9a-f]{64}',h) for h in s['page_hashes']))
-            require(s['intake'] is None or (type(s['intake']) is dict and set(s['intake'])=={'key','digest'}
-                and re.fullmatch(r'review-[0-9a-f]{24}',s['intake']['key']) and re.fullmatch(r'[0-9a-f]{64}',s['intake']['digest'])))
+            require(s['intake'] is None or (type(s['intake']) is dict and {'key','digest'}<=set(s['intake'])<={'key','digest','closed_digest'}
+                and re.fullmatch(r'review-[0-9a-f]{24}',s['intake']['key']) and re.fullmatch(r'[0-9a-f]{64}',s['intake']['digest'])
+                and ('closed_digest'not in s['intake']or re.fullmatch(r'[0-9a-f]{64}',s['intake']['closed_digest']))))
     except (KeyError,TypeError,ValueError):
         raise StateError('receipt_inbox_confirmation_invalid') from None
     return deepcopy(value)
@@ -55,9 +56,15 @@ def match(config,source):
 
 def metadata_history(key,item,source,config):
     """Same-byte kind history is not original ownership or execution authority."""
-    from .receipt_confirmation import closed_intake_metadata
-    return (match(config,source) is not None
-            and closed_intake_metadata(key,item,source,exact_source=False))
+    from .receipt_confirmation import closed_intake_metadata,INTAKE_CLOSED_NO_EFFECT_REASON
+    from .page_receipt_model import digest
+    s=match(config,source)
+    if s is None:return False
+    if closed_intake_metadata(key,item,source,exact_source=False):return True
+    signature=s['intake']
+    return bool(signature is not None and signature['key']==key and signature.get('closed_digest')==digest(item)
+        and item.get('kind')=='intake'and item.get('status')=='closed_machine'and item.get('reason')==INTAKE_CLOSED_NO_EFFECT_REASON
+        and item.get('inputs')==['']*7+['一般の買物']and all(item.get('source',{}).get(k)==source.get(k)for k in ('source_id','sha256','mime_type')))
 
 def complete_pdf_privacy(source,records):
     if not records:return False
@@ -151,7 +158,7 @@ def answer_existing(review,config,files):
         if s is None or int(f.get('size',0))!=s['size'] or s['intake'] is None:continue
         key=s['intake']['key'];item=review.items.get(key)
         if (item is None or item.get('kind')!='intake' or item.get('status')!='waiting'
-                or item.get('inputs')!=['']*8 or digest(item)!=s['intake']['digest']
+                or item.get('inputs')not in (['']*8,['']*7+['一般の買物']) or digest(item)!=s['intake']['digest']
                 or any(item.get('source',{}).get(k)!=source[k] for k in ('source_id','sha256','mime_type'))
                 or item.get('folder_id')!=config['folder_id'] or review_id('intake',item['source'])!=key
                 or item.get('gate',{}).get('classification') not in {'unknown','sensitive_unknown'}):continue

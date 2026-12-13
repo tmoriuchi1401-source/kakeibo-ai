@@ -263,7 +263,8 @@ def post_claimed(runtime,rid,state,entry,claimed,validation_result,validation):
         and not any(r['source']['source_id']==source['source_id'] or r['source']['sha256']==source['sha256'] for r in state['records'].values()))
     for key,item in native.value.get('confirmation_items',{}).items():
         if item['source']['source_id']==source['source_id'] or item['source']['sha256']==source['sha256']:
-            require(closed_intake_metadata(key,item,source))
+            from .receipt_inbox_confirmation import metadata_history
+            require(closed_intake_metadata(key,item,source) or metadata_history(key,item,source,runtime.inbox_confirmation))
     db=runtime.writer.db;service=runtime.purpose_services._get('pdf')
     plan=native_posting.prepare(runtime,entry,db=db,observe_financial=lambda:observe_financial(runtime),normal_claimed=claimed)
     require(plan['confirmation']==validation['native_proposal']['registration_evidence']['confirmation'])

@@ -53,21 +53,22 @@ def test_known_sensitive_and_incomplete_observation_never_relaxed(monkeypatch):
             assert not g.evaluate_receipt_privacy(PNG,'image/png',known_source_classification=kind).gemini_allowed
 
 @pytest.mark.parametrize('old_version',['3','1'])
-def test_existing_kind_answer_preserves_old_snapshot_and_requests(old_version):
+@pytest.mark.parametrize('old_choice',['','一般の買物'])
+def test_existing_kind_answer_preserves_old_snapshot_and_requests(old_version,old_choice):
     from app.receipt_confirmation import review_id,INTAKE_CLOSED_NO_EFFECT_REASON
     from app.page_receipt_model import digest
     old_source=dict(SOURCE,version=old_version)
     key=review_id('intake',old_source)
-    item=dict(kind='intake',source=old_source,folder_id='synthetic-inbox-id',status='waiting',inputs=['']*8,
+    item=dict(kind='intake',source=old_source,folder_id='synthetic-inbox-id',status='waiting',inputs=['']*7+[old_choice],
               reason='original question',gate=dict(classification='sensitive_unknown'))
-    cfg=config();cfg['sources'][SID]['intake']=dict(key=key,digest=digest(item));cfg=c.checked(cfg)
+    expected=deepcopy(item);expected.update(status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON)
+    cfg=config();cfg['sources'][SID]['intake']=dict(key=key,digest=digest(item),closed_digest=digest(expected));cfg=c.checked(cfg)
     request=dict(native_ref=dict(key=key),state='draft');store=SimpleNamespace(value=dict(receipt_hosted_v1=dict(requests={'old-UUID':request})))
     items={key:deepcopy(item)};verified=[]
     def verify(*a):verified.append(a);return dict(version='3')
     review=SimpleNamespace(items=items,store=store,verify_source=verify,save_item=lambda k,x:items.update({k:x}))
     files=[dict(id=SID,version='3',sha256Checksum=SOURCE['sha256'],size=str(len(RAW)),mimeType='application/pdf')]
     assert c.answer_existing(review,cfg,files)==1 and verified
-    expected=deepcopy(item);expected.update(status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON)
     assert items[key]==expected and request==dict(native_ref=dict(key=key),state='draft')
     assert c.metadata_history(key,items[key],SOURCE,cfg)
     assert not c.metadata_history(key,items[key],dict(SOURCE,source_id='new-arrival-id'),cfg)
