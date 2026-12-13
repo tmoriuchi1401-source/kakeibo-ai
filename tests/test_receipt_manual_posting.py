@@ -19,7 +19,7 @@ from test_receipt_hosted_connection import script
 from test_receipt_hosted import RAW
 
 
-def rig(monkeypatch, *, linked=False):
+def rig(monkeypatch, *, linked=False, receipt_payment='PayPay'):
     runtime, transport, ai, port, db, _, parent, entry, _, _ = manual_rig(monkeypatch)
     native = runtime.owner.store
     manifest = deepcopy(native.value['manifest']);manifest.update(folder_id='synthetic-folder-b', owner_email='owner@synthetic.invalid')
@@ -39,7 +39,7 @@ def rig(monkeypatch, *, linked=False):
     if linked:
         row=port.state['ui'][0];row[9:18]=['Product A',1,500,'食費','食品','商品','指定なし','採用',False]
         row[18:27]=['Product B',1,868,'食費','食品','商品','指定なし','採用',False]
-        rid=register(port,entry,dict(kind='一般（非医療）',date=old[4],merchant=old[5],amount=old[6],payment='PayPay'))
+        rid=register(port,entry,dict(kind='一般（非医療）',date=old[4],merchant=old[5],amount=old[6],payment=receipt_payment))
     else:rid = manual_register(port, entry)
     runtime.register(rid)
     row = port.read(rid)['row'];snapshot = json.loads(row[5])
@@ -105,8 +105,9 @@ def test_preview_reads_real_script_display_and_native_plan_without_mutating_anyt
     assert calls == ['inspect'] and db.calls == ai.analyze_receipt.call_count == 0
 
 
-def test_same_payment_posts_only_receipt_link_and_preserves_existing_expense_and_validation(monkeypatch):
-    _,native,plan,args,port,db,_,ai,calls,_=rig(monkeypatch,linked=True)
+@pytest.mark.parametrize('receipt_payment',['PayPay','Smart Code'])
+def test_same_payment_posts_only_receipt_link_and_preserves_existing_expense_and_validation(monkeypatch,receipt_payment):
+    _,native,plan,args,port,db,_,ai,calls,_=rig(monkeypatch,linked=True,receipt_payment=receipt_payment)
     old=deepcopy(db.rows);rid=plan['entries'][0]['entry']['request_id'];old_request=deepcopy(native.value[KEY]['requests'][rid])
     assert plan['entries'][0]['effect']['expense_rows']==0 and plan['entries'][0]['effect']['write_count']==2
     assert m.post(native,plan,**args)['written']==1

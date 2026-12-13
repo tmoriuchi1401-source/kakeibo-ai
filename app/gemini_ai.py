@@ -71,7 +71,8 @@ class GeminiAI:
 - 商品名はレシート表記を基礎に、人が理解できる程度に正規化。
 - 判断不能な商品は「その他 / 未分類」。
 - 店舗全体の合計totalを必ず抽出。
-- 支払方法が読める場合のみ記録。推測しない。
+- 支払方法は原本の表記を優先。不明は「不明」、Smart Codeは「Smart Code」、銘柄不明のクレジットカードは「クレジットカード」、種類不明の電子マネーは「電子マネー」。
+- 決済サービス・カード会社・資金供給元を推測しない。Smart Codeをau PAY等へ変換しない。
 - 日付はYYYY-MM-DD。読めない場合は空文字。
 - 店舗名も読めない場合は空文字。ファイル名・現在日付から推測しない。
 - 習い事の種類（ピアノ、ダンス、体操、スイミング等）が商品/サービス名から分かる場合、
@@ -79,7 +80,7 @@ class GeminiAI:
 """
         encoded = base64.b64encode(image_bytes).decode("ascii")
         media_type = "document" if mime_type == "application/pdf" else "image"
-        from .receipt_validation import validate_receipt_result
+        from .receipt_validation import validate_receipt_result, payment_label
         correction='';last=None;previous=None;unresolved=None
         for attempt in range(3):
             # The same immutable original is reread, never a guessed repair or
@@ -92,8 +93,10 @@ class GeminiAI:
                                  'schema':ReceiptResult.model_json_schema()},
             )
             try:
-                result=ReceiptResult.model_validate_json(interaction.output_text)
-            except ValidationError:
+                value=json.loads(interaction.output_text)
+                if isinstance(value,dict):value['payment_method']=payment_label(value.get('payment_method'))
+                result=ReceiptResult.model_validate(value)
+            except (ValidationError, json.JSONDecodeError):
                 correction='\n前回の応答は指定JSON形式ではありませんでした。原本から指定形式で再読取してください。'
                 continue
             last=result

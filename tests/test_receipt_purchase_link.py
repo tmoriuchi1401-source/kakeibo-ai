@@ -53,10 +53,10 @@ def test_explicit_printed_aupay_payment_label_links_same_purchase(monkeypatch):
 
 
 @pytest.mark.parametrize('label',['カード支払','QR支払','au PAYチャージ','au PAY支払/PayPay支払','au PAYカード支払'])
-def test_generic_transfer_or_other_provider_label_does_not_gain_purchase_owner(monkeypatch,label):
-    _,ai,_,db,_,_,_,_=ready(monkeypatch)
+def test_label_does_not_replace_actual_import_expense_ownership(monkeypatch,label):
+    _,ai,_,db,_,_,expense,payment=ready(monkeypatch)
     parsed=ai.analyze_receipt.return_value.model_copy(update={'payment_method':label})
-    with pytest.raises(StateError,match='payment_review_required'):link.existing_purchase(db,parsed)
+    assert link.existing_purchase(db,parsed)==dict(expense_row=expense,import_row=payment)
 
 
 def test_financial_off_prepares_link_but_writes_nothing(monkeypatch):
@@ -148,12 +148,15 @@ def test_unproven_or_nonpurchase_match_never_appends_spending(monkeypatch, fault
     assert result['status'] == 'needs_review' and db.calls == 0 and db.rows == before
 
 
-@pytest.mark.parametrize('payment', ['', '現金', 'クレジットカード', 'SmartCode', 'PayPay'])
-def test_generic_missing_or_different_payment_is_not_inferred(monkeypatch, payment):
-    actual, ai, _, db, source, raw, *_ = ready(monkeypatch)
+@pytest.mark.parametrize('payment', ['', '不明', '現金', 'クレジットカード', 'Smart Code', '電子マネー', 'PayPay'])
+def test_optional_payment_links_without_overwriting_existing_payment(monkeypatch, payment):
+    actual, ai, _, db, source, raw, expense, _ = ready(monkeypatch)
     ai.analyze_receipt.return_value.payment_method = payment
+    before=deepcopy(db.rows['支出明細'])
     result = actual.process_bytes(raw, source['mime_type'], source['source_id'])
-    assert result['status'] == 'needs_review' and db.calls == 0
+    assert result['status']=='imported' and result['linked_expense_id']==expense[0]
+    assert result['spending_delta']==result['additional_expense_rows']==0 and db.calls==2
+    assert db.rows['支出明細']==before and db.rows['レシート'][-1][4]==payment
 
 
 @pytest.mark.parametrize('payment', ['', 'SmartCode', 'クレジットカード', '現金'])
@@ -246,11 +249,10 @@ def test_real_card_importer_payment_kind_links_through_actual_factory_without_sp
     assert db.rows==saved and db.calls==2 and ai.analyze_receipt.call_count==1
 
 
-@pytest.mark.parametrize('change',['generic','wrong_id','different_kind','revolving','transfer'])
+@pytest.mark.parametrize('change',['wrong_id','different_kind','revolving','transfer'])
 def test_card_kind_support_never_infers_provider_or_other_payment_contract(monkeypatch,change):
     actual,ai,_,db,source,raw,_,_=card_ready(monkeypatch)
-    if change=='generic':ai.analyze_receipt.return_value.payment_method='クレジット'
-    elif change=='wrong_id':db.rows['支出明細'][-1][0]='another-expense'
+    if change=='wrong_id':db.rows['支出明細'][-1][0]='another-expense'
     elif change=='different_kind':db.rows['取込データ'][-1][7]='au PAYカード'
     elif change=='revolving':db.rows['取込データ'][-1][7]=db.rows['支出明細'][-1][7]='リボ払い'
     else:db.rows['取込データ'][-1][11]='au PAY 残高オートチャージ'
@@ -261,3 +263,42 @@ def test_card_kind_support_never_infers_provider_or_other_payment_contract(monke
     else:
         with pytest.raises(StateError):link.existing_purchase(db,ai.analyze_receipt.return_value)
     assert db.rows==before and db.calls==0
+
+
+@pytest.mark.parametrize('label',['不明','Smart Code','クレジットカード','電子マネー'])
+def test_no_existing_candidate_can_post_unknown_or_generic_payment(monkeypatch,label):
+    actual,ai,_,db,source,raw,expense,payment=ready(monkeypatch)
+    db.rows['支出明細'].remove(expense);db.rows['取込データ'].remove(payment)
+    ai.analyze_receipt.return_value.payment_method=label
+    result=actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['status']=='imported' and db.calls==3
+    assert db.rows['支出明細'][-1][7]==label and db.rows['レシート'][-1][4]==label
+
+
+def test_matching_payment_label_cannot_select_among_different_provider_candidates(monkeypatch):
+    actual,ai,_,db,source,raw,_,payment=ready(monkeypatch)
+    other=deepcopy(payment);other[0]='paypay:other';other[2]=other[7]='PayPay'
+    db.rows['取込データ'].append(other)
+    before=deepcopy(db.rows)
+    with pytest.raises(StateError,match='ambiguous'):link.existing_purchase(db,ai.analyze_receipt.return_value)
+    assert actual.process_bytes(raw,source['mime_type'],source['source_id'])['status']=='needs_review'
+    assert db.rows==before and db.calls==0
+
+
+def test_amount_without_store_identity_cannot_link_or_fall_through(monkeypatch):
+    actual,ai,_,db,source,raw,_,_=ready(monkeypatch)
+    ai.analyze_receipt.return_value.merchant='Unrelated branch'
+    ai.analyze_receipt.return_value.payment_method='不明'
+    assert link.existing_purchase(db,ai.analyze_receipt.return_value)is None
+    before=deepcopy(db.rows)
+    assert actual.process_bytes(raw,source['mime_type'],source['source_id'])['status']=='needs_review'
+    assert db.rows==before and db.calls==0
+
+
+def test_generic_card_links_using_unchanged_native_card_ownership(monkeypatch):
+    actual,ai,_,db,source,raw,expense,_=card_ready(monkeypatch)
+    ai.analyze_receipt.return_value.payment_method='クレジットカード'
+    before=deepcopy(db.rows['支出明細'])
+    result=actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['linked_expense_id']==expense[0] and result['spending_delta']==0
+    assert db.rows['支出明細']==before and db.calls==2

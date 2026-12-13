@@ -286,10 +286,9 @@ def test_registered_pdf_link_lost_append_retains_native_and_root_fences(monkeypa
     assert db.data['支出明細'][0][0]=='existing-purchase' and ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('change',['blank_payment','wrong_provider','void','already_linked','ambiguous'])
+@pytest.mark.parametrize('change',['void','already_linked','ambiguous'])
 def test_registered_pdf_purchase_uncertainty_cannot_fall_through_to_new_spending(monkeypatch,change):
-    runtime,_,entry,_,db,_,_,_=registered_purchase(monkeypatch,
-        payment='' if change=='blank_payment' else 'PayPay' if change=='wrong_provider' else 'au PAY')
+    runtime,_,entry,_,db,_,_,_=registered_purchase(monkeypatch)
     if change=='void':db.data['支出明細'][0][12]='void'
     if change=='already_linked':
         row=deepcopy(db.data['取込データ'][0]);row[0]='receipt:another-source';row[2]='receipt';db.data['取込データ'].append(row)
@@ -365,3 +364,13 @@ def test_clearing_known_quantities_is_still_a_normal_validation_hold(monkeypatch
     result=runtime.register(entry['request_id'])
     assert result['state']=='保留' and result['issues'] and result['financial_write_count']==0
     assert db.data==before and service.store.load()==registry and db.writes==[]
+
+
+@pytest.mark.parametrize('payment',['','Smart Code','PayPay'])
+def test_registered_pdf_optional_payment_preserves_existing_spending_and_result(monkeypatch,payment):
+    runtime,_,entry,_,db,_,ai,_=registered_purchase(monkeypatch,payment=payment)
+    old=deepcopy(db.data['支出明細'])
+    result=runtime.register(entry['request_id'])
+    assert result['state']=='記帳済み' and result['financial_write_count']==2
+    assert db.data['支出明細']==old and len(db.writes)==2 and ai.analyze_receipt.call_count==0
+    assert runtime.review.read(entry['request_id'])['row'][7]=='記帳済み'

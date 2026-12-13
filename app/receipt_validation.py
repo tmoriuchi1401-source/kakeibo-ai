@@ -2,6 +2,17 @@
 from datetime import date
 
 
+def payment_label(value):
+    """Preserve observed detail; an optional missing label never implies a provider."""
+    if not isinstance(value, str):
+        return '不明'
+    value = value.strip()
+    key = ''.join(value.split()).casefold()
+    return {'': '不明', 'unknown': '不明', '不詳': '不明',
+            'smartcode': 'Smart Code', 'クレジット': 'クレジットカード',
+            'creditcard': 'クレジットカード'}.get(key, value)
+
+
 def validate_receipt_result(result, categories):
     notes=[]
     if any((x.major_category,x.minor_category) not in set(categories) for x in result.items):

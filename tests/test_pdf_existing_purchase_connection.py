@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from app.receipt_hosted_review import OwnerReviewPort
 from app.receipt_normal_scope import completed
 
-def fixture(monkeypatch):
-    runtime,ai,port,db,_,_,expense,payment=ready(monkeypatch)
+def fixture(monkeypatch,*,payment='au PAY'):
+    runtime,ai,port,db,_,_,expense,imported_payment=ready(monkeypatch)
     binding=completed(runtime.owner.store.value)['config']['after_binding']
     def post(url,*,json,timeout,allow_redirects):
         assert url=='https://script.googleapis.com/v1/scripts/'+binding['deployment_id']+':run'
@@ -24,10 +24,10 @@ def fixture(monkeypatch):
             '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':answer}))
     runtime.review=OwnerReviewPort(SimpleNamespace(post=post,get=port.session.get),binding['script_id'],binding['deployment_id'])
     db.sid=runtime.owner.store.spreadsheet_id
-    runner,key,uid,_=rig(payment='au PAY');runner.db=db
+    runner,key,uid,_=rig(payment=payment);runner.db=db
     db.cats=list(dict.fromkeys([*db.categories(),*CATEGORIES]))
     db.categories=lambda:deepcopy(db.cats)
-    for title,rid in [('支出明細',expense[0]),('取込データ',payment[0])]:
+    for title,rid in [('支出明細',expense[0]),('取込データ',imported_payment[0])]:
         row=next(r for r in db.rows[title]if r and r[0]==rid)
         if title=='支出明細':row[1:3]=['2026-10-07','synthetic店'];row[4]=730
         else:row[4:7]=['2026-10-07','synthetic店',730]
@@ -35,8 +35,9 @@ def fixture(monkeypatch):
     original=dict(source_id='newPDFSourceFile01',version='1',sha256=sha256(RAW).hexdigest(),mime_type='application/pdf',classification='unknown')
     return runtime,runner,key,uid,db,ai,original
 
-def test_native_unit_links_existing_purchase_with_two_rows_and_physical_page_uri(monkeypatch):
-    runtime,runner,key,uid,db,ai,original=fixture(monkeypatch);root=deepcopy(runtime.owner.store.value);before=deepcopy(db.rows)
+@pytest.mark.parametrize('payment',['au PAY','Smart Code'])
+def test_native_unit_links_existing_purchase_with_two_rows_and_physical_page_uri(monkeypatch,payment):
+    runtime,runner,key,uid,db,ai,original=fixture(monkeypatch,payment=payment);root=deepcopy(runtime.owner.store.value);before=deepcopy(db.rows)
     candidate=deepcopy(runner.store.load()['pages'][key]['units'][uid]['candidate'])
     result=link_existing_unit(runtime,runner,key,uid,original)
     assert result['linked_existing']is True and result['spending_delta']==0 and result['items']==2 and result['total']==730
