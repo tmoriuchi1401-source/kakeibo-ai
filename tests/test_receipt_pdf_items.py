@@ -226,3 +226,55 @@ def test_actual_column_script_registration_uses_complete_native_unit_and_same_re
         assert len(json.loads(frozen[5])['inputs']['items'])==layout.MAX_ITEMS*layout.ITEM_WIDTH
     assert (service.store.load(),db.data,parent.value)==before
     assert not db.writes and ai.analyze_receipt.call_count==accounting.calls==0
+
+
+@pytest.mark.parametrize('changed_field',['name','amount','both'])
+def test_original_candidate_item_edits_require_same_frozen_confirmation(changed_field):
+    from app import receipt_item_review as native
+    from app.receipt_plan import items as plan
+    from app.receipt_item_confirmation import ConfirmedItems
+    from app.page_receipt_model import digest
+    runner,key,uid,db=rig(item_count=1)
+    unit=runner.store.load()['pages'][key]['units'][uid];before=deepcopy(unit)
+    record=unit['candidate']['record'];assert 'review_evidence'not in record
+    view=codec.project(uid,unit)
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='Synthetic shop',amount=100,
+                payment='不明',note='',action='原本と全商品を確認')
+    inputs['items'][3:5]=['食費','食料品']
+    if changed_field in {'name','both'}:inputs['items'][0]='Original-confirmed corrected product'
+    if changed_field in {'amount','both'}:inputs['items'][2]=90;inputs['amount']=90
+    first=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    assert first['validation']['status']=='needs_review'
+    assert 'human_structure_confirmation_required'in first['validation']['issues']
+    current=native.check_snapshot(first['snapshot'],native.card(record,categories=db.categories()))
+    proof=ConfirmedItems('synthetic-owner-request',record['digest'],digest(first['snapshot']),digest(current),
+                         digest(record['legacy']['identity']),'synthetic-owner',1,'synthetic-authority')
+    result=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories(),confirmation=proof)
+    assert result['validation']['status']=='ready_to_confirm'
+    assert result['validation']==plan.evaluate(record,current,db.categories(),confirmation=proof)
+    assert result['validation']['parsed']['items'][0]['name']==inputs['items'][0]
+    assert result['validation']['item_sum']==inputs['amount']
+    assert result['unit_binding']['item_identities']==view['item_ids']
+    assert result['posting_authority']is False and result['financial_write_count']==0
+    assert unit==before and not db.writes
+
+
+@pytest.mark.parametrize('changed_digest',['candidate','snapshot','input','identity'])
+def test_edited_item_confirmation_cannot_be_reused_for_another_input(changed_digest):
+    from dataclasses import replace
+    from app import receipt_item_review as native
+    from app.receipt_item_confirmation import ConfirmedItems
+    from app.page_receipt_model import digest
+    runner,key,uid,db=rig(item_count=1);unit=runner.store.load()['pages'][key]['units'][uid]
+    record=unit['candidate']['record'];view=codec.project(uid,unit)
+    inputs=dict(items=deepcopy(view['cells']),date='2026-10-07',merchant='',amount=90,
+                payment='不明',note='',action='原本と全商品を確認')
+    inputs['items'][2:5]=[90,'食費','食料品']
+    first=codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories())
+    current=native.check_snapshot(first['snapshot'],native.card(record,categories=db.categories()))
+    proof=ConfirmedItems('synthetic-owner-request',record['digest'],digest(first['snapshot']),digest(current),
+                         digest(record['legacy']['identity']),'synthetic-owner',1,'synthetic-authority')
+    proof=replace(proof,**{changed_digest+'_digest':'0'*64})
+    with pytest.raises(StateError,match='registered_confirmation_changed'):
+        codec.to_native_snapshot(uid,unit,view['digest'],inputs,db.categories(),confirmation=proof)
+    assert not db.writes

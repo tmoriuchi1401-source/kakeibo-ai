@@ -58,23 +58,37 @@ COUPON_ADVERTISEMENT_NOTE = '原本の券利用：なし（広告のみ）'
 def confirmed_advertisement(record, current, *, confirmed):
     """A registered full-item confirmation, never a bare memo or AI decision.
 
-    Only unchanged positive product/tax amounts may resolve this false gate.
-    Existing voucher/tender signals, edits and unbalanced totals stay held.
+    Positive rows retain the old unchanged-input rule. An explicit unchanged
+    price discount may accompany a bound product-amount correction; vouchers,
+    tenders, changed discounts/names and unbalanced totals stay held.
     """
     original = record['legacy']['parsed']
-    if (not confirmed or 'review_evidence' not in record or current['action'] != '記帳する'
-            or current.get('structure_confirmation') != '確認済み'
+    if (not confirmed or current['action'] != '記帳する'
+            or 'review_evidence' in record and current.get('structure_confirmation') != '確認済み'
             or current['memo'].splitlines().count(COUPON_ADVERTISEMENT_NOTE) != 1
             or voucher_kind('\n'.join(v for v in current['memo'].splitlines() if v != COUPON_ADVERTISEMENT_NOTE)) != 'none'
             or original['transaction_kind'] != 'purchase'
             or any(voucher_kind(v) != 'none' for v in [original['payment_method'], original['note'],
                 *(i['name'] for i in original['items'])])):
         return False
-    return (len(current['items']) == len(record['items'])
+    unchanged = (len(current['items']) == len(record['items'])
+        and 'review_evidence' in record
         and all(i['kind'] in {'product', 'tax'} and i['amount'] >= 0
             and (i['name'], i['amount']) == (old['name'], old['amount'])
             for i, old in zip(current['items'], record['items']))
         and sum(i['amount'] for i in current['items']) == current['amount'] == original['total'])
+    discounts=[i for i in current['items'] if i['kind']=='discount']
+    price_discount=(len(current['items'])==len(record['items']) and bool(discounts)
+        and any(i['kind']=='product' and i['amount']>0 for i in current['items'])
+        and all(i['kind']==old['kind'] and i['name']==old['name']
+            and (i['amount']==old['amount']<0 if i['kind']=='discount'
+                 else i['kind'] in {'product','tax'} and i['amount']>=0)
+            for i,old in zip(current['items'],record['items']))
+        and all(re.search('割引|値引',_text(i['name']))
+            and not re.search('(?i)ポイント|券|ギフト|クーポン|チャージ|カード|支払|利用|残高|引換|point|gift|coupon|voucher|tender|balance|charge',_text(i['name'])) for i in discounts)
+        and sum(i['amount']for i in current['items'])==current['amount']==original['total'])
+    return unchanged or price_discount
+
 
 
 def settlement_issues(text):
