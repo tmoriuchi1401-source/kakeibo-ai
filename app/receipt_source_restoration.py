@@ -202,6 +202,8 @@ def operate(native,record,*,guard,observe,inspect,port,apply):
 
 def run_context(settings,native,record,*,authority,port,observer,apply):
     """Reuse existing read-only observers; selected only by source_operation."""
+    checked(record)
+    if record['registration'] is not None:raise StateError('receipt_registration_restoration_retired')
     from .google_clients import read_only_drive_service,read_only_sheets_service
     from .receipt_parent_recovery import financial_observation
     from .receipt_review_column_cutover import read_grid
