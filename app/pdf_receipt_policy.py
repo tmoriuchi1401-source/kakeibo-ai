@@ -2,8 +2,9 @@
 from datetime import date
 import re
 import unicodedata
+from .receipt_validation import payment_label
 
-POLICY_VERSION = 'receipt-required-date-total-category-v1'
+POLICY_VERSION = 'receipt-required-date-total-category-v2'
 
 
 def validate_receipt_result(result, categories):
@@ -29,8 +30,8 @@ def apply_receipt_policy(result, categories, *, text='', gate=None, readings=())
     """Shared posting/read-only policy. Unsupported optional values stay blank.
 
     Text is local exact-image extraction, never filenames or prior history.
-    A missing payment label is not a validation error. Explicit contradictory
-    payment labels remain reviewable; no payment method is inferred here.
+    Payment labels are optional. Explicit printed labels take precedence over
+    extraction guesses; missing/unproven labels stay unknown without a reread.
     """
     _, issues = validate_receipt_result(result, categories)
     from .receipt_settlement import settlement_issues
@@ -44,18 +45,27 @@ def apply_receipt_policy(result, categories, *, text='', gate=None, readings=())
     adjustment = any(re.search('調整|差額補正|差額調整', x.name) and x.name not in text for x in result.items)
     if adjustment: issues.append('原本で確認できない調整明細')
     normalized = unicodedata.normalize('NFKC', text).casefold()
-    payment = unicodedata.normalize('NFKC', result.payment_method).casefold().strip()
+    observed = payment_label(result.payment_method)
+    payment = unicodedata.normalize('NFKC', observed).casefold()
     patterns = {'現金': r'現金|お預[りか]|預り|釣銭|お釣',
                 'クレジット': r'クレジット|カード|visa|master|jcb|amex',
                 'クレジットカード': r'クレジット|カード|visa|master|jcb|amex',
-                'カード': r'クレジット|カード|visa|master|jcb|amex'}
-    supported = not payment or bool(re.search(patterns.get(payment, re.escape(payment)), normalized))
-    # Only an explicit payment-field statement can establish contradiction.
-    labels = re.findall(r'(?:支払方法|お支払方法|決済方法)\s*[:：]?\s*(現金|クレジットカード|カード|PayPay)', text, re.I)
-    family = lambda x: 'card' if x in {'カード','クレジット','クレジットカード'} else x.casefold()
-    if payment and labels and all(family(unicodedata.normalize('NFKC', x)) != family(payment) for x in labels):
-        issues.append('原本の明示的な支払方法と解析結果が矛盾')
-    if not supported: result.payment_method = ''
+                'カード': r'クレジット|カード|visa|master|jcb|amex',
+                'smart code': r'smart\s*code', '電子マネー': r'電子マネー'}
+    supported = (observed == '不明' or bool(re.search(patterns.get(payment, re.escape(payment)), normalized))
+                 or re.sub(r'\s+', '', payment) in re.sub(r'\s+', '', normalized))
+    # Only an actual payment-field statement can replace an extraction guess.
+    # A logo/advertisement, purchase history or card funding source cannot.
+    labels = re.findall(r'(?m)^[ \t]*(?:お?支払い?方法|決済方法)[ \t]*[:：]?[ \t]*'
+                        r'(Smart[ \t]*Code|au[ \t]*PAYカード|au[ \t]*PAY|PayPay|現金|クレジットカード|クレジット|カード|電子マネー)'
+                        r'[ \t]*(?:¥?[0-9][0-9,]*円?)?[ \t]*$',
+                        unicodedata.normalize('NFKC', text), re.I)
+    explicit = {payment_label(label) for label in labels}
+    if len(explicit) == 1:
+        result.payment_method = explicit.pop()
+        supported = True
+    else:
+        result.payment_method = observed if supported and not explicit else '不明'
     return list(dict.fromkeys(issues)), {
         'policy_version': POLICY_VERSION, 'date_present': bool(result.date),
         'merchant_present': bool(result.merchant.strip()), 'total_present': result.total > 0,

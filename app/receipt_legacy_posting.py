@@ -186,7 +186,6 @@ def manual_plan(entry, inputs, db, readers):
         import unicodedata
         name=lambda text:''.join(unicodedata.normalize('NFKC',str(text)).split())
         if (_date(inputs['date'])!=_date(payment['import_row'][4]) or inputs['amount']!=_money(payment['import_row'][6])
-                or inputs['payment'] not in {'PayPay',payment['import_row'][7]}
                 or len(name(inputs['merchant']))<3 or not name(payment['import_row'][5]).endswith(name(inputs['merchant']))):
             raise ValueError('manual_existing_payment_input_changed')
     try:

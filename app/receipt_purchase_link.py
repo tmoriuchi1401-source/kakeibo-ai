@@ -19,10 +19,8 @@ MODE = 'receipt-existing-purchase-link-v1'
 def existing_purchase(db, parsed, *, receipt_import_id=''):
     from .auto_expense import PAYMENT_SOURCES, _combined_text, _explicit_transfer, _refund_or_cancellation
     from .reconciliation import merchants_match, parse_import_rows, parse_store_aliases
-    # Generic card/QR labels, blank payment and cash never imply a provider.
-    methods = {normalize_store(label): provider for provider in PAYMENT_SOURCES
-               for label in (provider, provider + '支払')}
-    provider = methods.get(normalize_store(parsed.payment_method))
+    # Printed payment labels are auxiliary information, not ownership proof.
+    # Never infer a provider or select among candidates from this label.
     raw = table_rows(db, '取込データ')
     candidates = [tx for tx in parse_import_rows(raw) if tx.source in PAYMENT_SOURCES
                   and _date(tx.row[4]) == parsed.date and _money(tx.row[6]) == parsed.total]
@@ -34,13 +32,10 @@ def existing_purchase(db, parsed, *, receipt_import_id=''):
                   and not _refund_or_cancellation(tx, _combined_text(tx))]
     if not candidates:
         return None
-    if provider is None or any(tx.source != provider for tx in candidates):
-        # A matching unposted import is also a hold: never fall through to a
-        # new expense just because a generic payment label has no owner yet.
-        raise StateError('receipt_purchase_link_payment_review_required')
     if len(candidates) != 1:
         raise StateError('receipt_purchase_link_ambiguous')
     tx = candidates[0]
+    provider = tx.source  # Existing import/expense ownership must still agree.
     expenses = [r for r in table_rows(db, '支出明細') if r and r[0] == tx.target_id]
     if (tx.status != 'auto_expense' or not tx.target_id or len(expenses) != 1
             or len([r for r in raw if r and r[0] == tx.import_id]) != 1):
