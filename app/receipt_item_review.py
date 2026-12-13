@@ -219,6 +219,10 @@ def evaluate(record,current,categories,*,confirmation=None):
         _,validation=validate_receipt_result(result,categories);issues.extend(validation)
         if result.transaction_kind!='purchase':issues.append('transaction_kind_review')
         parsed=result.model_dump()
+        from .receipt_settlement import confirmed_advertisement
+        if ('settlement_classification_required' in issues
+                and confirmed_advertisement(record,current,confirmed=bound)):
+            issues.remove('settlement_classification_required')
     if any(re.search('調整|差額補正',x['name']) for x in incoming):
         issues.append('adjustment_original_evidence_required')
     issues=list(dict.fromkeys(issues))

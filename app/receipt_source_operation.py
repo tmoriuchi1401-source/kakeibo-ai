@@ -50,7 +50,9 @@ def configuration(env):
         from .receipt_source_restoration import from_config
         require(info.get('review_shared_source_migration',False) is False and not any(k.startswith('review_') and k not in
             {'review_source_binding_installation','review_shared_sources'} for k in info))
-        return dict(mode='restore',record=from_config(restoration),pointer=pointer(info.get('review_shared_sources')))
+        record=from_config(restoration)
+        if record['registration'] is not None:raise StateError('receipt_registration_restoration_retired')
+        return dict(mode='restore',record=record,pointer=pointer(info.get('review_shared_sources')))
     install=info.get('review_source_binding_installation');migrate=info.get('review_shared_source_migration',False)
     reconciliation=info.get('review_shared_source_intake_reconciliation')
     require(type(migrate) is bool)

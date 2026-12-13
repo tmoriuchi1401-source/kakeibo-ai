@@ -184,7 +184,7 @@ def test_delivered_registration_completion_uses_existing_validator_writer_and_ex
     values,args=financial_args(monkeypatch,2,recovery='delivered')
     runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     before=deepcopy(runtime.owner.store.value['receipt_source_restoration_history'])
-    assert bridge.calls.count('restore_registration')==1 and bridge.calls.count('claim')==1
+    assert bridge.calls.count('historical_registration_fixture')==1 and bridge.calls.count('claim')==1
     assert posting.post(runtime,scope,**args)['written']==1
     request=runtime.owner.read()['requests'][entry['request_id']]
     assert request['posting']['phase']=='complete' and request['posting']['readback']['exact_readback'] is True
@@ -193,7 +193,7 @@ def test_delivered_registration_completion_uses_existing_validator_writer_and_ex
     assert len(db.writes)==3 and accounting.calls==ai.analyze_receipt.call_count==0
     assert bridge.read(entry['request_id'])['row'][7]=='記帳済み'
     with pytest.raises(StateError):posting.post(runtime,scope,**args)
-    assert len(db.writes)==3 and bridge.calls.count('restore_registration')==1
+    assert len(db.writes)==3 and bridge.calls.count('historical_registration_fixture')==1
 
 
 def closed_intake(runtime,entry,db):

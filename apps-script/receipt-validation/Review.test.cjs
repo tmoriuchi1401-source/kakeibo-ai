@@ -391,7 +391,6 @@ for(const command of input.commands || []) {
   try {
     if(command.action==='storage_decode')outputs.push(ctx.receiptStorageDecodeRoot_(command.text??JSON.stringify(command.root)));
     else if(command.action==='hosted')outputs.push(ctx.receiptHostedBackend(command.command));
-    else if(command.action==='restore_registration')outputs.push(ctx.receiptHostedRestoreRegistration(command.command));
     else if(command.action==='identity_record')outputs.push(ctx.receiptIdentityRecord_(command.root,command.source));
     else if(command.action==='identity_verify') {
       let i=0;outputs.push(ctx.receiptIdentityVerify_(command.record,()=>command.metadata[i++]));
