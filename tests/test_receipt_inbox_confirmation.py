@@ -138,3 +138,7 @@ def test_normal_slot_resumes_only_unanalyzed_safe_pdf_pages():
     assert not c.resumable_pdf(config(),SOURCE,dict(pages=deferred),root)
     deferred['p2']['units']['review']['intent']=dict(status='writing')
     assert not c.resumable_pdf(config(),SOURCE,dict(pages=deferred))
+    saved=deepcopy(completed);saved['p1'].update(status='analysis_started',analysis=None,units={})
+    saved['p2']['units']['review']['candidate']=dict(record={'saved':True})
+    assert c.resumable_pdf(config(),SOURCE,dict(pages=saved))
+    assert not c.resumable_pdf(config(),SOURCE,dict(pages=saved),root)
