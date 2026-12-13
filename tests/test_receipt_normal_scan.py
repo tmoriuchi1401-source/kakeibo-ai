@@ -159,3 +159,26 @@ def test_missing_boundary_or_unknown_never_reaches_legacy_or_drive(monkeypatch,t
     api.files.assert_not_called()
     downloads.assert_not_called()
     assert not path.exists() and db.rows==before[1]
+
+
+@pytest.mark.parametrize('fault',['none','version','hash','input','waiting'])
+def test_normal_scanner_reuses_only_exact_closed_kind_metadata(monkeypatch,tmp_path,fault):
+    from hashlib import sha256
+    from app.receipt_confirmation import review_id,INTAKE_CLOSED_NO_EFFECT_REASON
+    sid='synthetic-closed-kind-source';raw=sid.encode();source=dict(source_id=sid,version='1',mime_type='image/png',sha256=sha256(raw).hexdigest())
+    file=dict(id=sid,version=source['version'],mimeType=source['mime_type'],sha256Checksum=source['sha256'])
+    store,db,api,downloads,path,env,_=scanner(monkeypatch,tmp_path,[file])
+    key=review_id('intake',source)
+    item=dict(kind='intake',source=deepcopy(source),folder_id='synthetic-inbox',status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON,gate=dict(classification='sensitive_unknown',reason='insufficient_evidence',extraction='unknown'),inputs=['']*8)
+    store.value['confirmation_items'][key]=item
+    if fault=='version':file['version']='2'
+    elif fault=='hash':file['sha256Checksum']='f'*64
+    elif fault=='input':item['inputs'][0]='Retained actual input'
+    elif fault=='waiting':item['status']='waiting'
+    before=deepcopy((store.value,db.rows))
+    monkeypatch.setattr(runtime,'evaluate_receipt_privacy',lambda *_a,**_k:SimpleNamespace(classification='normal',gemini_allowed=True))
+    api.files().list().execute.return_value=dict(files=[file])
+    result=runtime.execute(env,True);plan=json.loads(path.read_text())
+    assert (store.value,db.rows)==before and result['written']==0
+    assert downloads.call_count==int(fault=='none')
+    assert [s['source_id']for s in plan['sources']]==([sid]if fault=='none'else[])

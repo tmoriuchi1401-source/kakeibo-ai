@@ -10,7 +10,7 @@ import json,re
 
 from .drive_run_state import StateError
 from .page_receipt_model import digest
-from .receipt_confirmation import review_id,medical_waiting_item,closed_intake_item
+from .receipt_confirmation import review_id,medical_waiting_item,closed_intake_item,INTAKE_CLOSED_NO_EFFECT_REASON
 
 SCHEMA='registered-intake-kind-v1'
 KEY='review_intake_kind_application'
@@ -43,8 +43,16 @@ def configuration(env):
 
 def changes(before,key,kind):
     require(type(before) is dict and before.get('kind')=='intake' and before.get('status')=='waiting'
-        and before.get('inputs')==['']*8 and key==review_id('intake',before['source']) and kind in {'医療','対象外'}
-        and before['source']['mime_type'] in {'image/png','image/jpeg','image/jpg'})
+        and before.get('inputs')==['']*8 and key==review_id('intake',before['source']) and kind in {'医療','対象外','一般（非医療）'}
+        and (before['source']['mime_type'] in {'image/png','image/jpeg','image/jpg'}
+             or kind=='一般（非医療）' and before['source']['mime_type']=='application/pdf'))
+    if kind=='一般（非医療）':
+        require(before.get('gate',{}).get('classification') in {'unknown','sensitive_unknown'})
+        # Retain the old UNKNOWN observation and empty native inputs verbatim.
+        # The authenticated frozen answer remains in the application history;
+        # fresh normal intake must still pass its own privacy/ownership gates.
+        item=deepcopy(before);item.update(status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON)
+        return {key:item},None
     if before.get('gate',{}).get('classification')=='payroll' and kind=='医療':raise ValueError('intake_payroll_kind_cannot_be_medical')
     item=deepcopy(before);item['inputs'][7]=kind
     after={key:closed_intake_item(item,kind)};followup=None
@@ -70,7 +78,7 @@ def check_intent(record,request,rid):
             and row[:5]==[rid,entry['case_id'],entry['source']['source_id'],entry['source']['version'],entry['source']['sha256']]
             and row[7:9]==['検証中',''] and digest(json.loads(row[5]))==row[6]==request['snapshot_digest'])
         inputs=validate_snapshot(json.loads(row[5]),entry);before=json.loads(entry['native_snapshot_json'])
-        require(inputs['action']=='種類を確認' and inputs['kind'] in {'医療','対象外'})
+        require(inputs['action']=='種類を確認' and inputs['kind'] in {'医療','対象外','一般（非医療）'})
         after,followup=changes(before,entry['native_ref']['key'],inputs['kind'])
         require(json.loads(record['after_items_json'])==after and record['followup_ref']==followup
             and re.fullmatch('[a-f0-9]{64}',record['before_native_sha256']))
@@ -133,9 +141,11 @@ def prepare(runtime,rid,entry,row,validation):
     if runtime.intake_application is None or entry['kind']!='intake' or validation['issues'] or validation['state']!='検証済み・未記帳':return None
     from .receipt_review_purposes import validate_snapshot
     inputs=validate_snapshot(json.loads(row[5]),entry)
-    if inputs['action']!='種類を確認' or inputs['kind'] not in {'医療','対象外'}:return None
-    # Whole PDF kind answers cannot replace page/Unit ownership and grouping.
-    if json.loads(entry['native_snapshot_json'])['source']['mime_type']=='application/pdf':return None
+    if inputs['action']!='種類を確認' or inputs['kind'] not in {'医療','対象外','一般（非医療）'}:return None
+    # General only retires a kind question. A PDF still needs fresh privacy,
+    # page/Unit ownership and grouping in the unchanged normal intake.
+    if (json.loads(entry['native_snapshot_json'])['source']['mime_type']=='application/pdf'
+            and inputs['kind']!='一般（非医療）'):return None
     config,service,before=context(runtime,entry,row)
     require(service.observe(entry['native_ref']['key'])==before)
     source=before['source'];key=entry['native_ref']['key']

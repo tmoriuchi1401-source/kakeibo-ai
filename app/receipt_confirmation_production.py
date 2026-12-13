@@ -243,7 +243,12 @@ def execute(env,apply,diagnostic=lambda _:None):
     if hosted_mode:
         # Existing native reviews own these originals, including changed holds
         # and answered kind questions. Their own version/UNKNOWN gates remain.
-        excluded.update(x['source']['source_id'] for x in review.items.values())
+        from .receipt_confirmation import closed_intake_metadata
+        for f in files:
+            observed=dict(source_id=f['id'],version=f.get('version'),mime_type=f['mimeType'],sha256=f.get('sha256Checksum'))
+            conflicts=[(key,x) for key,x in review.items.items() if x['source']['source_id']==f['id']
+                or observed['sha256'] and x['source']['sha256']==observed['sha256']]
+            if any(not closed_intake_metadata(key,x,observed,exact_source=True) for key,x in conflicts):excluded.add(f['id'])
     # Durable review/unposted holds have their own polling path. They must not
     # occupy every bounded inbox slot and starve independent normal originals.
     hosted_records=store.value.get('receipt_hosted_v1',{}).get('records',{})
@@ -319,8 +324,10 @@ def execute(env,apply,diagnostic=lambda _:None):
             review.observe_medical(source,folder);counts['medical_detected']+=1
             if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
         elif gate.classification=='normal' and gate.gemini_allowed:
-            if hosted_mode and any(x['source'].get('source_id')==source['source_id']
-                    or x['source'].get('sha256')==source['sha256'] for x in review.items.values()):
+            from .receipt_confirmation import closed_intake_metadata
+            if hosted_mode and any((x['source'].get('source_id')==source['source_id']
+                    or x['source'].get('sha256')==source['sha256']) and not closed_intake_metadata(key,x,source,exact_source=True)
+                    for key,x in review.items.items()):
                 counts['blocked']+=1;blocked_sources.add(f['id']);continue
             if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
             if env.get('RECEIPT_SCAN_PLAN'):

@@ -271,9 +271,11 @@ class HostedReceiptPipeline:
         if gate.classification != 'normal' or not gate.gemini_allowed or gate.buyback_evidence:
             return dict(status='privacy_blocked', classification=gate.classification)
         # Old native receipts/holds are never silently re-owned by a new UUID.
-        for old in self.owner.store.value.get('confirmation_items', {}).values():
+        from .receipt_confirmation import closed_intake_metadata
+        for key,old in self.owner.store.value.get('confirmation_items', {}).items():
             historical = old.get('source', {})
-            if historical.get('source_id') == sid or historical.get('sha256') == source['sha256']:
+            if ((historical.get('source_id') == sid or historical.get('sha256') == source['sha256'])
+                    and not closed_intake_metadata(key,old,source,exact_source=True)):
                 raise StateError('receipt_hosted_historical_owner_conflict')
         if sid in state['records']:
             record = state['records'][sid]

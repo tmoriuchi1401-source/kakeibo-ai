@@ -68,7 +68,7 @@ def _intake_key(items, source):
     return exact
 
 
-def closed_intake_metadata(key, item, source):
+def closed_intake_metadata(key, item, source, *, exact_source=False):
     """Recognize only unchanged kind-only history, never a financial claim.
 
     The existing intake lookup reuses same-byte metadata history across Drive
@@ -84,9 +84,11 @@ def closed_intake_metadata(key, item, source):
     old=item['source'];gate=item['gate']
     if (type(old) is not dict or set(old)!={'source_id','version','sha256','mime_type'}
             or type(old['version']) is not str or not re.fullmatch('[1-9][0-9]*',old['version'])
-            or old['mime_type']!='application/pdf' or source.get('mime_type')!='application/pdf'
+            or old['mime_type'] not in {'application/pdf','image/png','image/jpeg','image/jpg'} or source.get('mime_type')!=old['mime_type']
             or type(gate) is not dict or not {'classification'}<=set(gate)<={'classification','reason','extraction'}
             or gate['classification'] not in {'unknown','sensitive_unknown'}):
+        return False
+    if exact_source and any(source.get(k)!=old[k] for k in ('source_id','version','sha256','mime_type')):
         return False
     return key==review_id('intake',old) and _intake_key({key:item},source)==key
 
