@@ -65,6 +65,9 @@ def receipts(settings, *, apply: bool) -> dict:
     from .receipt_execution_diagnostics import mark,failure as receipt_failure
     mark('context')
     settings.validate(need_drive=True, need_sheet=True)
+    owner=json.loads(os.environ.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON') or 'null')
+    if type(owner) is dict and owner.get('review_draft_reconciliation') is not None:
+        raise ValueError('receipt_draft_reconciliation_retired')
     from .receipt_pdf_posting import configuration as pdf_configuration
     pdf_scope=pdf_configuration(dict(os.environ))
     scan_file=os.environ.get('RECEIPT_SCAN_PLAN');selected_scan=json.loads(Path(scan_file).read_bytes()) if scan_file and Path(scan_file).exists() else {}
@@ -170,9 +173,6 @@ def receipts(settings, *, apply: bool) -> dict:
                     from .receipt_validation_reconciliation import configuration as validation_record,run_from_environment as reconcile_validation
                     if validation_record(dict(os.environ)) is not None:
                         return reconcile_validation(settings,dict(os.environ))
-                    from .receipt_draft_reconciliation import configuration as draft_record,run_from_environment as reconcile_drafts
-                    if draft_record(dict(os.environ)) is not None:
-                        return reconcile_drafts(settings,dict(os.environ))
                     from .receipt_hosted import open_pipeline,ensure_review_namespace
                     from .receipt_hosted_writer import ReadOnlyFinancialDB
                     from .receipt_pipeline import ReceiptPipeline

@@ -1,8 +1,6 @@
-"""Explicit, archived reconciliation of two UNREGISTERED legacy drafts.
+"""Archived legacy-draft evidence decoding and pure validation only.
 
-No source mutation, financial writer, parent release, nonce replacement or
-automatic retry. Ordinary intake/registration guards remain exact. The fixed
-private record and deployment require separate operator approval.
+The completed migration has no production, Root or Script write entry.
 """
 from copy import deepcopy
 from hashlib import sha256
@@ -15,7 +13,6 @@ from .drive_run_state import StateError
 from .page_receipt_model import digest
 from . import receipt_review_purposes as p
 from .receipt_reimport_production import encoded
-from .receipt_execution_diagnostics import mark
 
 SCHEMA='receipt-draft-reconciliation-v1'
 HISTORY='receipt_draft_reconciliation_history'
@@ -116,92 +113,3 @@ def validate_record(record):
             and found[0]['trashed'] is False)
     require(all(len(set(x))==2 for x in zip(*ids)) and len(encoded(record))<=180000)
     return record
-
-
-def reconcile(native, record, *, observe, guard, port, validate, apply):
-    """Reserve before Script effects; archive raw preimages in existing Drive."""
-    from .receipt_hosted import ReceiptOwner,KEY
-    from .receipt_purpose_owner import check_review_only_plan
-    mark('native');validate_record(record);guard()
-    require(sha256(native.payload).hexdigest()==record['native_sha256'])
-    owner=ReceiptOwner(native);state=owner.read();key=digest(record)
-    require(not state['financial_write_enabled'] and not state['records'] and key not in native.value.get(HISTORY,{}))
-    require(all(x.get('phase')=='complete' for x in native.value.get(HISTORY,{}).values()))
-    before_entries=[x['before_entry'] for x in record['changes']]
-    require(state['review_only_plan']['entries']==before_entries)
-    for entry in before_entries:
-        r=state['requests'].get(entry['request_id'])
-        require(r is not None and r['state']=='draft' and r['phase']=='intake' and r['entry_digest']==digest(entry))
-    expected={k:record[k] for k in ('financial_sha256','financial_metadata_sha256','ui_sha256','sources')}
-    require(observe(False)==expected)
-    for change in record['changes']:require(validate(change['after_entry'],change['before_ui'])==change['validation'])
-    guard();require(observe(False)==expected)
-    if not apply:return dict(found=2,written=0,unchanged=0,needs_review=2,failure=0)
-    value=deepcopy(native.value)
-    value.setdefault(HISTORY,{})[key]=dict(phase='started',record=deepcopy(record),
-        before_plan=deepcopy(state['review_only_plan']),before_requests=deepcopy(state['requests']))
-    for entry in before_entries:value[KEY]['requests'][entry['request_id']]['state']='started'
-    mark('state_install');guard();native.save(value)
-    # A lost response remains started. No catch/retry, forced completion or UUID.
-    payload_hash=sha256(encoded(value)).hexdigest()
-    mark('owner');require(port.reconcile_drafts('apply',record,native.transport.binding.file_id,payload_hash)==
-        dict(record_digest=key,drafts=2,financial_write_count=0))
-    actual=observe(True)
-    require({k:v for k,v in actual.items() if k!='ui_sha256'}=={k:v for k,v in expected.items() if k!='ui_sha256'})
-    for change in record['changes']:require(validate(change['after_entry'],change['before_ui'])==change['validation'])
-    guard()
-    value=deepcopy(native.value);entries=[deepcopy(x['after_entry']) for x in record['changes']]
-    plan=dict(schema='receipt-hosted-review-only-plan-v1',entries=entries,digest=digest(entries))
-    check_review_only_plan(plan);value[KEY]['review_only_plan']=plan
-    for entry in entries:
-        r=value[KEY]['requests'][entry['request_id']]
-        r.update(state='draft',native_ref=deepcopy(entry['native_ref']),entry_digest=digest(entry),snapshot_digest=entry['baseline_digest'])
-    value[HISTORY][key]['phase']='complete'
-    mark('readback');native.save(value);ReceiptOwner(native).read();guard()
-    require(port.reconcile_drafts('finish',record,native.transport.binding.file_id,sha256(encoded(value)).hexdigest())==
-        dict(record_digest=key,verified=True,financial_write_count=0))
-    actual=observe(False)
-    require({k:v for k,v in actual.items() if k!='ui_sha256'}=={k:v for k,v in expected.items() if k!='ui_sha256'})
-    guard()
-    return dict(found=2,written=0,unchanged=0,needs_review=2,failure=0)
-
-
-def run_from_environment(settings, env):
-    """Existing metadata-only Cloud receipt run and common production lock."""
-    from .receipt_confirmation_production import open_context
-    from .receipt_hosted import production_authority,pdf_source_unowned
-    from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
-    from .receipt_hosted_review import open_registration_observer,_open_port
-    from .google_clients import read_only_drive_service,read_only_sheets_service
-    from .receipt_parent_recovery import observation
-    from .receipt_purpose_owner import open_services,review_only_configuration
-    from .receipt_legacy_posting import manual_plan
-    record=validate_record(configuration(env))
-    require(env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT')=='1'
-        and env.get('GITHUB_ACTOR')==env.get('GITHUB_TRIGGERING_ACTOR')==env.get('GITHUB_REPOSITORY','').split('/')[0]
-        and env.get('RUNNER_DEBUG')!='1')
-    authority=production_authority(settings,env)
-    require(type(authority) is ReviewOnlyReceiptAuthority)
-    def guard():
-        authority.check();require(sha256(authority.ledger.transport.read()).hexdigest()==record['parent_sha256'])
-    guard();_,native,_,verify=open_context(env,True)
-    manifest=native.value['manifest'];folder=manifest['folder_id']
-    require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
-    require(all(s['parents']==[folder] and s['owners']==[{'emailAddress':manifest['owner_email']}] for s in record['sources']))
-    observer=open_registration_observer(env,manifest,settings.spreadsheet_id,folder)
-    port,_=_open_port(env,manifest,settings.spreadsheet_id,folder)
-    reader=read_only_drive_service();sheets=read_only_sheets_service()
-    services=open_services(settings,native,verify,env)._get('legacy')
-    def validate(entry,row):
-        metadata=verify(entry['source'],folder)
-        require(metadata['version']==entry['source']['version'] and services['owner_check'](entry['source']) is True
-            and pdf_source_unowned(settings,env,entry['source']) is True)
-        amended=deepcopy(row);amended[81:96]=p.machine(entry);amended[8]='register:'+entry['request_id']
-        inputs=p.validate_snapshot(p.snapshot_from_row(amended,entry),entry)
-        result=manual_plan(entry,inputs,services['db'],services['readers'])
-        require(result['financial_write_count']==0 and (result['state']=='検証済み・未記帳' and not result['issues']
-            or result['state']=='保留' and result['issues']==['existing_receipt_duplicate']))
-        return dict(state='existing_duplicate_hold' if result['issues'] else 'validated_unposted',
-            duplicate_expense_ids=result['duplicate_expense_ids'])
-    return reconcile(native,record,observe=lambda stopped:observation(settings,env,record,reader,sheets,observer,expected_stop=stopped),
-        guard=guard,port=port,validate=validate,apply=True)
