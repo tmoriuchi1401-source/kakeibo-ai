@@ -126,3 +126,31 @@ def test_registered_advertisement_uses_normal_writer_and_exact_readback(monkeypa
     calls=len(db.writes)
     with pytest.raises(Exception):runtime.register(entry['request_id'])
     assert len(db.writes)==calls and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('proof_change',['missing','untyped','input','matching'])
+@pytest.mark.parametrize('discount_name',['アプリ月間割引10%','ポイント割引','クーポン割引','商品券値引','ﾎﾟｲﾝﾄ割引','Gift値引'])
+def test_bound_item_correction_with_plain_price_discount_keeps_voucher_fences(proof_change,discount_name):
+    from test_pdf_intake_runner import rig
+    runner,key,uid,db=rig(item_count=3)
+    legacy=deepcopy(runner.store.load()['pages'][key]['units'][uid]['candidate']['record']['legacy'])
+    legacy['parsed']['total']=176;legacy['prefill']['amount']=176
+    for item,name,amount in zip(legacy['parsed']['items'],['Printed product',discount_name,'外税10%'],[160,-18,16]):
+        item.update(name=name,amount=amount,major_category='食費',minor_category='食料品')
+    legacy['hard_issues']=['reread_item_structure_changed','settlement_classification_required']
+    legacy.pop('candidate_digest');legacy['candidate_digest']=digest(legacy)
+    record=review.prepare(legacy,db.categories());before=deepcopy(record)
+    assert 'review_evidence'not in record
+    current=review.fields(record);current.update(memo=NOTE,action='記帳する',amount=176)
+    for i in current['items']:i['category']='食費｜食料品'
+    current['items'][0]['amount']=178
+    proof=ConfirmedItems('synthetic-owner',record['digest'],'synthetic-snapshot',digest(current),
+                         digest(record['legacy']['identity']),'synthetic-owner',1,'synthetic-authority')
+    if proof_change=='missing':proof=None
+    elif proof_change=='untyped':proof=asdict(proof)
+    elif proof_change=='input':proof=replace(proof,input_digest='0'*64)
+    result=review.evaluate(record,current,db.categories(),confirmation=proof)
+    accepted=proof_change=='matching'and discount_name=='アプリ月間割引10%'
+    assert (result['status']=='ready_to_confirm')is accepted
+    assert ('settlement_classification_required'in result['issues'])is not accepted
+    assert result['item_sum']==176 and record==before and not db.writes

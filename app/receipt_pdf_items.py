@@ -68,8 +68,8 @@ def to_native_snapshot(unit_id,unit,projection_digest,inputs,categories,*,confir
             raise ValueError('pdf_native_item_structure_connection_required')
         if any(type(actual[n]) is not str for n in (0,3,4)) or type(actual[2]) is not int:
             raise ValueError('pdf_native_item_input_required')
-        if 'review_evidence' not in record and (actual[0]!=expected[0] or actual[2]!=expected[2]):
-            raise ValueError('pdf_native_item_edit_connection_required')
+        # All item edits retain their native IDs and require the existing
+        # bound confirmation below; candidate evidence is never rewritten.
         item=current['items'][i];item.update(name=actual[0],amount=actual[2],category='｜'.join(actual[3:5]) if any(actual[3:5]) else '')
         if actual[1] != expected[1] or type(actual[1]) is not type(expected[1]):
             from .receipt_sheet_cells import receipt_quantity

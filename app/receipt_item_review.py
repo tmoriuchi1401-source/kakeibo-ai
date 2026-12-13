@@ -169,7 +169,7 @@ def evaluate(record,current,categories,*,confirmation=None):
     if not isinstance(incoming,list) or len(incoming)!=len(record['items']):raise StateError('item_review_item_count_changed')
     category_sources={};item_sources={};pairs={};seen=set();changed=False;quantity_changed=False;external_tax=None
     for original,item,out in zip(record['items'],incoming,parsed['items']):
-        editable={'category','name','amount'} if review else {'category'}
+        editable={'category','name','amount'}
         if (set(item) not in (set(original),set(original)|{'quantity'}) or any(item[k]!=original[k] for k in original if k not in editable)
                 or item['item_id'] in seen):raise StateError('item_review_item_identity_changed')
         if (not isinstance(item['name'],str) or not item['name'].strip() or len(item['name'])>200
@@ -195,7 +195,7 @@ def evaluate(record,current,categories,*,confirmation=None):
             'category_source='+category_sources[item['item_id']]]))
     if review and not confirmed and (changed or record['review_evidence']['full_structure_confirmation_required']):
         issues.append('human_structure_confirmation_required')
-    if quantity_changed and not bound:issues.append('human_structure_confirmation_required')
+    if (changed or quantity_changed) and not bound:issues.append('human_structure_confirmation_required')
     # Net item discounts are already reflected in printed amounts. Do not add
     # them twice. Standalone adjustments are retained with their printed sign.
     # For mixed product categories an unallocated global tax/discount is held;
@@ -271,7 +271,7 @@ def card(record,current=None,*,categories):
     review_items=[e['item_id'] for e in record.get('review_evidence',{}).get('items',[]) if not e['shape_agrees'] or not e['category_agrees']]
     return {'identity':ident,'token':token,'rows':rows,'items':deepcopy(current['items']),
             'hard_blocked':bool(result['issues']),'state':result['status'],
-            **({'editable_items':True,'review_items':review_items} if 'review_evidence' in record else {})}
+            'editable_items':True,**({'review_items':review_items} if 'review_evidence' in record else {})}
 
 
 def snapshot(card,current):
