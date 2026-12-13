@@ -124,3 +124,54 @@ def test_financial_on_normal_parent_still_only_stages_unknown_and_never_override
         assert result['blocked']==1 and len(plan['native_questions'])==1
 
 
+
+
+@pytest.mark.parametrize('multipage',[False,True])
+def test_kind_closed_then_unknown_is_held_once_without_new_request_and_does_not_starve(monkeypatch,tmp_path,multipage):
+    from hashlib import sha256
+    from test_receipt_blocked_progress import prepared
+    from app.receipt_confirmation import review_id,INTAKE_CLOSED_NO_EFFECT_REASON,INTAKE_REHELD_REASON
+    from types import SimpleNamespace
+    runtime,_,ai,db,multi,single,_,download,privacy,run=prepared(monkeypatch,tmp_path)
+    multi['sha256Checksum']=sha256(b'synthetic two-page original').hexdigest()
+    if not multipage:multi['mimeType']='image/png'
+    source=dict(source_id=multi['id'],version=multi['version'],sha256=multi['sha256Checksum'],mime_type=multi['mimeType'])
+    key=review_id('intake',source);value=deepcopy(runtime.owner.store.value)
+    old=dict(kind='intake',source=source,folder_id=runtime.review.state['config']['folder_id'],status='closed_machine',
+        reason=INTAKE_CLOSED_NO_EFFECT_REASON,gate=dict(classification='sensitive_unknown',reason='insufficient_evidence',extraction='unknown'),inputs=['']*8)
+    value.setdefault('confirmation_items',{})[key]=deepcopy(old);runtime.owner.store.save(value)
+    before=deepcopy((runtime.owner.store.value,db.rows))
+    privacy.side_effect=lambda payload,*_:SimpleNamespace(classification='sensitive_unknown'if payload==b'synthetic two-page original'else'normal',gemini_allowed=payload!=b'synthetic two-page original')
+    result,plan=run(1)
+    assert result['blocked']==1 and plan['sources']==plan['multipage_sources']==[]
+    assert 'native_questions'not in plan
+    held=runtime.owner.store.value['confirmation_items'][key]
+    assert held['source']==old['source']and held['inputs']==old['inputs']and held['status']=='waiting'
+    assert held['reason']==INTAKE_REHELD_REASON
+    kept=deepcopy(runtime.owner.store.value);kept['confirmation_items'][key]=deepcopy(old)
+    assert kept==before[0]  # All UUIDs, completed requests and history unchanged.
+    result,plan=run(2)
+    assert [s['source_id']for s in plan['sources']]==[single['id']]
+    assert [c.args[0]for c in download.call_args_list]==[multi['id'],single['id']]
+    assert runtime.owner.store.value['confirmation_items'][key]==held
+    assert db.rows==before[1]and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_unknown_rehold_does_not_adopt_changed_source_or_old_input(monkeypatch,tmp_path):
+    from app.receipt_confirmation import ReceiptConfirmation,review_id,INTAKE_CLOSED_NO_EFFECT_REASON
+    from app.medical_receipt_privacy import classify_receipt_text
+    from test_receipt_scan_questions import rig
+    runtime,_,_,_,_,_,_,_,service,_=rig(monkeypatch)
+    source=dict(source_id='synthetic-closed-source',version='1',sha256='c'*64,mime_type='application/pdf')
+    key=review_id('intake',source);value=deepcopy(runtime.owner.store.value)
+    old=dict(kind='intake',source=source,folder_id='synthetic-folder',status='closed_machine',reason=INTAKE_CLOSED_NO_EFFECT_REASON,
+        gate=dict(classification='sensitive_unknown'),inputs=['']*8)
+    value.setdefault('confirmation_items',{})[key]=deepcopy(old);runtime.owner.store.save(value)
+    changed=dict(source,version='2')
+    assert not service.observe_intake_hold(changed,'synthetic-folder',classify_receipt_text(''))
+    assert service.items[key]==old
+    value=deepcopy(runtime.owner.store.value);value['confirmation_items'][key]['inputs'][0]='Retained input';runtime.owner.store.save(value)
+    before=deepcopy(runtime.owner.store.value)
+    assert not service.observe_intake_hold(source,'synthetic-folder',classify_receipt_text(''))
+    assert runtime.owner.store.value==before
+

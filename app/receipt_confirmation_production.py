@@ -308,6 +308,12 @@ def execute(env,apply,diagnostic=lambda _:None):
                 old_sources=[r.get('source',{}) for r in review.items.values()]
                 old_sources += [r['source'] for r in store.value.get('receipt_hosted_v1',{}).get('records',{}).values()]
                 if hosted_mode and any(s.get('source_id')==f['id'] or s.get('sha256')==source['sha256'] for s in old_sources):
+                    from .receipt_confirmation import closed_intake_metadata
+                    conflicts=[(k,x)for k,x in review.items.items()if x['source']['source_id']==f['id']or x['source']['sha256']==source['sha256']]
+                    owned_elsewhere=any(r['source']['source_id']==f['id']or r['source']['sha256']==source['sha256']for r in hosted_records.values())
+                    if conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)for k,x in conflicts):
+                        from .medical_receipt_privacy import classify_receipt_text
+                        review.observe_intake_hold(source,folder,classify_receipt_text(''))
                     counts['blocked']+=1;blocked_sources.add(f['id']);continue
                 intake_enabled=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
                 if not intake_enabled or not env.get('PDF_INTAKE_CONFIG_FILE_ID') or len(multipage_plans)>=MAX_FILES:
