@@ -49,13 +49,14 @@ def _receipt_suppression(raw):
                 raise ValueError()
             for item in only:
                 keys={'id','version','sha256Checksum','size','mimeType'}
-                if (type(item) is not dict or set(item) not in (keys,keys|{'expected_purchase'}) or
+                if (type(item) is not dict or set(item) not in (keys,keys|{'expected_purchase'},keys|{'processing_hold'}) or
                     any(type(item[k]) is not str for k in keys) or
                     not re.fullmatch(r'[A-Za-z0-9_-]{10,150}',item['id']) or
                     not re.fullmatch(r'[1-9][0-9]*',item['version']) or
                     not re.fullmatch(r'[a-f0-9]{64}',item['sha256Checksum']) or
                     not re.fullmatch(r'[1-9][0-9]*',item['size']) or not is_supported_receipt_mime(item['mimeType'])):
                     raise ValueError()
+                if 'processing_hold' in item and item['processing_hold']!='privacy_unknown':raise ValueError()
                 if 'expected_purchase' in item:
                     purchase=item['expected_purchase']
                     if (type(purchase) is not dict or set(purchase)!={'expense_id','amount'} or
@@ -85,9 +86,15 @@ def receipt_intake_exclusions(raw, *, files=None):
     return excluded
 
 
+def receipt_intake_metadata_hold(raw, source_id):
+    """Further restrict a pinned original to metadata-only UNKNOWN intake."""
+    _,only=_receipt_suppression(raw)
+    return next((item for item in only or [] if item['id']==source_id and item.get('processing_hold')=='privacy_unknown'),None)
+
+
 def receipt_intake_source_matches(raw, source):
     _,only=_receipt_suppression(raw)
-    return only is None or any(all(source.get(a)==item[b] for a,b in
+    return only is None or any('processing_hold' not in item and all(source.get(a)==item[b] for a,b in
         (('source_id','id'),('version','version'),('sha256','sha256Checksum'),('mime_type','mimeType'))) for item in only)
 
 
