@@ -242,7 +242,7 @@ def test_explicit_same_payment_uses_existing_link_planner_without_new_expense(mo
     assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('field',['owner','expense_amount','expense_id','receipt_owner','payment_import','payment_date','current_expense','input_date','input_merchant','input_payment'])
+@pytest.mark.parametrize('field',['owner','expense_amount','expense_id','receipt_owner','payment_import','payment_date','current_expense','input_date','input_merchant'])
 def test_same_payment_witness_never_bypasses_existing_payment_or_input_binding(monkeypatch,field):
     native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
     expense,payment=reviewed_payment(record,port,db);change=record['changes'][0]
@@ -259,9 +259,21 @@ def test_same_payment_witness_never_bypasses_existing_payment_or_input_binding(m
     row=deepcopy(change['before_ui']);row[81:96]=p.machine(entry);row[8]='register:'+entry['request_id']
     if field=='input_date':row[99]='2025-01-01'
     elif field=='input_merchant':row[100]='Another merchant'
-    elif field=='input_payment':row[103]='現金'
     before=deepcopy(db.rows)
     with pytest.raises((StateError,ValueError)):manual_plan(entry,p.validate_snapshot(p.snapshot_from_row(row,entry),entry),db,db)
+    assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('payment_label',['現金','Smart Code','不明'])
+def test_same_payment_witness_does_not_require_matching_receipt_payment_label(monkeypatch,payment_label):
+    native,record,args,port,db,parent,ai,calls,fault=rig(monkeypatch)
+    expense,payment=reviewed_payment(record,port,db);change=record['changes'][0]
+    entry=change['after_entry'];row=deepcopy(change['before_ui'])
+    row[81:96]=p.machine(entry);row[8]='register:'+entry['request_id'];row[103]=payment_label
+    before=deepcopy(db.rows)
+    result=manual_plan(entry,p.validate_snapshot(p.snapshot_from_row(row,entry),entry),db,db)
+    assert result['state']=='検証済み・未記帳' and not any(t=='支出明細' for t,r in result['native_plan'])
+    assert next(r for t,r in result['native_plan'] if t=='取込データ')[9]==expense[0]
     assert db.rows==before and db.calls==ai.analyze_receipt.call_count==0
 
 
