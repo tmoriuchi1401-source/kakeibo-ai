@@ -62,7 +62,7 @@ def test_retired_completion_configuration_cannot_write_or_replay(monkeypatch):
     with pytest.raises(StateError):preflight(native,dict(mode='restore',record=record,completion=completion))
     assert not hasattr(restoration,'complete_delivered')and not hasattr(restoration,'completion_preflight')
     assert (native.value,bridge.state,service.store.load(),db.data)==before
-    assert bridge.calls.count('restore_registration')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('historical_registration_fixture')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
 
 
 def test_archived_completion_keeps_existing_receipt_owner_readable(monkeypatch):
@@ -75,7 +75,7 @@ def test_archived_completion_keeps_existing_receipt_owner_readable(monkeypatch):
     assert ReceiptOwner(native).read()['financial_write_enabled']is False
     assert restoration.completion_record(native.value[restoration.HISTORY][digest(record)]['delivered_readback'])==record
     assert (native.value,bridge.state,service.store.load(),db.data)==before
-    assert bridge.calls.count('restore_registration')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('historical_registration_fixture')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
 
 
 @pytest.mark.parametrize('change',['phase','verified','row','delivered_row','packed','credential','failed_run'])
@@ -91,4 +91,4 @@ def test_archived_completion_fence_still_rejects_tampered_evidence(monkeypatch,c
     elif change=='credential':archive['delivered_readback']['peer_properties']['PRIVATE_TOKEN']='synthetic-forbidden'
     else:archive['delivered_readback']['failed_run_id']=''
     with pytest.raises(StateError):restoration.guard_history(root)
-    assert bridge.calls.count('restore_registration')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('historical_registration_fixture')==1 and not db.writes and accounting.calls==ai.analyze_receipt.call_count==0

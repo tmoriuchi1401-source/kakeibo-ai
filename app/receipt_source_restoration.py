@@ -105,7 +105,9 @@ def checked(record):
 
 def preflight(native,record):
     from .receipt_hosted import ReceiptOwner
-    checked(record);state=ReceiptOwner(native).read()
+    checked(record)
+    if record['registration'] is not None:raise StateError('receipt_registration_restoration_retired')
+    state=ReceiptOwner(native).read()
     require(state['financial_write_enabled'] is False and state['stopped'] is False
             and native.transport.binding.file_id==record['native_file_id']
             and sha256(native.payload).hexdigest()==record['before_native_sha256']
@@ -120,17 +122,6 @@ def preflight(native,record):
                 or known is not None and known['source']==source)
         value=identity.add_baseline(value,baseline)
     check_observations(value,record)
-    r=record['registration']
-    if r is not None:
-        require(identity.lookup(value,r['entry']['source']) is not None)
-        rid=r['entry']['request_id'];request=state['requests'].get(rid)
-        if r['entry']['schema']=='receipt-review-b1':
-            require(request is None and r['before_request'] is None and state['records'][r['entry']['source']['source_id']]['entry']==r['entry'])
-        else:
-            require(request==r['before_request'] and request['state']=='draft' and request['phase']=='intake'
-                    and request['entry_digest']==digest(r['entry']) and 'posting' not in request)
-        previous=[from_config(h['record_packed']) for h in value.get(HISTORY,{}).values()]
-        require(not any(p['registration']['entry']['request_id']==rid for p in previous if p['registration'] is not None))
     return value
 
 
@@ -189,37 +180,24 @@ def operate(native,record,*,guard,observe,inspect,port,apply):
         status=port.status()
         require(status.get('enabled') is True and status.get('stopped') is False and status.get('processing_count')==0
                 and status.get('source_identity')==identity.SCHEMA and
-                status.get('registration_root_digest')==record['before_receiver_root_digest'] and
-                (record['registration'] is None or status.get('registration_restoration')==SCHEMA))
+                status.get('registration_root_digest')==record['before_receiver_root_digest'])
         guard();require(native.transport.read()==native.payload and observe()==record['observations']);inspect()
     check();check()
     if not apply:return dict(found=len(record['baselines']),written=0,registrations=0,financial_write_count=0)
     value.setdefault(HISTORY,{})[key]=dict(phase='started',record_packed=packed(record))
-    native.save(value)  # The existing durable write/readback, before the RPC.
+    native.save(value)  # Preserve the existing durable baseline-adoption fence.
     guard();require(native.transport.read()==native.payload)
-    row=None
-    if record['registration'] is not None:
-        r=record['registration'];rid=r['entry']['request_id']
-        answer=port.restore_registration(key,record['native_file_id'],sha256(native.payload).hexdigest())
-        require(answer==dict(record_digest=key,request_id=rid,registered=True,financial_write_count=0,
-                            peer_properties_sha256=record['observations']['script_peer_sha256']))
-        actual=port.read(rid);require(actual['entry']==r['entry']);row=actual['row']
-        require(port.pending()==[rid] and port.status()['processing_count']==0)
-        require(row[:5]==[rid,r['entry']['case_id'],r['entry']['source']['source_id'],r['entry']['source']['version'],r['entry']['source']['sha256']]
-                and len(row)==10 and row[5]==json.dumps(r['snapshot'],sort_keys=True,separators=(',',':'),ensure_ascii=True)
-                and row[6]==digest(r['snapshot']) and row[7:9]==['受付済み',''])
     guard();actual=observe()
-    if row is None:require(actual==record['observations'])
-    # The Script independently verifies that only its one-shot fence property
-    # changed. Accounting, original identity, registry, UI inputs stay exact.
+    require(actual==record['observations'])
+    # Baseline-only adoption leaves the Script, accounting and UI exact.
     require({k:v for k,v in actual.items() if k!='script_peer_sha256'}==
             {k:v for k,v in record['observations'].items() if k!='script_peer_sha256'})
     require(native.value==value and native.transport.read()==native.payload)
-    result=deepcopy(value);result[HISTORY][key]=dict(phase='complete',record_packed=packed(record),verified=True,row_digest=digest(row) if row else None)
+    result=deepcopy(value);result[HISTORY][key]=dict(phase='complete',record_packed=packed(record),verified=True,row_digest=None)
     require({k:v for k,v in result.items() if k not in {HISTORY,identity.KEY}}==
             {k:v for k,v in before.items() if k not in {HISTORY,identity.KEY}})
     native.save(result);guard_history(native.value);guard()
-    return dict(found=len(record['baselines']),written=0,registrations=int(row is not None),financial_write_count=0)
+    return dict(found=len(record['baselines']),written=0,registrations=0,financial_write_count=0)
 
 
 def run_context(settings,native,record,*,authority,port,observer,apply):
@@ -228,10 +206,6 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
     from .receipt_parent_recovery import financial_observation
     from .receipt_review_column_cutover import read_grid
     reader=read_only_drive_service();sheets=read_only_sheets_service()
-    r=record['registration'];registry=None
-    if r is not None and r['entry'].get('kind')=='pdf_accounting':
-        from .receipt_pdf_review import open_reviews
-        registry=open_reviews(authority.env,settings).store
     def sources():
         result={}
         baselines=source_baselines(native.value,record)
@@ -249,30 +223,11 @@ def run_context(settings,native,record,*,authority,port,observer,apply):
     def observe():
         financial=financial_observation(settings,sheets)
         book=observer.book_metadata();grid=read_grid(observer)
-        catalog=catalog_observation(observer.catalog(),r['entry']['request_id'] if r else None)
+        catalog=catalog_observation(observer.catalog())
         return dict(financial,ui_sha256=digest(dict(grid=stable_ui(grid),catalog=catalog)),
             other_sheets_sha256=digest([s for s in book['sheets'] if s['properties']['title']!='確認']),
             originals_sha256=digest(sources()),script_peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'],
-            registry_sha256=digest(registry.load()) if registry else digest(None))
+            registry_sha256=digest(None))
     def inspect():
         require(port.pending()==[] and port.status()['processing_count']==0)
-        if r is None:return
-        entry=r['entry'];rid=entry['request_id'];status=port.registration_status(rid)
-        require(status['target_request_count']==0 and status['registration_enabled'] is True and status['backend_enabled'] is True and status['stopped'] is False
-                and port.lookup_case(entry['case_id'],rid)==entry)
-        if registry:
-            from .receipt_purpose_owner import observe_pdf
-            require(observe_pdf(registry,'pdf_accounting',entry['native_ref']['key'])==json.loads(entry['native_snapshot_json']))
-            matches=[u for page in registry.load()['pages'].values() for key,u in page['units'].items() if key==entry['native_ref']['key']]
-            require(len(matches)==1 and matches[0].get('intent') is None and matches[0].get('posting_authority') is None and matches[0]['status']!='imported')
-            from .pdf_intake_runner import ledger_source_id
-            sid=ledger_source_id(entry['native_ref']['key'])
-        else:sid=entry['source']['source_id']
-        financial=financial_observation(settings,sheets)
-        require(financial=={k:record['observations'][k] for k in ('financial_sha256','financial_metadata_sha256')})
-        from .sheets import SheetsDB
-        db=SheetsDB(settings.spreadsheet_id,service=sheets,read_retry_attempts=1)
-        ids={sid,'receipt:'+sid,'R-'+sid}
-        for title in ('レシート','支出明細','取込データ'):
-            require(not any(any(type(v) is str and v in ids for v in row) for row in db.get_raw("'"+title+"'!A:Z")))
     return operate(native,record,guard=authority.check,observe=observe,inspect=inspect,port=port,apply=apply)

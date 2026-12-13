@@ -43,13 +43,38 @@ def _amount(text, label):
 
 def voucher_kind(text):
     normalized = _text(text)
-    if re.search(r'(ポイント獲得|獲得ポイント|累計ポイント)', normalized) and not re.search(
-            r'(ポイント利用|ポイントお買物券|ポイント券|お買物券)', normalized):
-        return 'none'
+    # A future-action advertisement is not a redeemed monetary instrument.
+    # Strip this complete line only; never erase a priced/use/tender line.
+    normalized = re.sub(r'(?im)^\s*(?:検索して\s*)?クーポンをGETしよう[!。 \t]*$', '', normalized)
     if re.search(r'(ポイント利用|ポイントお買物券|ポイント券|お買物券|商品券|ギフト券|クーポン)', normalized):
         # Product wording alone cannot establish a monetary instrument's origin.
         return 'unresolved'
     return 'none'
+
+
+COUPON_ADVERTISEMENT_NOTE = '原本の券利用：なし（広告のみ）'
+
+
+def confirmed_advertisement(record, current, *, confirmed):
+    """A registered full-item confirmation, never a bare memo or AI decision.
+
+    Only unchanged positive product/tax amounts may resolve this false gate.
+    Existing voucher/tender signals, edits and unbalanced totals stay held.
+    """
+    original = record['legacy']['parsed']
+    if (not confirmed or 'review_evidence' not in record or current['action'] != '記帳する'
+            or current.get('structure_confirmation') != '確認済み'
+            or current['memo'].splitlines().count(COUPON_ADVERTISEMENT_NOTE) != 1
+            or voucher_kind('\n'.join(v for v in current['memo'].splitlines() if v != COUPON_ADVERTISEMENT_NOTE)) != 'none'
+            or original['transaction_kind'] != 'purchase'
+            or any(voucher_kind(v) != 'none' for v in [original['payment_method'], original['note'],
+                *(i['name'] for i in original['items'])])):
+        return False
+    return (len(current['items']) == len(record['items'])
+        and all(i['kind'] in {'product', 'tax'} and i['amount'] >= 0
+            and (i['name'], i['amount']) == (old['name'], old['amount'])
+            for i, old in zip(current['items'], record['items']))
+        and sum(i['amount'] for i in current['items']) == current['amount'] == original['total'])
 
 
 def settlement_issues(text):
