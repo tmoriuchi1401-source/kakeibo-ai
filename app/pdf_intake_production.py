@@ -84,6 +84,8 @@ def open_ownership_registry(env,settings):
 
 class Context:
     def __init__(self,env,settings,db,*,writable,remote_proof=True):
+        from .receipt_inbox_confirmation import configuration
+        self.inbox_confirmation=configuration(env)
         from .settings import service_account_source
         path,info=service_account_source();self.info=info or json.loads(Path(path).read_bytes())
         config,self.reader=_registry_config(env,settings,self.info)
@@ -263,7 +265,9 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 counts['deferred']=counts.get('deferred',0)+1;continue
             try:
                 if new_analysis:analyzed+=1
-                result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
+                from .receipt_inbox_confirmation import scope as inbox_scope
+                with inbox_scope(getattr(context,'inbox_confirmation',None),source,raw):
+                    result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
                 for code,value in result.get('hold_counts',{}).items():counts[code]=counts.get(code,0)+value
                 if not context.store.load()['pages'][key]['units']:
                     counts['needs_review']+=1
