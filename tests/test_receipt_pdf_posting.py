@@ -45,11 +45,10 @@ def prepared(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
                 register=lambda:bridge.register_case(entry,requested,items),separate=recovery=='separate',numeric=numeric,
                 fault='lost' if recovery=='delivered' else None)
         if recovery=='delivered':
-            from app.receipt_source_restoration import complete_delivered
-            from test_receipt_source_delivered_completion import completion_for,checks
+            from test_receipt_source_delivered_completion import completion_for,historical_completed
             with pytest.raises(TimeoutError):recover()
             record=bridge.restoration_record;c=completion_for(runtime.owner.store,bridge,record)
-            complete_delivered(runtime.owner.store,c,**checks(bridge,record,c),apply=True)
+            historical_completed(runtime.owner.store,record,c)
         else:recover()
     else:bridge.register_case(entry,requested,items)
     # Synthetic Sheets has no calculation engine. Retain actual formula cells;
