@@ -213,13 +213,12 @@ class PageIntake:
             return {'status':record['status'],'units':len(record['units'])}
         from .pdf_analysis_outcomes import due,finish
         if not due(record,self.analysis_clock()):return {'status':record['status'],'units':0}
-        # Reuse the existing Google CAS registry as the pre-AI fence. A lost
-        # response or runner death must not repeat a native page analysis.
-        latest=self.store.load()
-        if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_before_analysis')
-        record['status']='analysis_started'
-        latest['pages'][key]=deepcopy(record);latest['generation']+=1;self.store.save(latest)
+        # Reserve only after rendering and exact-payload local gates succeed.
+        # Local OCR/render failures before the first send cannot create an
+        # unknown external request. The CAS fence still precedes every wire call.
+        reserved=False
         def permission(p,png):
+            nonlocal reserved
             # Our own durable AI reservation is expected now. Every OTHER
             # page and every original privacy observation must remain safe.
             current=self.store.load();own=current['pages'][key]
@@ -227,8 +226,15 @@ class PageIntake:
             whole_source_ai(self.store,p.model_dump(),reservation=(key,record))
             if source_guard is not None:source_guard(p.model_dump())
             self.gate().authorize(p.model_dump())
-            return authorize_payload(p,png,current_page=lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),
-                                     load_source=self.source,load_grant=self.grant)
+            proof=authorize_payload(p,png,current_page=lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),
+                                    load_source=self.source,load_grant=self.grant)
+            if not reserved:
+                latest=self.store.load()
+                if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_before_analysis')
+                record['status']='analysis_started'
+                latest['pages'][key]=deepcopy(record);latest['generation']+=1;self.store.save(latest)
+                reserved=True
+            return proof
         analyzer=self.analyzer_factory(permission)
         runner=ReadonlyPageReceipts(lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),self.source,
                                    self.grant,analyzer,self.db.categories(),completion_drafts=True)
@@ -242,6 +248,7 @@ class PageIntake:
                 latest['pages'][key]=completed;latest['generation']+=1;self.store.save(latest)
             return {'status':report['status'],'units':0,'hold_counts':pdf_hold_counts(report)}
         latest=self.store.load()
+        if not reserved:raise StateError('pdf_intake_missing_analysis_reservation')
         if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
         candidates={}
         for draft,item_record in zip(report['completion_drafts'],report['item_records']):

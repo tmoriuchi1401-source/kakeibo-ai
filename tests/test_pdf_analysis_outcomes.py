@@ -14,9 +14,13 @@ def setup(monkeypatch,report):
     store=RegistryStore(Memory(),'anchor');first=page(classification='normal')
     keys=[store.register(page(n,classification='normal'))for n in range(1,first['source']['page_count']+1)]
     now=[10000];calls=[]
-    runner=PageIntake(store,lambda _:RAW,DB(),None,lambda _:None,analysis_clock=lambda:now[0])
+    runner=PageIntake(store,lambda _:RAW,DB(),None,lambda permission:SimpleNamespace(permission=permission),analysis_clock=lambda:now[0])
     runner.gate=lambda:SimpleNamespace(authorize=lambda *_:None)
-    def run(*args,**kwargs):
+    monkeypatch.setattr('app.page_receipt_ai.authorize_payload',lambda *a,**k:{'payload_sha256':'synthetic'})
+    def run(readonly,*args,**kwargs):
+        from app.page_receipt_model import PageUnit
+        assert store.load()['pages'][keys[0]]['status']!='analysis_started'
+        readonly.analyzer.permission(PageUnit.model_validate(first),b'synthetic')
         assert store.load()['pages'][keys[0]]['status']=='analysis_started'
         calls.append(1);return deepcopy(report)
     monkeypatch.setattr('app.page_receipt_readonly.ReadonlyPageReceipts.run',run)
@@ -32,9 +36,11 @@ def error(cause):
     return r
 
 
-@pytest.mark.parametrize('cause',['schema','segmentation'])
+@pytest.mark.parametrize('cause',['schema','segmentation','invalid_json','adapter_response'])
 def test_completed_rejection_keeps_exact_reservation_without_unknown_or_replay(monkeypatch,cause):
-    runner,keys,now,calls=setup(monkeypatch,error(cause));before=deepcopy(runner.store.load())
+    report=error('schema'if cause in {'invalid_json','adapter_response'}else cause)
+    if cause in {'invalid_json','adapter_response'}:report['analysis_diagnostic']['failure_kind']='response_processing'if cause=='invalid_json'else'adapter_contract'
+    runner,keys,now,calls=setup(monkeypatch,report);before=deepcopy(runner.store.load())
     runner.analyze(keys[0]);after=runner.store.load();record=after['pages'][keys[0]]
     assert record['status']=='analysis_review'and not record['analysis']and not record['units']
     reserved=deepcopy(before['pages'][keys[0]]);reserved['status']='analysis_started'
@@ -63,6 +69,22 @@ def test_unknown_delivery_keeps_original_fence_and_blocks_other_page(monkeypatch
     with pytest.raises(StateError):runner.analyze(keys[0])
     with pytest.raises(StateError):whole_source_ai(runner.store,state['pages'][keys[1]]['page'])
     assert runner.store.load()==state and len(calls)==1 and runner.db.writes==[]
+
+
+@pytest.mark.parametrize('stage',['render_failed','ocr_blocked'])
+def test_local_preflight_failure_before_send_never_creates_unknown_reservation(monkeypatch,stage):
+    runner,keys,now,calls=setup(monkeypatch,{})
+    before=deepcopy(runner.store.load())
+    if stage=='ocr_blocked':monkeypatch.setattr('app.page_receipt_ai.authorize_payload',lambda *a,**k:(_ for _ in ()).throw(StateError('synthetic_ocr_incomplete')))
+    def local_failure(readonly,*a,**k):
+        # Actual source/render/privacy work precedes analyzer.permission.
+        if stage=='ocr_blocked':
+            from app.page_receipt_model import PageUnit
+            with pytest.raises(StateError):readonly.analyzer.permission(PageUnit.model_validate(before['pages'][keys[0]]['page']),b'synthetic')
+        return dict(status='privacy_blocked',gemini_calls=0,gemini_responses=0,reason=stage)
+    monkeypatch.setattr('app.page_receipt_readonly.ReadonlyPageReceipts.run',local_failure)
+    runner.analyze(keys[0]);runner.analyze(keys[0])
+    assert runner.store.load()==before and calls==[]and runner.db.writes==[]
 
 
 def test_plain_embedded_text_is_not_positive_sensitive_evidence():

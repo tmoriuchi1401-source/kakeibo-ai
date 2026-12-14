@@ -27,7 +27,7 @@ def completed_failure(report):
     if (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')=='gemini_api'
             and diagnostic.get('failure_stage')=='api' and diagnostic.get('http_status')==503):
         return 'api_503'
-    if (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')=='response_schema'
+    if (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')in {'response_schema','response_processing','adapter_contract'}
             and diagnostic.get('failure_stage')=='response_schema' and report.get('gemini_responses',0)>=1):
         return 'response_schema'
     if report.get('status')=='receipt_segmentation_review' and report.get('gemini_responses')==2:

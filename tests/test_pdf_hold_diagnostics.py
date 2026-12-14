@@ -37,9 +37,16 @@ def test_actual_runner_to_parent_preserves_only_safe_counts_and_unknown_fence(mo
         analysis_diagnostic=dict(failure_stage='api',failure_kind='gemini_api',http_status=400,
             api_reason_labels=['invalid_request','PRIVATE','response_format','response_format'],message='PRIVATE'))
     run=Mock(return_value=report)
-    monkeypatch.setattr('app.page_receipt_readonly.ReadonlyPageReceipts',lambda *a,**k:SimpleNamespace(run=run))
-    factory=Mock(return_value=SimpleNamespace())
+    def readonly(load_page,load_source,load_grant,analyzer,*a,**k):
+        def request(*a,**k):
+            if calls:analyzer.permission(PageUnit.model_validate(page),b'synthetic')
+            return run(*a,**k)
+        return SimpleNamespace(run=request)
+    monkeypatch.setattr('app.page_receipt_readonly.ReadonlyPageReceipts',readonly)
+    monkeypatch.setattr('app.page_receipt_ai.authorize_payload',lambda *a,**k:{'payload_sha256':'synthetic'})
+    factory=Mock(side_effect=lambda permission:SimpleNamespace(permission=permission))
     runner=PageIntake(store,lambda _:RAW,db,SimpleNamespace(verify=Mock(side_effect=AssertionError('no proof issuer'))),factory)
+    runner.gate=lambda:SimpleNamespace(authorize=lambda *_:None)
     projection=SimpleNamespace(pending=Mock())
     monkeypatch.setattr(production,'Projection',lambda _:projection)
     monkeypatch.setattr(production,'page_count',lambda _:1)
@@ -54,9 +61,10 @@ def test_actual_runner_to_parent_preserves_only_safe_counts_and_unknown_fence(mo
     assert counts['pdf_reason_invalid_request']==counts['pdf_reason_response_format']==1
     assert 'PRIVATE'not in json.dumps(summary) and db.writes==[]
     after=store.load();expected_state=deepcopy(before)
-    expected_state['generation']+=1;expected_state['pages'][key]['status']='analysis_started'
+    if calls:expected_state['generation']+=1;expected_state['pages'][key]['status']='analysis_started'
     assert after==expected_state and after['pages'][key]['analysis']==before['pages'][key]['analysis']=={} and after['pages'][key]['units']=={}
-    with pytest.raises(StateError,match='analysis_unknown_no_retry'):runner.analyze(key)
+    if calls:
+        with pytest.raises(StateError,match='analysis_unknown_no_retry'):runner.analyze(key)
     assert run.call_count==factory.call_count==1 and db.writes==[]
     projection.pending.assert_called_once_with(key)
 
