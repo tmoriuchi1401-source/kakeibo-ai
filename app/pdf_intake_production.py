@@ -125,7 +125,7 @@ class Context:
             from .gemini_ai import GeminiAI
             from .page_receipt_ai import GeminiPageReceipts
             ai=GeminiAI(settings.gemini_api_key,settings.normal_receipt_gemini_model,request_attempts=1)
-            return GeminiPageReceipts(ai.client,ai.model,permission)
+            return GeminiPageReceipts(ai.client,ai.model,permission,retry_reads=True)
         from .utils import now_jst_string
         return PageIntake(self.store,self.source,self.db,self.proof,analyzer,clock=now_jst_string,unit_limit=3)
 
@@ -225,7 +225,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
     if len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
     sources={p['source_id'] for p in plans}
     held_sources={r['page']['source']['source_file_id'] for r in context.store.load()['pages'].values()if r['status']=='analysis_started'}
-    from .pdf_analysis_outcomes import due
+    from .pdf_analysis_outcomes import due,circuit_open
     pending=[key for key,r in context.store.load()['pages'].items()
              if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
@@ -267,6 +267,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
             if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
             if (monotonic()-started>=PROCESS_BUDGET_SECONDS
+                    or new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
                     or new_analysis and key not in selected
                     or new_analysis and analyzed>=MAX_NEW_PAGE_ANALYSES
                     or new_analysis and runner.written>=runner.unit_limit):

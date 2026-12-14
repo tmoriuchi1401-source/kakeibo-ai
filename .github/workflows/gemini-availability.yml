@@ -7,6 +7,14 @@ on:
         description: Validate the actual normal receipt page grammar with fixed synthetic data
         type: boolean
         default: false
+      normal_pdf:
+        description: Fixed fabricated two-page PDF through ordinary intake with memory state and financial writes forbidden
+        type: boolean
+        default: false
+      compare_connections:
+        description: Compare the same fixed synthetic page through Interactions and generateContent, without production fallback
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +32,7 @@ jobs:
       vars.KAKEIBO_PRODUCTION_ENABLED == 'true' &&
       github.sha == vars.KAKEIBO_VALIDATED_MAIN_SHA
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,8 +40,15 @@ jobs:
           python-version: '3.12'
       - name: Install fixed diagnostic dependencies
         run: python -m pip install -r requirements.txt
+      - name: Install local PDF privacy OCR without production credentials
+        if: inputs.normal_pdf
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-jpn
       - name: Compare fixed synthetic text and image requests
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PROBE_NORMAL_PAGE: ${{ inputs.normal_page }}
+          PROBE_NORMAL_PDF: ${{ inputs.normal_pdf }}
+          PROBE_CONNECTIONS: ${{ inputs.compare_connections }}
         run: python -m app.gemini_probe
