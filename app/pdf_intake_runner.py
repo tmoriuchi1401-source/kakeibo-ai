@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
+from time import time
 
 from .drive_run_state import StateError
 from .pdf_intake_authority import AuthorityAdapter, digest, page_key, review_identity, binding
@@ -161,9 +162,10 @@ class ScopedWriter(PlanningDB):
 
 
 class PageIntake:
-    def __init__(self,store,source,db,proof_client,analyzer_factory,*,clock=None,unit_limit=3):
+    def __init__(self,store,source,db,proof_client,analyzer_factory,*,clock=None,unit_limit=3,analysis_clock=None):
         self.store,self.source,self.db,self.proof_client,self.analyzer_factory=store,source,db,proof_client,analyzer_factory
         self.clock=clock or (lambda:datetime.now(timezone.utc).isoformat(timespec='seconds'))
+        self.analysis_clock=analysis_clock or (lambda:int(time()))
         if type(unit_limit) is not int or not 1<=unit_limit<=10:raise StateError('pdf_intake_unit_limit_invalid')
         self.unit_limit,self.written=unit_limit,0
 
@@ -209,6 +211,8 @@ class PageIntake:
         if record['analysis']:
             # Keep approved human values and frozen identities; no silent reanalysis.
             return {'status':record['status'],'units':len(record['units'])}
+        from .pdf_analysis_outcomes import due,finish
+        if not due(record,self.analysis_clock()):return {'status':record['status'],'units':0}
         # Reuse the existing Google CAS registry as the pre-AI fence. A lost
         # response or runner death must not repeat a native page analysis.
         latest=self.store.load()
@@ -231,6 +235,11 @@ class PageIntake:
         report=runner.run(page['source']['source_file_id'],page['page_number'])
         if report['status'] not in {'would_import','would_need_review'}:
             from .receipt_execution_diagnostics import pdf_hold_counts
+            completed=finish(record,report,self.analysis_clock())
+            if completed is not None:
+                latest=self.store.load()
+                if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
+                latest['pages'][key]=completed;latest['generation']+=1;self.store.save(latest)
             return {'status':report['status'],'units':0,'hold_counts':pdf_hold_counts(report)}
         latest=self.store.load()
         if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')

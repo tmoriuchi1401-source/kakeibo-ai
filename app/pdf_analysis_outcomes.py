@@ -1,0 +1,114 @@
+"""Completed analysis rejection is distinct from unknown request delivery.
+
+Only a returned, typed failure can finish an AI reservation. Never infer a
+failure from age, a timeout, missing data, job completion or a retry count.
+The exact reservation and prior history remain reconstructable.
+"""
+from copy import deepcopy
+from .drive_run_state import StateError
+from .page_receipt_model import digest
+
+KEY='analysis_outcomes'
+MAX_ATTEMPTS=2
+RETRY_DELAY=3600
+CAUSES={'api_503','response_schema','segmentation_review'}
+REASONS={'separation_incomplete','mixed_page_kind','cross_page_continuation','receipt_count_changed',
+    'item_positions_missing','item_outside_receipt','receipt_bbox_overlap','item_shared_between_receipts',
+    'receipt_positions_changed','duplicate_receipt_result','item_ownership_changed','saved_segmentation_changed','posted_result_changed'}
+ERROR_TYPES={'missing','int_type','int_parsing','float_type','literal_error','string_type','list_type','bool_type',
+    'value_error','less_than_equal','greater_than_equal','too_long','too_short','extra_forbidden','finite_number','json_invalid','validation_error'}
+FIELDS={'receipts','receipt','bbox','item_boxes','left','top','right','bottom','date','total','merchant',
+    'payment_method','items','name','quantity','amount','major_category','minor_category','note','confidence',
+    'transaction_kind','separation_complete','mixed_page_kind_suspected','cross_page_continuation_suspected','field'}
+
+
+def completed_failure(report):
+    diagnostic=report.get('analysis_diagnostic')or{}
+    if (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')=='gemini_api'
+            and diagnostic.get('failure_stage')=='api' and diagnostic.get('http_status')==503):
+        return 'api_503'
+    if (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')=='response_schema'
+            and diagnostic.get('failure_stage')=='response_schema' and report.get('gemini_responses',0)>=1):
+        return 'response_schema'
+    if report.get('status')=='receipt_segmentation_review' and report.get('gemini_responses')==2:
+        return 'segmentation_review'
+    return None
+
+
+def due(record,now):
+    if record['status']=='analysis_started':return False
+    if record['status']=='analysis_review':return False
+    if record['status']!='analysis_failed':return True
+    history=record.get(KEY,[])
+    return bool(history and history[-1]['cause']=='api_503' and len(history)<MAX_ATTEMPTS
+                and now>=history[-1]['retry_after'])
+
+
+def finish(record,report,now,*,provenance=None):
+    cause=completed_failure(report)
+    if cause is None:return None
+    result=finish_known(record,cause,now,calls=report.get('gemini_calls',0),
+        responses=report.get('gemini_responses',0),provenance=provenance)
+    reasons=report.get('reason_codes',[])
+    details={}
+    if type(reasons)is list:details['reason_codes']=[r for r in reasons[:16]if type(r)is str and r in REASONS]
+    schemas=(report.get('analysis_diagnostic')or{}).get('schema_issues',[])
+    if type(schemas)is list:
+        details['schema_issues']=[dict(type=e.get('type')if e.get('type')in ERROR_TYPES else'validation_error',
+            path=[p if type(p)is int and 0<=p<=300 or type(p)is str and p in FIELDS else'field'for p in e.get('path',[])[:16]])
+            for e in schemas[:8]if type(e)is dict and type(e.get('path',[]))is list]
+    if any(details.values()):result[KEY][-1]['diagnostics']=details
+    return result
+
+
+def finish_known(record,cause,now,*,calls=None,responses=None,provenance=None):
+    if cause not in CAUSES:raise StateError('pdf_analysis_outcome_changed')
+    if (record['status']!='analysis_started' or record['analysis'] or record['units']
+            or type(now)is not int or now<=0):raise StateError('pdf_analysis_outcome_changed')
+    previous=deepcopy(record.get(KEY,[]))
+    reserved={k:deepcopy(v)for k,v in record.items()if k!=KEY}
+    evidence=dict(cause=cause,finished_at=now,retry_after=now+RETRY_DELAY if cause=='api_503'else 0,
+        reservation=reserved,reservation_digest=digest(record),previous_history_digest=digest(previous),
+        calls=calls,responses=responses)
+    if provenance is not None:evidence['provenance']=deepcopy(provenance)
+    result=deepcopy(record);result[KEY]=previous+[evidence]
+    result['status']='analysis_failed' if cause=='api_503'else'analysis_review'
+    return result
+
+
+def validate(record):
+    history=record.get(KEY,[])
+    if type(history)is not list or len(history)>MAX_ATTEMPTS:raise ValueError()
+    previous=[]
+    for e in history:
+        if (type(e)is not dict or set(e)-{'provenance','diagnostics'}!={'cause','finished_at','retry_after','reservation','reservation_digest',
+                'previous_history_digest','calls','responses'} or e['cause']not in CAUSES
+                or type(e['finished_at'])is not int or e['finished_at']<=0
+                or type(e['retry_after'])is not int or e['retry_after']!=(e['finished_at']+RETRY_DELAY if e['cause']=='api_503'else 0)
+                or not (e['calls']is None and e['responses']is None and 'provenance'in e
+                    or type(e['calls'])is int and 1<=e['calls']<=2
+                    and type(e['responses'])is int and 0<=e['responses']<=e['calls'])):raise ValueError()
+        if 'provenance'in e:
+            import re
+            p=e['provenance']
+            if (type(p)is not dict or set(p)!={'run_id','sha','evidence_digest'}or type(p['run_id'])is not int or p['run_id']<=0
+                    or not re.fullmatch('[a-f0-9]{40}',p['sha'])or not re.fullmatch('[a-f0-9]{64}',p['evidence_digest'])):raise ValueError()
+        if 'diagnostics'in e:
+            d=e['diagnostics']
+            if type(d)is not dict or set(d)-{'reason_codes','schema_issues'}:raise ValueError()
+            reasons=d.get('reason_codes',[]);schemas=d.get('schema_issues',[])
+            if type(reasons)is not list or len(reasons)>16 or any(r not in REASONS for r in reasons):raise ValueError()
+            if type(schemas)is not list or len(schemas)>8:raise ValueError()
+            for issue in schemas:
+                if (type(issue)is not dict or set(issue)!={'type','path'}or issue['type']not in ERROR_TYPES
+                    or type(issue['path'])is not list or len(issue['path'])>16
+                    or any(not(type(p)is int and 0<=p<=300 or type(p)is str and p in FIELDS)for p in issue['path'])):raise ValueError()
+        reserved=e['reservation']
+        if (type(reserved)is not dict or set(reserved)!={'page','status','authority','units','analysis'}
+                or any(reserved['page'][k]!=record['page'][k]for k in ('source','page_number','stable_page_identity'))
+                or reserved['status']!='analysis_started' or reserved['units']or reserved['analysis']):raise ValueError()
+        reconstruct=deepcopy(reserved)
+        if previous:reconstruct[KEY]=deepcopy(previous)
+        if digest(reconstruct)!=e['reservation_digest']or digest(previous)!=e['previous_history_digest']:raise ValueError()
+        previous.append(e)
+    if record['status']in {'analysis_failed','analysis_review'}and not history:raise ValueError()

@@ -33,7 +33,7 @@ def validate(value, anchor):
                 or len(canonical(value)) > MAX_BYTES):
             raise ValueError()
         for key, record in value['pages'].items():
-            if (set(record) != {'page', 'status', 'authority', 'units', 'analysis'}
+            if (set(record)-{'analysis_outcomes'} != {'page', 'status', 'authority', 'units', 'analysis'}
                     or page_key(record['page']) != key
                     or not isinstance(record['status'], str) or len(record['status']) > 80
                     or not isinstance(record['units'], dict) or len(record['units']) > 20
@@ -42,6 +42,8 @@ def validate(value, anchor):
                     or not isinstance(record['analysis'], dict)
                     or set(record['analysis']) - {'manifest', 'drafts', 'payload_hash', 'analyzed_at', 'expires_at'}):
                 raise ValueError()
+            from .pdf_analysis_outcomes import validate as validate_outcomes
+            validate_outcomes(record)
             for uid, unit in record['units'].items():
                 if (not uid.startswith('page-receipt-v1:') or len(uid) != 80
                         or set(unit) != {'status', 'candidate', 'posting_authority', 'intent', 'readback'}

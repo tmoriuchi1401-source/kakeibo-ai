@@ -84,19 +84,27 @@ def complete_pdf_privacy(source,records):
         return False
     return True
 
-def resumable_pdf(config,source,registry,root=None):
+def resumable_pdf(config,source,registry,root=None,*,normal_automation=False,categories=None):
     """Keep completed/UI-owned PDFs out; UNKNOWN permits saved results only."""
-    if match(config,source) is None:return False
+    if match(config,source) is None and not normal_automation:return False
     records=[r for r in registry['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
+    if normal_automation and (source.get('mime_type')!='application/pdf' or
+            not records or records[0]['page']['source']['page_count']<2):return False
     if not complete_pdf_privacy(source,records):return False
     from .pdf_intake_registry import TERMINAL
     reviewed={r.get('native_ref',{}).get('key') for r in (root or {}).get('receipt_hosted_v1',{}).get('requests',{}).values() if r}
     if any(u.get('intent') is not None and u['intent'].get('status')!='complete'
            for r in records for u in r['units'].values()):return False
     unknown=any(r['status']=='analysis_started'for r in records)
-    return (not unknown and any(r['status'] not in TERMINAL and not r['analysis'] and not r['units'] for r in records)
+    from .pdf_analysis_outcomes import due
+    from time import time
+    def ready(u):
+        if categories is None:return not normal_automation
+        from .receipt_item_review import evaluate,fields
+        return evaluate(u['candidate']['record'],fields(u['candidate']['record']),categories)['status']=='ready_to_confirm'
+    return (not unknown and any(r['status'] not in TERMINAL and not r['analysis'] and not r['units'] and due(r,int(time())) for r in records)
         or any(u['status'] not in TERMINAL and u.get('intent') is None and uid not in reviewed
-               and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')
+               and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')and ready(u)
                for r in records for uid,u in r['units'].items()))
 
 @contextmanager
@@ -137,6 +145,10 @@ def insufficient_only(content,mime,text):
 
 def embedded_kind(decision,text):
     # Missing receipt vocabulary in PDF text is not positive sensitive evidence.
+    # Embedded text is only a restriction. Fresh, complete rendered-page OCR
+    # must still independently establish normal privacy before any AI send.
+    if decision.classification=='sensitive_unknown' and decision.reason_code in {'insufficient_evidence','empty_text'}:
+        return None
     if (_bound.get() is not None and decision.classification=='sensitive_unknown'
             and decision.reason_code in {'insufficient_evidence','empty_text','sensitive_signal_insufficient'}
             and (not text.strip() or text_safe(text))):return None

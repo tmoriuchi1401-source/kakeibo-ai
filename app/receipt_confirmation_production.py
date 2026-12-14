@@ -262,7 +262,8 @@ def execute(env,apply,diagnostic=lambda _:None):
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
         and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
     owned=[]
-    if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID') and env.get('PDF_INTAKE_AUTOMATION_ENABLED')!='true':
+    pdf_automatic=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
+    if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
         from .pdf_intake_production import open_ownership_registry
         ownership=open_ownership_registry(env,settings).load()
         owned=[p['page']['source'] for p in ownership['pages'].values()]
@@ -270,7 +271,8 @@ def execute(env,apply,diagnostic=lambda _:None):
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
             f.get('sha256Checksum')==s['source_content_hash'] for s in owned)
             and not resumable_pdf(inbox_confirmation,dict(source_id=f['id'],version=f.get('version'),
-                sha256=f.get('sha256Checksum'),mime_type=f['mimeType']),ownership,store.value))
+                sha256=f.get('sha256Checksum'),mime_type=f['mimeType']),ownership,store.value,
+                normal_automation=pdf_automatic,categories=db.categories() if pdf_automatic else None))
     excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}
@@ -304,7 +306,7 @@ def execute(env,apply,diagnostic=lambda _:None):
         source['sha256']=sha256(payload).hexdigest()
         receipt_intake_check_bytes(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),source,payload)
         if any(source['sha256']==s['source_content_hash'] and
-               (inbox_match(inbox_confirmation,source) is None or s['source_file_id']!=f['id']) for s in owned):
+               ((not pdf_automatic and inbox_match(inbox_confirmation,source) is None) or s['source_file_id']!=f['id']) for s in owned):
             raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
         if f['mimeType']=='application/pdf':
             from .pdf_intake_production import page_count,Context,MAX_FILES
@@ -324,7 +326,7 @@ def execute(env,apply,diagnostic=lambda _:None):
                     owned_elsewhere=any(r['source']['source_id']==f['id']or r['source']['sha256']==source['sha256']for r in hosted_records.values())
                     closed_only=(conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)
                         or metadata_history(k,x,source,inbox_confirmation)for k,x in conflicts))
-                    if closed_only and inbox_match(inbox_confirmation,source) is not None:
+                    if closed_only and (pdf_automatic or inbox_match(inbox_confirmation,source) is not None):
                         pass  # Exact current-inbox answer; normal PDF privacy/Unit checks follow.
                     elif closed_only:
                         from .medical_receipt_privacy import classify_receipt_text

@@ -1,4 +1,4 @@
-google-genai>=1.0.0
+google-genai==2.24.0
 # The production error mapper directly supports classic httpx exceptions;
 # current GenAI releases may depend on httpx2 instead.
 httpx==0.28.1

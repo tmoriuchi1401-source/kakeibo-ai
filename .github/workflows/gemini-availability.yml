@@ -2,6 +2,11 @@ name: Gemini synthetic availability
 
 on:
   workflow_dispatch:
+    inputs:
+      normal_page:
+        description: Validate the actual normal receipt page grammar with fixed synthetic data
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,4 +35,5 @@ jobs:
       - name: Compare fixed synthetic text and image requests
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROBE_NORMAL_PAGE: ${{ inputs.normal_page }}
         run: python -m app.gemini_probe

@@ -38,7 +38,10 @@ The owner has accepted the existing GitHub Cloud normal receipt path and issued
 comprehensive authorization for the active completion Goal. The current
 operating procedures are [daily operation and maintenance](receipt-operations.md).
 Normal receipt financial processing, its 07:31 JST schedule, unified registration
-and its backend are ON. New multipage PDF automatic intake remains OFF. H, CORE,
+and its backend are ON. Multipage PDF intake uses the existing explicit
+`PDF_INTAKE_AUTOMATION_ENABLED` setting and the same normal privacy/owner/writer
+path; activation and real scheduled acceptance must be evidenced separately.
+H, CORE,
 bank, card and Payroll operation and their existing permissions are preserved.
 
 A01–A15, medical/manual privacy, UNKNOWN, duplicate protection, native ownership,

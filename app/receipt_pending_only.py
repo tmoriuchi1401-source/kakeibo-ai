@@ -56,6 +56,19 @@ def run(settings, env, scan, *, apply):
             or scan['sources'] != [] or scan['multipage_sources'] != []
             or scan['hosted_receipts'] is not True or scan[MARKER] is not True):
         raise StateError('receipt_existing_review_scan_invalid')
+    from .pdf_analysis_reconciliation import configuration as completed_analysis_configuration
+    packet=completed_analysis_configuration(env)
+    if packet is not None:
+        # Same existing hosted parent and empty-scan entry. This branch only
+        # archives proven completed analysis failures in the PDF registry.
+        # It never constructs the ordinary financial writer or AI client.
+        from .receipt_confirmation_production import open_context
+        from .receipt_hosted import production_authority
+        from .pdf_analysis_reconciliation import execute as reconcile_analysis
+        _,native,_,metadata=open_context(env,False)
+        result=reconcile_analysis(env,settings,native,metadata,production_authority(settings,env),packet)
+        return dict(found=0,written=0,needs_review=0,review=0,failure=0,financial_write_count=0,
+                    pdf_outcomes_reconciled=result['reconciled'])
     from .google_clients import read_only_sheets_service
     from .sheets import SheetsDB
     from .receipt_hosted_writer import ReadOnlyFinancialDB

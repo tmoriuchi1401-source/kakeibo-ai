@@ -109,6 +109,7 @@ class ReadonlyPageReceipts:
     def _analyze(self,page,payload,report,previous,render_proof):
         fingerprint=sha256(payload).hexdigest()
         before=self.analyzer.calls
+        before_responses=getattr(self.analyzer,'responses',0)
         try:
             readings,proof=self.analyzer.analyze(page,payload,self.categories,
                 expected_payload_sha256=fingerprint,render_proof=render_proof)
@@ -162,4 +163,5 @@ class ReadonlyPageReceipts:
             return report
         finally:
             report['gemini_calls']=self.analyzer.calls-before
+            report['gemini_responses']=getattr(self.analyzer,'responses',0)-before_responses
             report['analysis_diagnostic']=self.analyzer.last_diagnostic

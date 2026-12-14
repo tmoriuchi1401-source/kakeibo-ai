@@ -16,6 +16,10 @@ class GeminiAI:
         if request_attempts is not None:
             options['retry_options'] = {'attempts': request_attempts}
         self.client = genai.Client(api_key=api_key, http_options=options)
+        if request_attempts==1:
+            # Interactions interprets the legacy SDK attempts value as retries.
+            # One independently gated reading must make exactly one wire call.
+            self.client.interactions.sdk_configuration.retry_config.max_retries=0
         self.model = model
 
     @staticmethod
