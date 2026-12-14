@@ -10,6 +10,23 @@ from google.genai.errors import APIError
 from app import gemini_probe as probe
 
 
+def test_normal_page_probe_uses_actual_two_reading_schema_without_originals():
+    value=dict(receipts=[dict(bbox=[0,0,1000,1000],item_boxes=[],receipt=dict(date='2026-01-02',total=300,
+        items=[dict(name='Apple',amount=100,major_category='食費',minor_category='食料品'),
+               dict(name='Milk',amount=200,major_category='食費',minor_category='食料品')]))],
+        separation_complete=True,mixed_page_kind_suspected=False,cross_page_continuation_suspected=False)
+    create=Mock(return_value=SimpleNamespace(output_text=json.dumps(value)))
+    emitted=[]
+    assert probe.run_normal_page_probe(SimpleNamespace(interactions=SimpleNamespace(create=create)),emit=emitted.append)==0
+    assert create.call_count==2
+    for call in create.call_args_list:
+        assert call.kwargs['model']=='gemini-3.5-flash-lite'
+        assert call.kwargs['input'][1]['mime_type']=='image/png'
+        assert 'receipts'in call.kwargs['response_format']['schema']['properties']
+    assert json.loads(emitted[0])['outcome']=='valid'
+    assert 'Apple'not in emitted[0]and 'Milk'not in emitted[0]
+
+
 def response(text='{"total":300}'):
     return SimpleNamespace(output_text=text)
 

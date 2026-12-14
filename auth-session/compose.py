@@ -36,6 +36,16 @@ def checked_path(name):
 def normalized(path):return path.read_bytes().replace(b'\r\n',b'\n')
 
 
+def repository_bytes(name):
+    checked_path(name)
+    if name not in {'app/pdf_intake_authority.py','app/pdf_intake_registry.py'}:
+        raise ValueError('container_repository_scope_invalid')
+    # This historical container retains its already reviewed registry codec.
+    # Receipt-only outcome metadata must not silently change its artifact.
+    source=HERE/'pdf_intake_registry.baseline.py' if name=='app/pdf_intake_registry.py' else ROOT/name
+    return normalized(source)
+
+
 def compose(output,*,test_tree=False):
     output=Path(output).resolve()
     output.mkdir(parents=True,exist_ok=False)
@@ -69,7 +79,7 @@ def compose(output,*,test_tree=False):
         checked_path(name)
         if name not in {'app/pdf_intake_authority.py','app/pdf_intake_registry.py'}:
             raise ValueError('container_repository_scope_invalid')
-        data=normalized(ROOT/name)
+        data=repository_bytes(name)
         if sha256(data).hexdigest()!=expected:raise ValueError('container_repository_file_changed')
         (output/name).write_bytes(data)
     if test_tree:

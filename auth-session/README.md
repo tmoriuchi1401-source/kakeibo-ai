@@ -63,6 +63,12 @@ are the only container changes. `compose.py` refuses unknown paths, baseline
 hash changes or result changes. It has no deployment, Secrets, writer, AI or
 dispatch interface. It does not merge unrelated PR #91 files into main.
 
+The private-registry codec is retained verbatim in
+`pdf_intake_registry.baseline.py` from `f99f2bab4b39d4ba39ddd1e51e2f6745e031b5fa`.
+Its existing manifest hash and the composed container bytes remain unchanged
+when the ordinary receipt runtime gains outcome metadata. The historical
+container does not inherit that new dependency or its behavior.
+
 `app/receipt_plan/drive.py` has only the corresponding versioned evidence
 validator compatibility change; its read-only transport is unchanged.
 

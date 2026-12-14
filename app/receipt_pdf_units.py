@@ -244,14 +244,14 @@ def _observe_page(page, embedded, source_id, source_hash, number, known, budget,
                 gate, complete = _checked_gate(payload, sticky, observation=info)
                 clearly_sensitive = clearly_sensitive or info.get('clearly_sensitive', False)
                 sticky = _sticky((sticky, info.get('sensitive'),
-                    'sensitive_unknown' if info.get('failed') else None,
                     gate.classification if gate.classification in {'medical', 'payroll'} else None,
                     'sensitive_unknown' if gate.reason_code in {
                         'conflicting_sensitive_evidence', 'sensitive_signal_insufficient'} else None))
                 status = gate.extraction_status
                 complete = complete and status == 'extracted'
-                if status != 'extracted':
-                    sticky = _sticky((sticky, 'sensitive_unknown'))
+                # Failed/incomplete OCR denies THIS observation, but is not
+                # positive sensitive evidence for the bounded second reading.
+                # Actual medical/payroll/personal evidence remains sticky.
                 kind = (sticky or gate.classification) if complete and status == 'extracted' else 'sensitive_unknown'
                 reason = ('ocr_failed' if status != 'extracted' else
                           'privacy_unresolved' if kind == 'sensitive_unknown' and complete else

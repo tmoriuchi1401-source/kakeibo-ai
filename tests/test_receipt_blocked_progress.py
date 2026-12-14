@@ -74,7 +74,12 @@ def test_registry_failure_never_assumes_absent_ownership_or_reads_an_original(mo
 def test_explicitly_enabled_native_pdf_path_remains_reachable_for_its_existing_owner(monkeypatch,tmp_path):
     from app import pdf_intake_runner as engine
     runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path,owned=True)
-    registry.load=Mock(side_effect=AssertionError('Do not suppress the enabled native owner path'))
+    # Enabled intake must inspect ownership too, so completed/manual/UNKNOWN
+    # originals cannot monopolize the normal scheduled slot.
+    native_page=dict(source=dict(source_file_id=multi['id'],source_content_hash=multi['sha256Checksum'],page_count=2),
+        automatic_classification='normal',observation_complete=True,clearly_sensitive=False,human_page_kind=None)
+    registry.load=Mock(return_value=dict(pages={str(n):dict(page=dict(native_page,page_number=n),
+        status='observed',analysis={},units={})for n in (1,2)}))
     context=SimpleNamespace(store=object())
     opened=Mock(return_value=context);observe=Mock(return_value=['synthetic-existing-page'])
     monkeypatch.setattr(pdf,'Context',opened);monkeypatch.setattr(engine,'observe_source',observe)
@@ -93,6 +98,20 @@ def test_missing_list_checksum_cannot_create_a_second_native_owner(monkeypatch,t
     before=transport.read()
     with pytest.raises(StateError,match='^receipt_hosted_native_owner_conflict_or_unknown$'):run(1)
     privacy.assert_not_called()
+
+
+def test_future_multipage_enters_normal_schedule_without_current_owner_declaration(monkeypatch,tmp_path):
+    from app import pdf_intake_runner as engine,receipt_inbox_confirmation as confirmation
+    runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path)
+    monkeypatch.setattr(pdf,'Context',lambda *a,**k:SimpleNamespace(store=object()))
+    seen=[]
+    def observe(raw,sid,store,**kwargs):
+        assert not confirmation.content_bound(raw,'application/pdf')
+        seen.append(sid);return ['synthetic-page-1','synthetic-page-2']
+    monkeypatch.setattr(engine,'observe_source',observe)
+    before=transport.read();result,plan=run(1,'schedule',enabled='true')
+    assert seen==[multi['id']]and plan['multipage_sources'][0]['source_id']==multi['id']
+    assert transport.read()==before and db.calls==ai.analyze_receipt.call_count==0
     assert transport.read()==before and db.calls==ai.analyze_receipt.call_count==0
 
 

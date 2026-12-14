@@ -225,9 +225,11 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
     if len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
     sources={p['source_id'] for p in plans}
     held_sources={r['page']['source']['source_file_id'] for r in context.store.load()['pages'].values()if r['status']=='analysis_started'}
+    from .pdf_analysis_outcomes import due
     pending=[key for key,r in context.store.load()['pages'].items()
              if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
+             and due(r,int(time()))
              and not r['page']['clearly_sensitive']
              and (r['page']['automatic_classification']=='normal' or r['authority'].get('single_page_ai'))]
     pending.sort()
