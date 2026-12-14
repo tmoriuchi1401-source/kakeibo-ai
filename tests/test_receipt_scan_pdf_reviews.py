@@ -115,6 +115,24 @@ def test_old_projection_input_is_not_read_or_adopted_and_no_old_uuid_replayed(mo
     assert result['legacy_projection_held']==1 and not runner.post_manual.called
 
 
+def test_stale_existing_structure_case_is_held_without_rearming_or_blocking_other_case(monkeypatch):
+    runtime,_,ai,port,accounting,_,parent,service,db,_,key,uid,runner,plans,context=rig(monkeypatch,'normal')
+    from app.receipt_purpose_owner import make_pdf_case,stage
+    sid=plans[0]['source_id'];entry=make_pdf_case(service,'pdf_structure',sid)
+    stage(runtime,entry,ordinary_question=True)
+    state=runtime.owner.read();rid=entry['request_id'];state['requests'][rid]['native_ref']['snapshot_digest']='f'*64
+    runtime.owner.save(state)
+    old=deepcopy(runtime.owner.store.value['receipt_hosted_v1']['requests'][rid])
+    native=deepcopy(service.store.load());financial=deepcopy(db.data);before_parent=deepcopy(parent.value)
+    projection=UnifiedPDFProjection(runtime,context,plans)
+    projection.targets.add(('pdf_structure',sid));projection.unit(key,uid)
+    assert projection.flush()==1 and projection.legacy_held==1
+    assert runtime.owner.store.value['receipt_hosted_v1']['requests'][rid]==old
+    assert service.store.load()==native and db.data==financial and parent.value==before_parent
+    assert not db.writes and ai.analyze_receipt.call_count==accounting.calls==0
+    assert len(runtime.owner.store.value['receipt_hosted_v1']['requests'])==2
+
+
 def test_lost_intake_response_keeps_started_and_does_not_resend(monkeypatch):
     runtime,_,_,port,_,_,_,service,db,_,key,uid,runner,plans,context=rig(monkeypatch)
     projection=UnifiedPDFProjection(runtime,context,plans);projection.unit(key,uid)
