@@ -268,11 +268,12 @@ def execute(env,apply,diagnostic=lambda _:None):
         ownership=open_ownership_registry(env,settings).load()
         owned=[p['page']['source'] for p in ownership['pages'].values()]
         from .receipt_inbox_confirmation import resumable_pdf
+        resumption_categories=db.categories() if pdf_automatic else None
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
             f.get('sha256Checksum')==s['source_content_hash'] for s in owned)
             and not resumable_pdf(inbox_confirmation,dict(source_id=f['id'],version=f.get('version'),
                 sha256=f.get('sha256Checksum'),mime_type=f['mimeType']),ownership,store.value,
-                normal_automation=pdf_automatic,categories=db.categories() if pdf_automatic else None))
+                normal_automation=pdf_automatic,categories=resumption_categories))
     excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
     selected={f['id'] for f in batch}
