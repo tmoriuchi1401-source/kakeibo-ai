@@ -303,11 +303,19 @@ def test_native_pdf_ai_unknown_is_restored_without_another_send(monkeypatch):
     runner, key, _, db = rig()
     from test_pdf_intake_authority import page
     for number in (1,3):runner.store.register(page(number,classification='normal',source_id='newPDFSourceFile01'))
-    analyzer = Mock(return_value=object())
+    analyzer = Mock(side_effect=lambda permission:SimpleNamespace(permission=permission))
     runner.analyzer_factory = analyzer
+    runner.gate=lambda:SimpleNamespace(authorize=lambda *_:None)
+    monkeypatch.setattr('app.page_receipt_ai.authorize_payload',lambda *a,**k:{'payload_sha256':'synthetic'})
     external = Mock()
-    external.run.side_effect = TimeoutError('synthetic unknown')
-    monkeypatch.setattr(readonly,'ReadonlyPageReceipts',lambda *args, **kwargs:external)
+    def reader(*args,**kwargs):
+        def request(*a,**k):
+            from app.page_receipt_model import PageUnit
+            args[3].permission(PageUnit.model_validate(runner.current_page('newPDFSourceFile01',2)),b'synthetic')
+            raise TimeoutError('synthetic unknown after permission and durable reservation')
+        external.run.side_effect=request
+        return external
+    monkeypatch.setattr(readonly,'ReadonlyPageReceipts',reader)
     with pytest.raises(TimeoutError): runner.analyze(key)
     assert runner.store.load()['pages'][key]['status'] == 'analysis_started'
     runner.store = RegistryStore(runner.store.io,runner.store.anchor)
