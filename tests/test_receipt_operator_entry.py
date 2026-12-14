@@ -120,6 +120,7 @@ def test_confirmation_and_reimport_still_receive_no_owner_ai_or_financial_creden
     keys=('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','GOOGLE_GMAIL_TOKEN_JSON','BANK_PDF_RECURRING_AUTHORITY_JSON',
         'AUPAY_CARD_RECURRING_AUTHORITY_JSON','BANK_AUDIT_KEY_JSON','AUPAY_CARD_AUDIT_KEY_JSON')
     env={k:'PRIVATE' for k in keys};env['GEMINI_API_KEY']='PRIVATE_AI'
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(dict(refresh_token='PRIVATE'))
     flow.invoke(source,apply=apply,env=env)
     assert all(k not in seen[0] for k in keys)
     assert ('GEMINI_API_KEY' in seen[0])==(source=='receipt_reimport' and apply)

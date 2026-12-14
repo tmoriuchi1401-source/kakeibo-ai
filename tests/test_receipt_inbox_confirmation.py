@@ -84,6 +84,48 @@ def test_configuration_has_no_global_or_future_source_allow_flag():
     for mutation in [dict(cfg,all_sources=True),dict(cfg,sources={}),dict(cfg,schema='always-general')]:
         with pytest.raises(StateError):c.checked(mutation)
 
+
+def test_actual_confirmation_child_boundary_receives_only_finite_manifest(monkeypatch):
+    from app import production_flow as flow
+    cfg=config();seen=[]
+    def child(command,**kwargs):
+        env=kwargs['env'];seen.append(env)
+        assert command[-2:]==['app.receipt_confirmation_production','apply']
+        assert 'GOOGLE_RECEIPT_OWNER_TOKEN_JSON'not in env and 'GEMINI_API_KEY'not in env
+        assert 'GOOGLE_GMAIL_TOKEN_JSON'not in env and 'GITHUB_STEP_SUMMARY'not in env
+        assert c.configuration(env)==cfg
+        assert json.loads(env[c.SCAN_ENV])==cfg
+        assert 'synthetic-private-token'not in env[c.SCAN_ENV]
+        return SimpleNamespace(returncode=0,stdout=json.dumps(dict(found=0,written=0)),stderr='')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(refresh_token='synthetic-private-token',**{c.KEY:cfg})),
+        GEMINI_API_KEY='synthetic-ai-key',GOOGLE_GMAIL_TOKEN_JSON='synthetic-mail-token',GITHUB_STEP_SUMMARY='forbidden')
+    assert flow.invoke('receipt_confirmation',apply=True,env=env)==dict(found=0,written=0)
+    assert len(seen)==1
+
+
+def test_sanitized_scan_configuration_remains_strict_and_non_global():
+    cfg=config()
+    assert c.configuration({c.SCAN_ENV:json.dumps(cfg)})==cfg
+    for raw in ['invalid',json.dumps(dict(cfg,all_sources=True)),json.dumps(dict(cfg,sources={}))]:
+        with pytest.raises(StateError):c.configuration({c.SCAN_ENV:raw})
+    changed=deepcopy(cfg);changed['reference']='different'
+    with pytest.raises(StateError):c.configuration({c.SCAN_ENV:json.dumps(changed),'GOOGLE_RECEIPT_OWNER_TOKEN_JSON':json.dumps({c.KEY:cfg})})
+
+
+@pytest.mark.parametrize('source',['bank','amazon','aupay_card','paypay','receipt_reimport'])
+def test_manifest_forwarding_never_extends_to_other_children(monkeypatch,source):
+    from app import production_flow as flow
+    seen=[]
+    def child(command,**kwargs):
+        seen.append(kwargs['env'])
+        assert c.SCAN_ENV not in kwargs['env'] and 'GOOGLE_RECEIPT_OWNER_TOKEN_JSON'not in kwargs['env']
+        return SimpleNamespace(returncode=0,stdout='{"written":0}',stderr='')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({c.KEY:config()}))
+    flow.invoke(source,apply=True,env=env)
+    assert len(seen)==1
+
 def test_fresh_pdf_render_permission_does_not_outlive_exact_source_scope(monkeypatch):
     from contextlib import contextmanager
     from PIL import Image

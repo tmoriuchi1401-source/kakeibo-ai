@@ -19,6 +19,10 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # PR297: finite declaration forwarding only in receipt_confirmation.
+    # Exact block reversal and all existing bank/card mutation checks remain
+    # enforced by test_review_bank_boundary; no credential grant changes.
+    'beebb4d34e0fe7db2a5aea0ce1573ef5c59ce08aac50b24df33b1a7cc474df5b',
     # PR286: fixed PDF diagnostic count names only; exact reversal to main285
     # and all prior bank/card bytes are enforced in test_review_bank_boundary.
     '6634c07d4e39223ee682bab2785c64721f8e039c86e603e0df13aeab097926d3',

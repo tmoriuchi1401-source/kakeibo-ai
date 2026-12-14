@@ -165,6 +165,13 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     # Keep both in memory, never tee/upload/cache them. Disable legacy job summary.
     child_env = dict(env)
     child_env.pop("GITHUB_STEP_SUMMARY", None)
+    if source=='receipt_confirmation':
+        # The scanner receives only the finite, validated source declaration;
+        # OAuth credentials and AI keys still never cross this boundary.
+        from .receipt_inbox_confirmation import configuration as inbox_configuration,SCAN_ENV
+        child_env.pop(SCAN_ENV,None)
+        inbox=inbox_configuration(env)
+        if inbox is not None:child_env[SCAN_ENV]=json.dumps(inbox,ensure_ascii=False,separators=(',',':'))
     if source != 'receipts' or not (apply or column_preview or source_preview or normal_preview):
         child_env.pop('GOOGLE_RECEIPT_OWNER_TOKEN_JSON', None)
     if source in {"receipt_reimport", "receipt_confirmation"}:
