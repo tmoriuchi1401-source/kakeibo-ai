@@ -87,7 +87,11 @@ class UnifiedPDFProjection:
                 and runtime.source_owner_check is not None and runtime.source_owner_check(source) is False)
             runtime._fresh(source);runtime.purpose_services.observe(entry)
             if previous:
-                require(all(r.get('native_ref')==entry['native_ref'] and r.get('kind')==kind for r in previous))
+                if not all(r.get('native_ref')==entry['native_ref'] and r.get('kind')==kind for r in previous):
+                    # The old case still owns its UUID, input and snapshot.
+                    # Hold this projection; never rearm or replace it, and do
+                    # not abort independent native work already validated.
+                    self.legacy_held+=1
                 continue
             entries.append(entry)
         require(self.service.store.load()==native and self.context.store.load()==native)
