@@ -141,7 +141,9 @@ def ordinary_effect(record,native,port,db,financial,readers=None):
         and proof['exact_readback']is True and proof['plan_digest']==plan['digest'])
     outcome,fingerprint=NativeReceiptWriter(db,None,clock=lambda:None,readers=readers).reconcile(plan)
     require(outcome=='written'and proof['ledger_digest']==fingerprint and proof.get('write_count',len(plan['rows']))==len(plan['rows']))
-    posting.verify_financial(dict(native_plan=dict(operations=[dict(table=t,rows=[r])for t,r in plan['rows']]),
+    operations=[dict(table=title,rows=[row for table,row in plan['rows']if table==title])
+        for title in dict.fromkeys(table for table,row in plan['rows'])]
+    posting.verify_financial(dict(native_plan=dict(operations=operations),
         before_financial_digest=record['before_financial_sha256'],before_financial_metadata_digest=record['before_financial_metadata_sha256']),financial)
     return len(plan['rows'])
 

@@ -14,8 +14,15 @@ from test_receipt_purchase_link import ready
 from test_receipt_pdf_posting import financial
 
 
-def fixture(monkeypatch,registered=True):
+def fixture(monkeypatch,registered=True,multiple_items=False):
     runtime,ai,port,db,source,raw,expense,payment=ready(monkeypatch,mismatch=registered)
+    if multiple_items:
+        assert registered is False
+        from app.models import ReceiptItem
+        parsed=ai.analyze_receipt.return_value
+        ai.analyze_receipt.return_value=parsed.model_copy(update=dict(total=300,items=[
+            ReceiptItem(name='Synthetic first item',amount=100,major_category='食費',minor_category='食品'),
+            ReceiptItem(name='Synthetic second item',amount=200,major_category='食費',minor_category='食品')]))
     authority=runtime.writer.authority;initial=deepcopy(authority.ledger.value)
     initial['generation']=0;initial['sources']['receipts'].update(phase='ready',attempt='',error='')
     binding=authority.ledger.binding;parent=MemoryTransport(_encode(initial));ledger=ProductionLedger(parent,binding)
@@ -108,6 +115,30 @@ def test_unknown_or_partial_ordinary_effect_never_releases_or_replays(monkeypatc
         with pytest.raises((StateError,AssertionError,ValueError)):c.reconcile_ordinary(**k)
         assert native.payload==root and k['parent'].read()==raw and operations==writes and runtime.review.calls.count('finish')==finishes,change
         assert counts==(transport.writes,k['parent'].writes),change
+
+
+@pytest.mark.parametrize('tamper',[None,'first_expense','second_expense'])
+def test_multi_item_ordinary_completion_checks_every_expense_without_replaying(monkeypatch,tamper):
+    k,runtime,ai,db,operations=fixture(monkeypatch,registered=False,multiple_items=True)
+    item=k['native'].value['receipt_hosted_v1']['records'][k['record']['source_id']]
+    expenses=[row for title,row in item['native_plan']['rows']if title=='支出明細']
+    assert len(expenses)==2 and len(item['native_plan']['rows'])==4
+    if tamper:
+        wanted=expenses[0 if tamper=='first_expense'else 1][0]
+        row,=[row for row in db.rows['支出明細']if row[0]==wanted];row[4]+=1
+        seen=k['observe']();k['record'].update({key:seen[key]for key in c.HASHES if key!='native_sha256'})
+        k['record']['evidence_reference']=digest({key:value for key,value in k['record'].items()if key!='evidence_reference'})
+    root=k['native'].payload;parent=k['parent'].read();writes=deepcopy(operations);calls=list(runtime.review.calls);ai_calls=ai.analyze_receipt.call_count
+    if tamper:
+        with pytest.raises(StateError):c.reconcile_ordinary(**k)
+        assert k['native'].payload==root and k['parent'].read()==parent
+    else:
+        assert c.reconcile_ordinary(**dict(k,apply=False))['already_posted_rows']==4
+        assert k['native'].payload==root and k['parent'].read()==parent
+        answer=c.reconcile_ordinary(**k)
+        assert answer['already_posted_rows']==4 and answer['financial_write_requests']==answer['owner_finish_requests']==0
+        assert json.loads(k['parent'].read())['sources']['receipts']['phase']=='ready'
+    assert operations==writes and runtime.review.calls==calls and ai.analyze_receipt.call_count==ai_calls
 
 
 @pytest.mark.parametrize('after',[False,True])
