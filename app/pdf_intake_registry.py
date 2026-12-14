@@ -33,7 +33,7 @@ def validate(value, anchor):
                 or len(canonical(value)) > MAX_BYTES):
             raise ValueError()
         for key, record in value['pages'].items():
-            if (set(record)-{'analysis_outcomes'} != {'page', 'status', 'authority', 'units', 'analysis'}
+            if (set(record)-{'analysis_outcomes','analysis_retry'} != {'page', 'status', 'authority', 'units', 'analysis'}
                     or page_key(record['page']) != key
                     or not isinstance(record['status'], str) or len(record['status']) > 80
                     or not isinstance(record['units'], dict) or len(record['units']) > 20

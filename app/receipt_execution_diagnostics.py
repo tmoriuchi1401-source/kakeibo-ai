@@ -152,7 +152,7 @@ def pdf_hold_counts(report):
     status=report.get('status')
     out['pdf_hold_'+status if type(status)is str and status in PDF_HOLD_STATUSES else 'pdf_analysis_other_status']=1
     calls=report.get('gemini_calls')
-    if type(calls)is int and 0<=calls<=2:out['pdf_analysis_requests']=calls
+    if type(calls)is int and 0<=calls<=6:out['pdf_analysis_requests']=calls
     diagnostic=report.get('analysis_diagnostic')
     if type(diagnostic)is not dict:return out
     for field,allowed,prefix in (('failure_kind',PDF_HOLD_KINDS,'pdf_failure_'),

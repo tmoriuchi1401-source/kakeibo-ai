@@ -15,6 +15,7 @@ class GeminiAI:
         options = {"api_version": "v1"}
         if request_attempts is not None:
             options['retry_options'] = {'attempts': request_attempts}
+        if request_attempts==1:options['timeout']=90000
         self.client = genai.Client(api_key=api_key, http_options=options)
         if request_attempts==1:
             # Interactions interprets the legacy SDK attempts value as retries.

@@ -2,14 +2,16 @@
 
 Only a returned, typed failure can finish an AI reservation. Never infer a
 failure from age, a timeout, missing data, job completion or a retry count.
-The exact reservation and prior history remain reconstructable.
+Historical exact reservations remain reconstructable and unchanged. New
+transient failures use a bounded latest-retry cursor, never financial authority.
 """
 from copy import deepcopy
 from .drive_run_state import StateError
 from .page_receipt_model import digest
 
 KEY='analysis_outcomes'
-MAX_ATTEMPTS=2
+RETRY_KEY='analysis_retry'
+MAX_ATTEMPTS=3 # immutable historical outcomes + a later non-transient rejection
 RETRY_DELAY=3600
 CAUSES={'api_503','response_schema','segmentation_review'}
 REASONS={'separation_incomplete','mixed_page_kind','cross_page_continuation','receipt_count_changed',
@@ -39,12 +41,47 @@ def due(record,now):
     if record['status']=='analysis_started':return False
     if record['status']=='analysis_review':return False
     if record['status']!='analysis_failed':return True
+    retry=record.get(RETRY_KEY)
+    if retry is not None:return now>=retry['retry_after']
     history=record.get(KEY,[])
-    return bool(history and history[-1]['cause']=='api_503' and len(history)<MAX_ATTEMPTS
+    return bool(history and history[-1]['cause']=='api_503'
                 and now>=history[-1]['retry_after'])
 
 
+def circuit_open(records,now):
+    """Existing page metadata pauses ONLY new AI after two returned failures."""
+    recent=[r[RETRY_KEY] for r in records if r['status']=='analysis_failed' and RETRY_KEY in r
+            and r[RETRY_KEY]['finished_at']>=now-3600 and r[RETRY_KEY]['retry_after']>now]
+    return len(recent)>=2
+
+
+def finish_transient(record,report,now):
+    import random
+    diagnostic=report.get('analysis_diagnostic')or{}
+    status=diagnostic.get('http_status')
+    if not (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')=='gemini_api'
+            and diagnostic.get('failure_stage')=='api' and status in (429,503)):
+        return None
+    if record['status']!='analysis_started' or record['analysis'] or record['units']:
+        raise StateError('pdf_analysis_outcome_changed')
+    previous=record.get(RETRY_KEY,{})
+    attempts=previous.get('attempts',sum(e['cause']=='api_503'for e in record.get(KEY,[])))+1
+    server_delay=diagnostic.get('retry_after_seconds',0)
+    if type(server_delay)is not int or server_delay<0:server_delay=0
+    delay=max(min(6*3600,RETRY_DELAY*2**min(attempts-1,3))+random.randint(0,300),server_delay)
+    result=deepcopy(record)
+    # A bounded current cursor, not another journal or authority. Preserve every
+    # old outcome/reservation verbatim; don't grow daily history indefinitely.
+    result[RETRY_KEY]=dict(attempts=attempts,finished_at=now,retry_after=now+delay,
+        http_status=status,calls=report.get('gemini_calls',0),responses=report.get('gemini_responses',0),
+        reservation_digest=digest(record))
+    result['status']='analysis_failed'
+    return result
+
+
 def finish(record,report,now,*,provenance=None):
+    transient=finish_transient(record,report,now)
+    if transient is not None:return transient
     cause=completed_failure(report)
     if cause is None:return None
     result=finish_known(record,cause,now,calls=report.get('gemini_calls',0),
@@ -77,6 +114,18 @@ def finish_known(record,cause,now,*,calls=None,responses=None,provenance=None):
 
 
 def validate(record):
+    import re
+    retry=record.get(RETRY_KEY)
+    if retry is not None:
+        if (type(retry)is not dict or set(retry)!={'attempts','finished_at','retry_after','http_status','calls','responses','reservation_digest'}
+                or type(retry['attempts'])is not int or not 1<=retry['attempts']<=10**9
+                or type(retry['finished_at'])is not int or retry['finished_at']<=0
+                or type(retry['retry_after'])is not int or retry['retry_after']<retry['finished_at']+RETRY_DELAY
+                or retry['http_status']not in (429,503)
+                or type(retry['calls'])is not int or not 1<=retry['calls']<=6
+                or type(retry['responses'])is not int or not 0<=retry['responses']<=2
+                or retry['responses']>retry['calls']
+                or type(retry['reservation_digest'])is not str or not re.fullmatch('[a-f0-9]{64}',retry['reservation_digest'])):raise ValueError()
     history=record.get(KEY,[])
     if type(history)is not list or len(history)>MAX_ATTEMPTS:raise ValueError()
     previous=[]
@@ -86,7 +135,7 @@ def validate(record):
                 or type(e['finished_at'])is not int or e['finished_at']<=0
                 or type(e['retry_after'])is not int or e['retry_after']!=(e['finished_at']+RETRY_DELAY if e['cause']=='api_503'else 0)
                 or not (e['calls']is None and e['responses']is None and 'provenance'in e
-                    or type(e['calls'])is int and 1<=e['calls']<=2
+                    or type(e['calls'])is int and 1<=e['calls']<=6
                     and type(e['responses'])is int and 0<=e['responses']<=e['calls'])):raise ValueError()
         if 'provenance'in e:
             import re
@@ -104,11 +153,12 @@ def validate(record):
                     or type(issue['path'])is not list or len(issue['path'])>16
                     or any(not(type(p)is int and 0<=p<=300 or type(p)is str and p in FIELDS)for p in issue['path'])):raise ValueError()
         reserved=e['reservation']
-        if (type(reserved)is not dict or set(reserved)!={'page','status','authority','units','analysis'}
+        if (type(reserved)is not dict or set(reserved)-{RETRY_KEY}!={'page','status','authority','units','analysis'}
                 or any(reserved['page'][k]!=record['page'][k]for k in ('source','page_number','stable_page_identity'))
                 or reserved['status']!='analysis_started' or reserved['units']or reserved['analysis']):raise ValueError()
         reconstruct=deepcopy(reserved)
         if previous:reconstruct[KEY]=deepcopy(previous)
         if digest(reconstruct)!=e['reservation_digest']or digest(previous)!=e['previous_history_digest']:raise ValueError()
         previous.append(e)
-    if record['status']in {'analysis_failed','analysis_review'}and not history:raise ValueError()
+    if record['status']=='analysis_failed'and not history and retry is None:raise ValueError()
+    if record['status']=='analysis_review'and not history:raise ValueError()

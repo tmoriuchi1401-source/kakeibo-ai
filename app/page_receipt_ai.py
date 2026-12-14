@@ -147,8 +147,9 @@ def authorize_payload(page,payload,*,current_page,load_source,load_grant):
 
 class GeminiPageReceipts:
     """Two independent bounded readings; only one exact fresh PNG is sent."""
-    def __init__(self,client,model,permission):
+    def __init__(self,client,model,permission,*,retry_reads=False):
         self.client,self.model,self.permission=client,model,permission
+        self.retry_reads=retry_reads
         self.calls=0
         self.responses=0
         self.last_diagnostic={}
@@ -183,28 +184,40 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
         readings=[];proof=None
         for _ in range(2):
             if sha256(payload).hexdigest()!=fingerprint:raise StateError('page_payload_changed')
-            proof=self.permission(page,payload) # durable authority/source/exact OCR on each send
-            if proof.get('payload_sha256')!=fingerprint:raise StateError('page_payload_changed')
             kwargs={'model':self.model,'input':[{'type':'text','text':prompt},
                 {'type':'image','mime_type':'image/png','data':base64.b64encode(payload).decode('ascii')}],
                 'response_format':{'type':'text','mime_type':'application/json','schema':response_wire_schema()}}
             # SDK arguments, not a cached gate: no other media/bytes can pass.
             sent=base64.b64decode(kwargs['input'][1]['data'],validate=True)
             if sha256(sent).hexdigest()!=fingerprint:raise StateError('page_payload_changed')
-            self.calls+=1
             stage='api'
             try:
-                response=self.client.interactions.create(**kwargs)
-                self.responses+=1;stage='response_schema'
+                def create():
+                    nonlocal proof
+                    proof=self.permission(page,payload) # fresh source/privacy even after retry wait
+                    if proof.get('payload_sha256')!=fingerprint:raise StateError('page_payload_changed')
+                    if sha256(base64.b64decode(kwargs['input'][1]['data'],validate=True)).hexdigest()!=fingerprint:
+                        raise StateError('page_payload_changed')
+                    self.calls+=1
+                    response=self.client.interactions.create(**kwargs)
+                    self.responses+=1
+                    return response
+                if self.retry_reads:
+                    from .gemini_read_retry import read
+                    response=read(create)
+                else:response=create()
+                stage='response_schema'
                 if type(response.output_text) is not str or len(response.output_text.encode('utf-8'))>1024*1024:
                     raise StateError('page_response_resource_limit')
                 readings.append(parse_wire_response(response.output_text))
             except Exception as error:
-                from .gemini_errors import gemini_api_status,is_gemini_api_error
+                from .gemini_errors import gemini_api_status,is_gemini_api_error,transient_read_metadata
                 from pydantic import ValidationError
                 self.last_diagnostic={'failure_stage':stage}
                 code=gemini_api_status(error)
                 if code is not None:self.last_diagnostic['http_status']=code
+                transient=transient_read_metadata(error)
+                if transient is not None:self.last_diagnostic.update(transient)
                 if is_gemini_api_error(error):
                     self.last_diagnostic['failure_kind']='gemini_api'
                     # Fixed vocabulary only; never persist the API body/message.

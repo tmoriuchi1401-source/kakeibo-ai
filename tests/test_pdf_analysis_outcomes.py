@@ -4,7 +4,7 @@ import pytest
 from app.drive_run_state import StateError
 from app.pdf_intake_registry import RegistryStore
 from app.pdf_intake_runner import PageIntake,whole_source_ai
-from app.pdf_analysis_outcomes import due,KEY
+from app.pdf_analysis_outcomes import due,KEY,RETRY_KEY
 from test_pdf_intake_registry import Memory
 from test_pdf_intake_authority import page,RAW
 from test_pdf_intake_runner import DB
@@ -50,16 +50,68 @@ def test_completed_rejection_keeps_exact_reservation_without_unknown_or_replay(m
     runner.analyze(keys[0]);assert len(calls)==1 and runner.db.writes==[]
 
 
-def test_503_backoff_and_attempt_cap_do_not_fence_other_safe_pages(monkeypatch):
+def test_returned_503_is_next_run_retryable_and_bounded_without_growing_history(monkeypatch):
     runner,keys,now,calls=setup(monkeypatch,error('503'));runner.analyze(keys[0])
     first=deepcopy(runner.store.load()['pages'][keys[0]])
     assert first['status']=='analysis_failed'and not due(first,now[0])
     whole_source_ai(runner.store,runner.store.load()['pages'][keys[1]]['page'])
     runner.analyze(keys[0]);assert len(calls)==1
-    now[0]+=3600;runner.analyze(keys[0]);second=runner.store.load()['pages'][keys[0]]
-    assert second[KEY][0]==first[KEY][0]and len(second[KEY])==2
-    now[0]+=86400;assert not due(second,now[0]);runner.analyze(keys[0])
-    assert len(calls)==2 and runner.db.writes==[]
+    for attempt in range(2,6):
+        now[0]=runner.store.load()['pages'][keys[0]][RETRY_KEY]['retry_after']
+        runner.analyze(keys[0]);record=runner.store.load()['pages'][keys[0]]
+        assert record[RETRY_KEY]['attempts']==attempt and not due(record,now[0])
+        assert KEY not in record # fixed-size current cursor, no growing journal
+    assert len(calls)==5 and runner.db.writes==[]
+
+
+def test_old_exhausted_503_reservations_remain_exact_and_become_due(monkeypatch):
+    from app.pdf_analysis_outcomes import finish_known
+    runner,keys,now,calls=setup(monkeypatch,error('503'))
+    state=runner.store.load();record=state['pages'][keys[0]];record['status']='analysis_started'
+    record=finish_known(record,'api_503',1000,calls=1,responses=0)
+    record['status']='analysis_started'
+    record=finish_known(record,'api_503',5000,calls=1,responses=0)
+    old=deepcopy(record[KEY]);state['pages'][keys[0]]=record;state['generation']+=1;runner.store.save(state)
+    assert due(record,10000)
+    runner.analyze(keys[0]);after=runner.store.load()['pages'][keys[0]]
+    assert after[KEY]==old and after[RETRY_KEY]['attempts']==3
+    assert len(calls)==1 and runner.db.writes==[]
+
+
+def test_retry_after_and_two_failures_pause_only_new_ai_until_cooldown(monkeypatch):
+    from app.pdf_analysis_outcomes import circuit_open,finish_transient
+    runner,keys,now,calls=setup(monkeypatch,error('503'));state=runner.store.load()
+    report=error('503');report['analysis_diagnostic']['retry_after_seconds']=20000
+    for key in keys[:2]:
+        state['pages'][key]['status']='analysis_started'
+        state['pages'][key]=finish_transient(state['pages'][key],report,now[0])
+        assert state['pages'][key][RETRY_KEY]['retry_after']>=now[0]+20000
+    assert circuit_open(state['pages'].values(),now[0])
+    assert not circuit_open(state['pages'].values(),now[0]+20001)
+    # Actual processing still enters an already-saved analysis while new AI
+    # is deferred. No financial append or projection can occur in preview.
+    state['pages'][keys[1]]['analysis']={'payload_hash':'a'*64}
+    state['pages'][keys[1]]['status']='units_observed'
+    # A second failed source supplies the circuit signal independently.
+    extra=deepcopy(state['pages'][keys[0]])
+    from app.page_receipt_model import stable_page,SourceRef
+    from app.pdf_intake_authority import page_key,review_identity
+    extra['page']['source']['source_file_id']='other-synthetic'
+    extra['page']['stable_page_identity']=stable_page(SourceRef.model_validate(extra['page']['source']),1)
+    extra['page']['review_identity']=review_identity(extra['page'])
+    state['pages'][page_key(extra['page'])]=extra
+    state['generation']+=1;runner.store.save(state)
+    import app.pdf_intake_production as production
+    entered=[]
+    live=SimpleNamespace(written=0,unit_limit=3,analyze=lambda key:entered.append(key)or{'status':'saved','units':0})
+    context=SimpleNamespace(store=runner.store,source=lambda _:RAW,runner=lambda _:live)
+    monkeypatch.setattr(production,'Projection',lambda _:SimpleNamespace())
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    monkeypatch.setattr(production,'time',lambda:now[0])
+    plan=dict(source_id=state['pages'][keys[0]]['page']['source']['source_file_id'],sha256=state['pages'][keys[0]]['page']['source']['source_content_hash'],page_count=3)
+    counts=production.process(context,None,[plan],apply=False,financial_write=False)
+    assert keys[1] in entered and keys[2] not in entered and counts['deferred']==1
+    assert runner.db.writes==[]
 
 
 def test_unknown_delivery_keeps_original_fence_and_blocks_other_page(monkeypatch):

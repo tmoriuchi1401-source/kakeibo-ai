@@ -105,6 +105,27 @@ def test_missing_key_never_constructs_client(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {'outcome': 'missing_key'}
 
 
+def test_connection_comparison_uses_one_wire_attempt_per_endpoint_and_no_fallback():
+    import httpx
+    sent=[]
+    def handle(request):
+        sent.append(request)
+        return httpx.Response(503,headers={'retry-after':'10'},json={'error':{
+            'code':'service_unavailable','message':'SYNTHETIC_PRIVATE_ERROR'}})
+    messages=[];sleep=Mock()
+    with httpx.Client(transport=httpx.MockTransport(handle))as transport:
+        client=probe.create_probe_client('synthetic-key',httpx_client=transport)
+        assert probe.compare_connections(client,emit=messages.append,sleep=sleep)==1
+        client.close()
+    assert len(sent)==2
+    assert sent[0].url.path=='/v1/interactions'
+    assert sent[1].url.path.endswith(':generateContent')
+    assert [json.loads(v)['connection']for v in messages]==['interactions','generate_content']
+    assert all(json.loads(v)['status']==503 for v in messages)
+    assert 'SYNTHETIC_PRIVATE_ERROR'not in ''.join(messages)
+    sleep.assert_called_once_with(20)
+
+
 @pytest.mark.parametrize('status,expected_calls', [(503, 4), (429, 1)])
 def test_real_sdk_transport_never_replays_probe_requests(status, expected_calls, capsys, caplog):
     import httpx
