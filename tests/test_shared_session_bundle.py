@@ -38,10 +38,19 @@ def test_patch_additions_and_scope_are_exactly_hash_pinned():
     }
     assert set(manifest['repository_files'])=={'app/pdf_intake_authority.py','app/pdf_intake_registry.py'}
     for name,expected in manifest['repository_files'].items():
-        assert sha256(BUNDLE.normalized(ROOT/name)).hexdigest()==expected
+        assert sha256(BUNDLE.repository_bytes(name)).hexdigest()==expected
     for name, expected in manifest["added_files"].items():
         assert sha256(BUNDLE.normalized(BUNDLE.HERE / Path(name).name)).hexdigest() == expected
     assert not {"app/sheets.py", "app/receipt_pipeline.py", "app/medical_manual.py", ".env"} & set(manifest["baseline_files"])
+
+
+def test_historical_container_registry_stays_exact_when_receipt_runtime_changes(tmp_path,monkeypatch):
+    (tmp_path/'app').mkdir()
+    (tmp_path/'app/pdf_intake_registry.py').write_text('unreviewed current runtime')
+    monkeypatch.setattr(BUNDLE,'ROOT',tmp_path)
+    assert sha256(BUNDLE.repository_bytes('app/pdf_intake_registry.py')).hexdigest()==BUNDLE.MANIFEST['repository_files']['app/pdf_intake_registry.py']
+    with pytest.raises(ValueError,match='container_repository_scope_invalid'):
+        BUNDLE.repository_bytes('app/pdf_analysis_outcomes.py')
 
 
 def test_changed_baseline_fails_before_patch_or_any_external_call(tmp_path, monkeypatch):
