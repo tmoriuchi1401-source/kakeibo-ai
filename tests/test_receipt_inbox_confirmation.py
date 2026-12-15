@@ -207,3 +207,22 @@ def test_normal_slot_resumes_only_unanalyzed_safe_pdf_pages():
     saved['p2']['units']['review']['candidate']=dict(record={'saved':True})
     assert c.resumable_pdf(config(),SOURCE,dict(pages=saved))
     assert not c.resumable_pdf(config(),SOURCE,dict(pages=saved),root)
+
+
+def test_unknown_review_only_units_do_not_monopolize_normal_slot_but_ready_results_continue(monkeypatch):
+    page=dict(source=dict(source_file_id=SID,source_content_hash=SOURCE['sha256'],page_count=2),
+              automatic_classification='normal',observation_complete=True,clearly_sensitive=False)
+    records=dict(p1=dict(page=deepcopy(page),status='analysis_started',analysis=None,units={}),
+        p2=dict(page=deepcopy(page),status='units_observed',analysis={'saved':True},
+                units={'unit-id':dict(status='needs_review',intent=None,candidate=dict(record={'saved':True}))}))
+    root=dict(receipt_hosted_v1=dict(requests={'structure-UUID':dict(kind='pdf_structure',source=SOURCE,native_ref=dict(key=SID))}))
+    before=deepcopy((records,root))
+    monkeypatch.setattr('app.receipt_item_review.fields',lambda _: {})
+    monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'needs_review'})
+    assert not c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
+    monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'ready_to_confirm'})
+    assert c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
+    assert (records,root)==before
+    records['p1'].update(status='units_observed',analysis={'saved':True})
+    monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'needs_human_completion'})
+    assert c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
