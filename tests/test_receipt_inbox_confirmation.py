@@ -215,7 +215,7 @@ def test_unknown_review_only_units_do_not_monopolize_normal_slot_but_ready_resul
     records=dict(p1=dict(page=deepcopy(page),status='analysis_started',analysis=None,units={}),
         p2=dict(page=deepcopy(page),status='units_observed',analysis={'saved':True},
                 units={'unit-id':dict(status='needs_review',intent=None,candidate=dict(record={'saved':True}))}))
-    root=dict(receipt_hosted_v1=dict(requests={'structure-UUID':dict(kind='pdf_structure',source=SOURCE,native_ref=dict(key=SID))}))
+    root=dict(receipt_hosted_v1=dict(requests={'structure-UUID':dict(kind='pdf_structure',native_ref=dict(namespace='pdf_registry',key=SID))}))
     before=deepcopy((records,root))
     monkeypatch.setattr('app.receipt_item_review.fields',lambda _: {})
     monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'needs_review'})
@@ -226,3 +226,22 @@ def test_unknown_review_only_units_do_not_monopolize_normal_slot_but_ready_resul
     records['p1'].update(status='units_observed',analysis={'saved':True})
     monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'needs_human_completion'})
     assert c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
+
+
+def test_owned_structure_hold_uses_native_ref_and_does_not_block_unprocessed_pages():
+    page=dict(source=dict(source_file_id=SID,source_content_hash=SOURCE['sha256'],page_count=2),
+              automatic_classification='normal',observation_complete=True,clearly_sensitive=False)
+    records=dict(p1=dict(page=deepcopy(page),status='units_observed',analysis={'saved':True},units={'done':dict(status='imported')}),
+                 p2=dict(page=deepcopy(page),status='analysis_review',analysis=None,units={}))
+    request=dict(kind='pdf_structure',native_ref=dict(namespace='pdf_registry',key=SID))
+    root=dict(receipt_hosted_v1=dict(requests={'existing-UUID':request}))
+    before=deepcopy((records,root))
+    assert not c.resumable_pdf(None,SOURCE,dict(pages=records),root,normal_automation=True)
+    assert (records,root)==before
+    for field,value in [('key','different-source'),('namespace','receipt_confirmation')]:
+        other=deepcopy(root);other['receipt_hosted_v1']['requests']['existing-UUID']['native_ref'][field]=value
+        assert c.resumable_pdf(None,SOURCE,dict(pages=records),other,normal_automation=True)
+    other=deepcopy(root);other['receipt_hosted_v1']['requests']['existing-UUID']['kind']='pdf_accounting'
+    assert c.resumable_pdf(None,SOURCE,dict(pages=records),other,normal_automation=True)
+    records['p2']['status']='observed'
+    assert c.resumable_pdf(None,SOURCE,dict(pages=records),root,normal_automation=True)
