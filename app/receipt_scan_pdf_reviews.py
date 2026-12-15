@@ -60,8 +60,10 @@ class UnifiedPDFProjection:
         runtime=self.runtime;state=runtime.owner.read();entries=[]
         native=self.service.store.load()
         require(native==self.context.store.load())
-        seen=set()
-        for kind,key in sorted(self.targets):
+        seen=set();targets=sorted(self.targets);self.budget_deferred=0
+        for index,(kind,key) in enumerate(targets):
+            if self.clock()+120>=self.deadline:
+                self.budget_deferred+=len(targets)-index;break
             entry=make_pdf_case(self.service,kind,key);source=entry['source']
             require(type(source) is dict and runtime.purpose_services._source_bindings(entry) is None)
             planned=[s for s in self.plans if s['source_id']==source['source_id']]
@@ -100,15 +102,15 @@ class UnifiedPDFProjection:
             entries.append(entry)
         require(self.service.store.load()==native and self.context.store.load()==native)
         from .receipt_native_migration import STAGE_LIMIT
-        self.deferred=len(entries);written=0;self.budget_deferred=0
+        self.deferred=len(entries)+self.budget_deferred;written=0
         for index,entry in enumerate(entries[:STAGE_LIMIT]):
             # Leave room for the current intake and exact readback. Do not
             # begin a new request merely to meet this run's projection count.
             if self.clock()+120>=self.deadline:
-                self.budget_deferred=len(entries[:STAGE_LIMIT])-written;break
+                self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
             if index and self.case_pacer is not None:self.case_pacer()
             if self.clock()+120>=self.deadline:
-                self.budget_deferred=len(entries[:STAGE_LIMIT])-written;break
+                self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
             stage(runtime,entry,ordinary_question=True)
             written+=1;self.deferred-=1
         return written
