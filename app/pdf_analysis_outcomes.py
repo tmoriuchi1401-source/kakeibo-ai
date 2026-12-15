@@ -13,6 +13,8 @@ KEY='analysis_outcomes'
 RETRY_KEY='analysis_retry'
 MAX_ATTEMPTS=3 # immutable historical outcomes + a later non-transient rejection
 RETRY_DELAY=3600
+SEGMENTATION_POLICY_VERSION=2
+SPATIAL_REJECTIONS={'item_outside_receipt','receipt_positions_changed'}
 CAUSES={'api_503','response_schema','segmentation_review'}
 REASONS={'separation_incomplete','mixed_page_kind','cross_page_continuation','receipt_count_changed',
     'item_positions_missing','item_outside_receipt','receipt_bbox_overlap','item_shared_between_receipts',
@@ -39,7 +41,18 @@ def completed_failure(report):
 
 def due(record,now):
     if record['status']=='analysis_started':return False
-    if record['status']=='analysis_review':return False
+    if record['status']=='analysis_review':
+        history=record.get(KEY,[])
+        last=history[-1]if history else {}
+        diagnostic=last.get('diagnostics',{})
+        reasons=set(diagnostic.get('reason_codes',[]))
+        # One new-policy evaluation of an explicitly returned spatial failure.
+        # Missing evidence, completed Units and old unknown delivery stay held.
+        return bool(not record['analysis']and not record['units']
+            and 0<len(history)<MAX_ATTEMPTS and last.get('cause')=='segmentation_review'
+            and reasons and reasons<=SPATIAL_REJECTIONS
+            and diagnostic.get('segmentation_policy_version',1)<SEGMENTATION_POLICY_VERSION
+            and now>=record.get(RETRY_KEY,{}).get('retry_after',0))
     if record['status']!='analysis_failed':return True
     retry=record.get(RETRY_KEY)
     if retry is not None:return now>=retry['retry_after']
@@ -88,6 +101,8 @@ def finish(record,report,now,*,provenance=None):
         responses=report.get('gemini_responses',0),provenance=provenance)
     reasons=report.get('reason_codes',[])
     details={}
+    if cause=='segmentation_review' and report.get('segmentation_policy_version')==SEGMENTATION_POLICY_VERSION:
+        details['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
     if type(reasons)is list:details['reason_codes']=[r for r in reasons[:16]if type(r)is str and r in REASONS]
     schemas=(report.get('analysis_diagnostic')or{}).get('schema_issues',[])
     if type(schemas)is list:
@@ -144,7 +159,10 @@ def validate(record):
                     or not re.fullmatch('[a-f0-9]{40}',p['sha'])or not re.fullmatch('[a-f0-9]{64}',p['evidence_digest'])):raise ValueError()
         if 'diagnostics'in e:
             d=e['diagnostics']
-            if type(d)is not dict or set(d)-{'reason_codes','schema_issues'}:raise ValueError()
+            if type(d)is not dict or set(d)-{'reason_codes','schema_issues','segmentation_policy_version'}:raise ValueError()
+            if 'segmentation_policy_version'in d and (e['cause']!='segmentation_review'
+                    or type(d['segmentation_policy_version'])is not int
+                    or not 1<=d['segmentation_policy_version']<=SEGMENTATION_POLICY_VERSION):raise ValueError()
             reasons=d.get('reason_codes',[]);schemas=d.get('schema_issues',[])
             if type(reasons)is not list or len(reasons)>16 or any(r not in REASONS for r in reasons):raise ValueError()
             if type(schemas)is not list or len(schemas)>8:raise ValueError()

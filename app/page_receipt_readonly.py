@@ -134,6 +134,8 @@ class ReadonlyPageReceipts:
         return report
 
     def _analyze(self,page,payload,report,previous,render_proof):
+        from .pdf_analysis_outcomes import SEGMENTATION_POLICY_VERSION
+        report['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
         fingerprint=sha256(payload).hexdigest()
         before=self.analyzer.calls
         before_responses=getattr(self.analyzer,'responses',0)

@@ -10,9 +10,9 @@ from test_pdf_intake_authority import page,RAW
 from test_pdf_intake_runner import DB
 
 
-def setup(monkeypatch,report):
-    store=RegistryStore(Memory(),'anchor');first=page(classification='normal')
-    keys=[store.register(page(n,classification='normal'))for n in range(1,first['source']['page_count']+1)]
+def setup(monkeypatch,report,*,source_id='new-pdf'):
+    store=RegistryStore(Memory(),'anchor');first=page(classification='normal',source_id=source_id)
+    keys=[store.register(page(n,classification='normal',source_id=source_id))for n in range(1,first['source']['page_count']+1)]
     now=[10000];calls=[]
     runner=PageIntake(store,lambda _:RAW,DB(),None,lambda permission:SimpleNamespace(permission=permission),analysis_clock=lambda:now[0])
     runner.gate=lambda:SimpleNamespace(authorize=lambda *_:None)
@@ -48,6 +48,69 @@ def test_completed_rejection_keeps_exact_reservation_without_unknown_or_replay(m
     assert all(after['pages'][k]==before['pages'][k]for k in keys[1:])
     whole_source_ai(runner.store,after['pages'][keys[1]]['page'])
     runner.analyze(keys[0]);assert len(calls)==1 and runner.db.writes==[]
+
+
+def test_known_spatial_rejection_gets_one_new_policy_evaluation_without_rewriting_history(monkeypatch):
+    report=error('segmentation');report['reason_codes']=['item_outside_receipt','receipt_positions_changed']
+    runner,keys,now,calls=setup(monkeypatch,report)
+    runner.analyze(keys[0]);old=deepcopy(runner.store.load()['pages'][keys[0]])
+    assert due(old,now[0]) and len(calls)==1
+    from app.pdf_analysis_outcomes import SEGMENTATION_POLICY_VERSION
+    report['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
+    # The same completed rejection now records that the new policy ran.
+    runner.analyze(keys[0]);after=runner.store.load()['pages'][keys[0]]
+    assert after[KEY][0]==old[KEY][0] and len(after[KEY])==2
+    assert after[KEY][-1]['diagnostics']['segmentation_policy_version']==SEGMENTATION_POLICY_VERSION
+    assert not due(after,now[0])
+    runner.analyze(keys[0]);assert len(calls)==2 and runner.db.writes==[]
+
+
+@pytest.mark.parametrize('reason',['cross_page_continuation','mixed_page_kind','receipt_count_changed','separation_incomplete',None])
+def test_ambiguous_or_missing_old_segmentation_evidence_never_rearms(reason,monkeypatch):
+    report=error('segmentation')
+    if reason:report['reason_codes']=['item_outside_receipt',reason]
+    runner,keys,now,calls=setup(monkeypatch,report);runner.analyze(keys[0])
+    assert not due(runner.store.load()['pages'][keys[0]],now[0])
+    runner.analyze(keys[0]);assert len(calls)==1 and runner.db.writes==[]
+
+
+def test_spatial_policy_never_rearms_unknown_or_completed_or_future_retry(monkeypatch):
+    report=error('segmentation');report['reason_codes']=['receipt_positions_changed']
+    runner,keys,now,calls=setup(monkeypatch,report);runner.analyze(keys[0])
+    saved=runner.store.load()['pages'][keys[0]];assert due(saved,now[0])
+    for field,value in [('status','analysis_started'),('analysis',{'already':'saved'}),('units',{'already':'owned'}),
+                        (RETRY_KEY,{'retry_after':now[0]+1})]:
+        held=deepcopy(saved);held[field]=value;assert not due(held,now[0])
+    from app.pdf_analysis_outcomes import MAX_ATTEMPTS
+    held=deepcopy(saved);held[KEY]*=MAX_ATTEMPTS;assert not due(held,now[0])
+
+
+def test_new_policy_success_is_saved_then_posted_without_another_ai_call_or_duplicate(monkeypatch):
+    from app.page_receipt_model import PageUnit,build_receipt_units
+    from app.page_receipt_readonly import standalone_page_readings
+    from app.general_receipt_completion import drafts_for_page
+    from app.receipt_item_review import prepare
+    from test_standalone_receipt_page import readings
+    from test_pdf_intake_runner import CATEGORIES
+    report=error('segmentation');report['reason_codes']=['item_outside_receipt']
+    runner,keys,now,calls=setup(monkeypatch,report,source_id='newPDFSourceFile01');runner.analyze(keys[0])
+    old=deepcopy(runner.store.load()['pages'][keys[0]])
+    p=PageUnit.model_validate(old['page']);pair=standalone_page_readings(readings(),CATEGORIES)
+    result=build_receipt_units(p,*pair,CATEGORIES)
+    manifest={k:result[k]for k in ('page_key','segmentation_digest')}
+    manifest.update(source=p.source.model_dump(),page_number=p.page_number,stable_page_identity=p.stable_page_identity,
+        units=[{k:u[k]for k in ('receipt_unit_id','receipt_index','parent_page_identity','bbox','accounting_status')}for u in result['units']])
+    draft=drafts_for_page(p,manifest,*pair,categories=CATEGORIES)[0]
+    report.clear();report.update(status='would_import',manifest=manifest,payload_sha256='b'*64,
+        completion_drafts=[draft],item_records=[prepare(draft,CATEGORIES)])
+    runner.analyze(keys[0]);saved=deepcopy(runner.store.load()['pages'][keys[0]])
+    assert saved[KEY]==old[KEY] and saved['analysis'] and len(calls)==2
+    runner.analyze(keys[0]);assert runner.store.load()['pages'][keys[0]]==saved and len(calls)==2
+    uid=next(iter(saved['units']))
+    assert runner.post_normal(keys[0],uid,apply=True)['status']=='imported'
+    accounting=deepcopy(runner.db.data)
+    assert runner.post_normal(keys[0],uid,apply=True)['replay']
+    assert runner.db.data==accounting and len(runner.db.writes)==3 and len(calls)==2
 
 
 def test_returned_503_is_next_run_retryable_and_bounded_without_growing_history(monkeypatch):
