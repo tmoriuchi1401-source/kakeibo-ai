@@ -82,6 +82,20 @@ def test_normal_ready_unit_waiting_for_financial_activation_is_not_an_exception(
     assert (service.store.load(),db.data)==before and not db.writes
 
 
+def test_projection_budget_defers_without_started_request_then_next_pass_stages_once(monkeypatch):
+    runtime,_,_,port,_,_,_,service,_,_,key,uid,_,plans,context=rig(monkeypatch)
+    projection=UnifiedPDFProjection(runtime,context,plans,deadline=120,clock=lambda:1)
+    projection.unit(key,uid)
+    old=deepcopy(runtime.owner.store.value);native=deepcopy(service.store.load())
+    assert projection.flush()==0 and projection.deferred==1
+    assert runtime.owner.store.value==old and service.store.load()==native and 'intake'not in port.calls
+    projection.deadline=1000
+    assert projection.flush()==1 and projection.deferred==0
+    requests=deepcopy(runtime.owner.store.value['receipt_hosted_v1']['requests'])
+    assert projection.flush()==0 and port.calls.count('intake')==1
+    assert runtime.owner.store.value['receipt_hosted_v1']['requests']==requests and service.store.load()==native
+
+
 @pytest.mark.parametrize('change',['financial','legacy_plan','authority','metadata','snapshot','source_plan','whole_owner','claimed'])
 def test_changed_owner_source_or_native_blocks_before_first_intake(monkeypatch,change):
     runtime,_,_,port,_,_,_,service,db,metadata,key,uid,runner,plans,context=rig(monkeypatch)
@@ -174,7 +188,7 @@ def test_unknown_original_does_not_consume_analysis_slots_or_stop_another_origin
             state['pages'][key]=dict(page=dict(source=dict(source_file_id=source['source_id']),automatic_classification='normal',observation_complete=True,clearly_sensitive=False),
                 status='analysis_started'if source==sources[0]and number==1 else'observed',analysis=None if source==sources[0]else{'retained':True},authority={},units={})
     calls=[];runner=SimpleNamespace(written=0,unit_limit=3,analyze=lambda key,**_:calls.append(key))
-    store=SimpleNamespace(load=lambda:deepcopy(state));projection=SimpleNamespace(pending=Mock(),flush=lambda:0,deferred=0,legacy_held=0)
+    store=SimpleNamespace(load=lambda:deepcopy(state));projection=SimpleNamespace(pending=Mock(),flush=lambda:0,deferred=0,legacy_held=0,budget_deferred=0)
     monkeypatch.setattr('app.receipt_scan_pdf_reviews.UnifiedPDFProjection',lambda *_args,**_kwargs:projection)
     monkeypatch.setattr(production,'page_count',lambda _:3)
     runtime=SimpleNamespace(owner=SimpleNamespace(read=lambda:{'financial_write_enabled':False},store=SimpleNamespace(value={})),native_apply=False)

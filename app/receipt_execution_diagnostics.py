@@ -141,7 +141,7 @@ PDF_HOLD_HTTP = frozenset({400, 401, 403, 404, 408, 413, 422, 429, 500, 502, 503
 PDF_HOLD_REASONS = frozenset({'schema_complexity', 'unsupported_feature', 'background',
     'tool_required', 'model', 'response_format', 'input_shape', 'media', 'resource_size',
     'authentication', 'parameter', 'required', 'invalid_request'})
-PDF_HOLD_COUNTS = frozenset({'pdf_analysis_held', 'pdf_analysis_requests', 'pdf_outcomes_reconciled',
+PDF_HOLD_COUNTS = frozenset({'pdf_analysis_held', 'pdf_analysis_requests', 'pdf_outcomes_reconciled', 'pdf_budget_deferred',
     'pdf_analysis_other_status', *('pdf_hold_'+s for s in PDF_HOLD_STATUSES),
     *('pdf_api_'+str(s) for s in PDF_HOLD_HTTP), *('pdf_failure_'+s for s in PDF_HOLD_KINDS),
     *('pdf_stage_'+s for s in PDF_HOLD_STAGES), *('pdf_reason_'+s for s in PDF_HOLD_REASONS)})

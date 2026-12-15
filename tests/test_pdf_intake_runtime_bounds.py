@@ -65,7 +65,7 @@ def test_production_context_constructs_real_runner_without_ai_or_write(monkeypat
     runner=context.runner(SimpleNamespace(gemini_api_key='',normal_receipt_gemini_model='unused'))
     assert isinstance(runner,PageIntake)
     assert runner.clock()=='2026-10-10 21:00:00'
-    assert runner.unit_limit==3 and runner.written==0
+    assert runner.unit_limit==1 and runner.written==0
     assert runner.source.__self__ is context
     assert (store.io.raw,store.io.tag,store.io.writes)==before
 
@@ -125,3 +125,24 @@ def test_unknown_without_permission_never_consumes_normal_analysis_slot(monkeypa
     production.process(context,None,[{'source_id':'new-pdf','sha256':page()['source']['source_content_hash'],'page_count':3}],apply=False)
     assert normal in calls and unknown in calls
     assert store.load()['pages'][unknown]['authority']=={}
+
+
+def test_expired_context_defers_before_source_analysis_or_posting_then_next_pass_resumes(monkeypatch):
+    from unittest.mock import Mock
+    from app import pdf_intake_production as production
+    store,keys=registered();before=deepcopy(store.load());calls=[]
+    runner=SimpleNamespace(written=0,unit_limit=1,analyze=lambda key:calls.append(key))
+    source=Mock(return_value=RAW)
+    context=SimpleNamespace(store=store,source=source,runner=lambda _:runner,process_started=0)
+    monkeypatch.setattr(production,'Projection',lambda _:SimpleNamespace(pending=lambda _:None))
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    plans=[dict(source_id='new-pdf',sha256=page()['source']['source_content_hash'],page_count=3)]
+    monkeypatch.setattr(production,'monotonic',lambda:301)
+    answer=production.process(context,None,plans,apply=False)
+    assert answer['deferred']==answer['pdf_budget_deferred']==1 and answer['failure']==0 and not calls
+    from app.production_run import COUNT_KEYS
+    assert 'pdf_budget_deferred'in COUNT_KEYS
+    source.assert_not_called();assert store.load()==before
+    context.process_started=301
+    production.process(context,None,plans,apply=False)
+    assert len(calls)==1 and store.load()==before

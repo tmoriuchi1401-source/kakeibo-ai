@@ -20,6 +20,13 @@ ZERO='receipt-pdf-zero-effect-parent-reconciliation-v1'
 HISTORY='receipt_parent_reconciliation_history'
 OBS=('financial_sha256','financial_metadata_sha256','ui_sha256','source_binding_digest','peer_sha256','review_binding_digest')
 
+def passive_configuration(info,record):
+    passive={'review_shared_sources'}
+    if record['schema']==ZERO:
+        from .receipt_intake_application import KEY
+        passive|={KEY,'review_current_inbox_confirmation'}
+    require(not any(k.startswith('review_')and k not in passive for k in info))
+
 def require(value):
     if not value:raise StateError('receipt_pdf_analysis_reconciliation_changed')
 
@@ -151,9 +158,7 @@ def run_from_environment(env,*,apply):
     from .receipt_reimport_production import ReimportStore
     from .aupay_card_window_preview import GitHub
     record=checked(configuration(env));require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'))
-    passive={'review_shared_sources'}
-    if record['schema']==ZERO:passive|={'review_intake_application','review_current_inbox_confirmation'}
-    info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);require(not any(k.startswith('review_')and k not in passive for k in info))
+    info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);passive_configuration(info,record)
     github=GitHub(env);guard=lambda:execution_guard(env,record,github);guard()
     settings,native,_,_=open_context(env,False);ReceiptOwner(native,financial_apply=True).read()
     if record['schema']==ZERO:

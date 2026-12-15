@@ -24,8 +24,9 @@ from .pdf_review_fields import SHEET_ID, original_uri
 CONFIG_SCHEMA='pdf-intake-production-config-v1'
 PAGE_MARKER='pdf-intake-page-review-v1'
 MAX_FILES=3
-MAX_NEW_PAGE_ANALYSES=3
-PROCESS_BUDGET_SECONDS=600
+MAX_NEW_PAGE_ANALYSES=1
+PROCESS_BUDGET_SECONDS=300
+PROJECTION_BUDGET_SECONDS=600
 
 
 def page_count(raw):
@@ -84,6 +85,7 @@ def open_ownership_registry(env,settings):
 
 class Context:
     def __init__(self,env,settings,db,*,writable,remote_proof=True):
+        self.process_started=monotonic()
         from .receipt_inbox_confirmation import configuration
         self.inbox_confirmation=configuration(env)
         from .settings import service_account_source
@@ -127,7 +129,7 @@ class Context:
             ai=GeminiAI(settings.gemini_api_key,settings.normal_receipt_gemini_model,request_attempts=1)
             return GeminiPageReceipts(ai.client,ai.model,permission,retry_reads=True)
         from .utils import now_jst_string
-        return PageIntake(self.store,self.source,self.db,self.proof,analyzer,clock=now_jst_string,unit_limit=3)
+        return PageIntake(self.store,self.source,self.db,self.proof,analyzer,clock=now_jst_string,unit_limit=1)
 
 
 class Projection:
@@ -209,6 +211,7 @@ class Projection:
 
 
 def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
+    started=getattr(context,'process_started',monotonic())
     if unified_runtime is not None:
         state=unified_runtime.owner.read()
         from .receipt_normal_pdf_posting import has_unit_review
@@ -217,11 +220,12 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
             raise StateError('receipt_scan_pdf_review_changed')
         from .receipt_scan_pdf_reviews import UnifiedPDFProjection
         from .sheets import SheetsReadPacer
-        projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61))
+        projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61),
+                                        deadline=started+PROJECTION_BUDGET_SECONDS,clock=monotonic)
     else:projection=Projection(context)
     runner=context.runner(settings)
     counts={'found':0,'written':0,'needs_review':0,'unchanged':0,'failure':0}
-    started=monotonic();analyzed=0
+    analyzed=0
     if len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
     sources={p['source_id'] for p in plans}
     held_sources={r['page']['source']['source_file_id'] for r in context.store.load()['pages'].values()if r['status']=='analysis_started'}
@@ -238,6 +242,9 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
     offset=(int(time())//10800)%len(pending) if pending else 0
     selected=set((pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
     for source in plans:
+        if monotonic()-started>=PROCESS_BUDGET_SECONDS:
+            counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
+            counts['deferred']=counts.get('deferred',0)+1;continue
         from .receipt_source_identity import pdf_original
         original=pdf_original(unified_runtime.owner.store.value,source)if unified_runtime is not None else None
         def source_guard(page):
@@ -266,8 +273,10 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
             record=context.store.load()['pages'][key]
             if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
-            if (monotonic()-started>=PROCESS_BUDGET_SECONDS
-                    or new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
+            if monotonic()-started>=PROCESS_BUDGET_SECONDS:
+                counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
+                counts['deferred']=counts.get('deferred',0)+1;continue
+            if (new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
                     or new_analysis and key not in selected
                     or new_analysis and analyzed>=MAX_NEW_PAGE_ANALYSES
                     or new_analysis and runner.written>=runner.unit_limit):
@@ -289,6 +298,9 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 continue
             except Exception:counts['failure']+=1;continue
             for uid in context.store.load()['pages'][key]['units']:
+                if monotonic()-started>=PROCESS_BUDGET_SECONDS:
+                    counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
+                    counts['deferred']=counts.get('deferred',0)+1;continue
                 counts['found']+=1
                 try:
                     unit=context.store.load()['pages'][key]['units'][uid]
@@ -356,6 +368,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         counts['unified_cases']=projection.flush()
         counts['unified_deferred']=projection.deferred
         counts['legacy_projection_held']=projection.legacy_held
+        if projection.budget_deferred:counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+projection.budget_deferred
     return counts
 
 

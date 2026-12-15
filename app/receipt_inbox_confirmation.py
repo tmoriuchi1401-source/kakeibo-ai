@@ -101,8 +101,13 @@ def resumable_pdf(config,source,registry,root=None,*,normal_automation=False,cat
     def ready(u):
         if categories is None:return not normal_automation
         from .receipt_item_review import evaluate,fields
-        return evaluate(u['candidate']['record'],fields(u['candidate']['record']),categories)['status']=='ready_to_confirm'
+        # A deferred exception projection also needs its next ordinary pass.
+        # This is intake eligibility, never an accounting permission.
+        return evaluate(u['candidate']['record'],fields(u['candidate']['record']),categories)['status']in {'ready_to_confirm','needs_review','needs_human_completion'}
+    structure_reviewed=any(r.get('kind')=='pdf_structure'and r.get('source',{}).get('source_id')==source['source_id']
+                           for r in (root or {}).get('receipt_hosted_v1',{}).get('requests',{}).values()if r)
     return (not unknown and any(r['status'] not in TERMINAL and not r['analysis'] and not r['units'] and due(r,int(time())) for r in records)
+        or not unknown and not structure_reviewed and any(r['status']=='analysis_review'for r in records)
         or any(u['status'] not in TERMINAL and u.get('intent') is None and uid not in reviewed
                and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')and ready(u)
                for r in records for uid,u in r['units'].items()))
