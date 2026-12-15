@@ -9,12 +9,19 @@ import json
 import re
 from time import monotonic
 
-from .drive_run_state import StateError
+from .drive_run_state import StateError, DriveStateTransport
 from .pdf_intake_authority import MAX_BYTES, MAX_ACTIVE_PAGES, canonical, digest, page_key, validate_page
 
 SCHEMA = 'pdf-intake-current-v1'
 TERMINAL = frozenset({'imported', 'reconciled_existing', 'medical_manual_imported',
                       'duplicate_confirmed', 'intentionally_skipped'})
+
+
+class DriveReadDeferred(StateError):
+    """Known transient GET exhaustion, never evidence about a write outcome."""
+    def __init__(self, http_status=None):
+        super().__init__('pdf_intake_drive_read_deferred')
+        self.http_status = http_status
 
 
 def strong_etag(value):
@@ -144,19 +151,55 @@ class DriveRegistryIO:
         self.http = session or AuthorizedSession(service_account.Credentials.from_service_account_info(info, scopes=[scope]))
         self.anchor = digest([SCHEMA, config])
         self.deadline = None
+        self.mutation_attempted = False
 
     def begin_request(self): self.deadline = monotonic() + 45
     def end_request(self): self.deadline = None
 
     def _request(self, method, url, **kwargs):
-        remaining = 20 if self.deadline is None else min(20, self.deadline-monotonic())
-        if remaining <= 0: raise StateError('pdf_intake_drive_deadline')
-        try: response = self.http.request(method, url, timeout=remaining, allow_redirects=False, **kwargs)
-        except Exception: raise StateError('pdf_intake_drive_unavailable') from None
-        if response.status_code == 412: raise StateError('HTTP_412')
-        if response.status_code != 200: raise StateError('pdf_intake_drive_unavailable')
-        if len(response.content) > 50 * 1024 * 1024: raise StateError('pdf_intake_drive_size_limit')
-        return response
+        from googleapiclient.errors import HttpError
+        from httplib2 import Response
+        from requests.exceptions import Timeout, ConnectionError as RequestConnectionError
+        io = self
+        read_deadline = min(monotonic()+45, self.deadline if self.deadline is not None else float('inf'))
+        class ReadRequest:
+            transient = False
+            status = None
+            def execute(self, num_retries=0):
+                remaining = min(20, read_deadline-monotonic()) if method == 'GET' else (
+                    20 if io.deadline is None else min(20, io.deadline-monotonic()))
+                if remaining <= 0:
+                    if method == 'GET':raise DriveReadDeferred()
+                    raise StateError('pdf_intake_drive_deadline')
+                self.transient = False
+                self.status = None
+                try:
+                    response = io.http.request(method, url, timeout=remaining, allow_redirects=False, **kwargs)
+                except (Timeout, RequestConnectionError, TimeoutError, ConnectionError):
+                    self.transient = method == 'GET'
+                    raise ConnectionError('pdf_intake_drive_unavailable') from None
+                self.status = response.status_code
+                if response.status_code == 412: raise StateError('HTTP_412')
+                if response.status_code != 200:
+                    quota = False
+                    if response.status_code == 403:
+                        try:
+                            reasons = {x.get('reason') for x in response.json()['error']['errors']}
+                            quota = bool(reasons) and reasons <= {'rateLimitExceeded', 'userRateLimitExceeded'}
+                        except (ValueError, KeyError, TypeError, AttributeError):pass
+                    self.transient = method == 'GET' and (quota or response.status_code in {429,500,502,503,504})
+                    raise HttpError(Response({'status': str(response.status_code)}), response.content)
+                if len(response.content) > 50 * 1024 * 1024: raise StateError('pdf_intake_drive_size_limit')
+                return response
+        request = ReadRequest()
+        # Latch before sending. Even a failed PUT must forbid ordinary deferral.
+        if method != 'GET': self.mutation_attempted = True
+        try:
+            return DriveStateTransport._read_request(request) if method == 'GET' else request.execute()
+        except StateError:raise
+        except Exception:
+            if request.transient: raise DriveReadDeferred(request.status) from None
+            raise StateError('pdf_intake_drive_unavailable') from None
 
     def metadata(self, fid, fields):
         return self._request('GET', 'https://www.googleapis.com/drive/v2/files/'+fid,
