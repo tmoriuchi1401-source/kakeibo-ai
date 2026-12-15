@@ -20,6 +20,33 @@ from .receipt_text_extraction import _extract_receipt_text
 from .receipt_privacy_gate import ReceiptPrivacyBlocked,evaluate_receipt_privacy
 from .page_receipt_ai import fresh_render_proof
 
+
+def standalone_page_readings(readings,categories,*,previous=None):
+    """A corroborated one-receipt page needs no spatial receipt assignment.
+
+    Use the entire already privacy-checked page for its local evidence. Keep
+    multi-receipt/continuation ambiguity and frozen manifest identity intact.
+    Category and item disagreement still pass through the existing validator.
+    """
+    from copy import deepcopy
+    from .page_receipt_model import Box
+    from .pdf_receipt_policy import validate_receipt_result
+    if (previous is not None or len(readings)!=2 or any(
+            len(r.receipts)!=1 or not r.separation_complete
+            or r.mixed_page_kind_suspected or r.cross_page_continuation_suspected for r in readings)):
+        return readings
+    results=[r.receipts[0].receipt for r in readings]
+    if (any(not r.merchant.strip() or r.transaction_kind!='purchase' for r in results)
+            or len({(r.date,r.merchant.strip(),r.total)for r in results})!=1):
+        return readings
+    if any(set(validate_receipt_result(r,categories)[1])-{'カテゴリ不正'}for r in results):
+        return readings
+    normalized=deepcopy(readings)
+    for reading in normalized:
+        reading.receipts[0].bbox=Box(left=0,top=0,right=1,bottom=1)
+    return normalized
+
+
 class PageReceiptBudget(WorkBudget):
     @contextmanager
     def page(self,pixels):
@@ -107,6 +134,8 @@ class ReadonlyPageReceipts:
         return report
 
     def _analyze(self,page,payload,report,previous,render_proof):
+        from .pdf_analysis_outcomes import SEGMENTATION_POLICY_VERSION
+        report['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
         fingerprint=sha256(payload).hexdigest()
         before=self.analyzer.calls
         before_responses=getattr(self.analyzer,'responses',0)
@@ -121,6 +150,7 @@ class ReadonlyPageReceipts:
                 'item_count':len(located.receipt.items),'item_sum':sum(x.amount for x in located.receipt.items),
                 'transaction_kind':located.receipt.transaction_kind}
                 for i,located in enumerate(ordered(reading),1)] for reading in readings]
+            readings=standalone_page_readings(readings,self.categories,previous=previous)
             if segmentation_issues(*readings):
                 report.update(build_receipt_units(page,*readings,self.categories,previous=previous));return report
             texts,gates=unit_observations(payload,readings[1])

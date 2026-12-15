@@ -243,5 +243,20 @@ def test_owned_structure_hold_uses_native_ref_and_does_not_block_unprocessed_pag
         assert c.resumable_pdf(None,SOURCE,dict(pages=records),other,normal_automation=True)
     other=deepcopy(root);other['receipt_hosted_v1']['requests']['existing-UUID']['kind']='pdf_accounting'
     assert c.resumable_pdf(None,SOURCE,dict(pages=records),other,normal_automation=True)
+
+
+def test_returned_geometry_hold_can_resume_once_without_replacing_existing_structure_request():
+    page=dict(source=dict(source_file_id=SID,source_content_hash=SOURCE['sha256'],page_count=2),
+              automatic_classification='normal',observation_complete=True,clearly_sensitive=False)
+    records=dict(p1=dict(page=deepcopy(page),status='units_observed',analysis={'saved':True},units={'done':dict(status='imported')}),
+        p2=dict(page=deepcopy(page),status='analysis_review',analysis=None,units={},analysis_outcomes=[
+            dict(cause='segmentation_review',diagnostics=dict(reason_codes=['item_outside_receipt']))]))
+    root=dict(receipt_hosted_v1=dict(requests={'existing-UUID':dict(kind='pdf_structure',native_ref=dict(namespace='pdf_registry',key=SID))}))
+    before=deepcopy((records,root))
+    assert c.resumable_pdf(None,SOURCE,dict(pages=records),root,normal_automation=True)
+    assert (records,root)==before
+    from app.pdf_analysis_outcomes import SEGMENTATION_POLICY_VERSION
+    records['p2']['analysis_outcomes'][-1]['diagnostics']['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
+    assert not c.resumable_pdf(None,SOURCE,dict(pages=records),root,normal_automation=True)
     records['p2']['status']='observed'
     assert c.resumable_pdf(None,SOURCE,dict(pages=records),root,normal_automation=True)

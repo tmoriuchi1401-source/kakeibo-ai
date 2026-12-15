@@ -127,6 +127,40 @@ def test_unknown_without_permission_never_consumes_normal_analysis_slot(monkeypa
     assert store.load()['pages'][unknown]['authority']=={}
 
 
+def test_saved_ready_unit_posts_first_and_avoids_new_ai_after_unit_limit(monkeypatch):
+    from app import pdf_intake_production as production
+    from test_pdf_intake_runner import rig
+    runner,key,uid,db=rig();sid=runner.store.load()['pages'][key]['page']['source']['source_file_id']
+    for number in (1,3):runner.store.register(page(number,classification='normal',source_id=sid))
+    state=runner.store.load();state['pages'][key]['analysis']=dict(
+        manifest=deepcopy(state['pages'][key]['units'][uid]['candidate']['manifest']),
+        payload_hash='a'*64,analyzed_at=runner.clock())
+    state['pages'][key]['status']='units_observed';state['generation']+=1;runner.store.save(state)
+    load=runner.store.load
+    def unparsed_first():
+        value=load();value['pages']=dict(sorted(value['pages'].items(),key=lambda pair:bool(pair[1]['analysis'])))
+        return value
+    monkeypatch.setattr(runner.store,'load',unparsed_first)
+    runner.unit_limit=1;runner.gate=lambda:SimpleNamespace(authorize=lambda *_:None)
+    analyze=runner.analyze;entered=[]
+    def cached_only(current):
+        entered.append(current)
+        assert current==key,'new AI must not precede the saved validated Unit'
+        return analyze(current)
+    runner.analyze=cached_only
+    context=SimpleNamespace(store=runner.store,source=lambda _:RAW,runner=lambda _:runner)
+    monkeypatch.setattr(production,'Projection',lambda _:SimpleNamespace(hide_pending=lambda *_:None,hide=lambda *_:None))
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    monkeypatch.setattr(production,'monotonic',lambda:0)
+    plan=dict(source_id=sid,sha256=page()['source']['source_content_hash'],page_count=3)
+    counts=production.process(context,None,[plan],apply=True,financial_write=True)
+    assert counts['written']==1 and counts['deferred']==2 and entered==[key]
+    assert len(db.writes)==3
+    before=deepcopy(db.data)
+    assert runner.post_normal(key,uid,apply=True)['replay']
+    assert db.data==before and len(db.writes)==3
+
+
 def test_expired_context_defers_before_source_analysis_or_posting_then_next_pass_resumes(monkeypatch):
     from unittest.mock import Mock
     from app import pdf_intake_production as production

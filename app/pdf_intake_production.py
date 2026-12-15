@@ -273,6 +273,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                 raise StateError('pdf_intake_source_changed')
             state=context.store.load();keys=[k for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
             if len(keys)!=source['page_count']:raise StateError('pdf_intake_source_pages_missing')
+            # Reuse saved Units before a new AI reading can consume the budget.
+            # Existing Unit ownership, input and accounting gates still apply.
+            keys.sort(key=lambda key:not bool(state['pages'][key]['analysis']))
         except DriveReadDeferred:raise
         except Exception:counts['failure']+=1;continue
         unknown=[k for k in keys if state['pages'][k]['status']=='analysis_started']
