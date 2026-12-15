@@ -12,7 +12,7 @@ def require(value):
 
 
 class UnifiedPDFProjection:
-    def __init__(self,runtime,context,plans,*,case_pacer=None,deadline=float('inf'),clock=monotonic):
+    def __init__(self,runtime,context,plans,*,case_pacer=None,deadline=float('inf'),clock=monotonic,before_stage=None):
         from .receipt_hosted import HostedReceiptPipeline
         from .receipt_hosted_writer import NativeReceiptWriter,ProductionReceiptAuthority
         from .receipt_purpose_owner import NativePurposeServices
@@ -39,6 +39,7 @@ class UnifiedPDFProjection:
         self.deadline=deadline
         self.clock=clock
         self.budget_deferred=0
+        self.before_stage=before_stage
 
     def pending(self,key):
         from .pdf_intake_registry import TERMINAL
@@ -111,6 +112,7 @@ class UnifiedPDFProjection:
             if index and self.case_pacer is not None:self.case_pacer()
             if self.clock()+120>=self.deadline:
                 self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
+            if self.before_stage is not None:self.before_stage()
             stage(runtime,entry,ordinary_question=True)
             written+=1;self.deferred-=1
         return written

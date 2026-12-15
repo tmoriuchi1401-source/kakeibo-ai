@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 from .drive_run_state import StateError
 from .pdf_intake_authority import digest, page_key, eligible_for_hga
-from .pdf_intake_registry import DriveRegistryIO, RegistryStore, TERMINAL
+from .pdf_intake_registry import DriveRegistryIO, RegistryStore, TERMINAL, DriveReadDeferred
 from .pdf_intake_runner import PageIntake, observe_source
 from .receipt_item_review import card
 from .receipt_item_review_ui import SCHEMA, encoded_rows, requests, read_snapshot, cell_range
@@ -211,6 +211,21 @@ class Projection:
 
 
 def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
+    effects={'attempted':False}
+    def before_effect():effects['attempted']=True
+    try:
+        return _process(context,settings,plans,apply=apply,financial_write=financial_write,
+                        unified_runtime=unified_runtime,before_effect=before_effect)
+    except DriveReadDeferred:
+        if (unified_runtime is None or effects['attempted']
+                or getattr(context.store.io,'mutation_attempted',True)):
+            raise
+        # No AI, registry, financial or review write was reached. Native state
+        # stays resumable; ordinary completion releases only this parent attempt.
+        return dict(deferred=len(plans),pdf_drive_read_deferred=1)
+
+
+def _process(context,settings,plans,*,apply,financial_write,unified_runtime,before_effect):
     started=getattr(context,'process_started',monotonic())
     if unified_runtime is not None:
         state=unified_runtime.owner.read()
@@ -221,7 +236,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         from .receipt_scan_pdf_reviews import UnifiedPDFProjection
         from .sheets import SheetsReadPacer
         projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61),
-                                        deadline=started+PROJECTION_BUDGET_SECONDS,clock=monotonic)
+                                        deadline=started+PROJECTION_BUDGET_SECONDS,clock=monotonic,before_stage=before_effect)
     else:projection=Projection(context)
     runner=context.runner(settings)
     counts={'found':0,'written':0,'needs_review':0,'unchanged':0,'failure':0}
@@ -258,6 +273,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 raise StateError('pdf_intake_source_changed')
             state=context.store.load();keys=[k for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
             if len(keys)!=source['page_count']:raise StateError('pdf_intake_source_pages_missing')
+        except DriveReadDeferred:raise
         except Exception:counts['failure']+=1;continue
         unknown=[k for k in keys if state['pages'][k]['status']=='analysis_started']
         if unknown and unified_runtime is not None:
@@ -285,6 +301,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                 if new_analysis:analyzed+=1
                 from .receipt_inbox_confirmation import scope as inbox_scope
                 with inbox_scope(getattr(context,'inbox_confirmation',None),source,raw):
+                    if not record['analysis']:before_effect()
                     result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
                 for code,value in result.get('hold_counts',{}).items():counts[code]=counts.get(code,0)+value
                 if not context.store.load()['pages'][key]['units']:
@@ -292,6 +309,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                     if apply:projection.pending(key)
                     continue
                 if apply:projection.hide_pending(key)
+            except DriveReadDeferred:raise
             except StateError:
                 counts['needs_review']+=1
                 if apply:projection.pending(key)
@@ -314,6 +332,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                         outcome={'status':'posting_authority_required','write':0}
                     elif unit['candidate'].get('ui_projected'):
                         snapshot=projection.snapshot(key,uid)
+                        before_effect()
                         outcome=runner.post_manual(key,uid,snapshot,apply=apply and financial_write)
                         if outcome.get('status')=='posting_authority_required' and apply and financial_write:
                             prepared=runner.prepare_manual(key,uid,snapshot)
@@ -329,9 +348,12 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                                 unified_runtime._fresh(original)
                             execution_guard()
                             from .receipt_normal_pdf_posting import link_existing_unit
+                            before_effect()
                             outcome=link_existing_unit(unified_runtime,runner,key,uid,original)
                             if outcome is None:outcome=runner.post_normal(key,uid,apply=True,execution_guard=execution_guard)
-                        else:outcome=runner.post_normal(key,uid,apply=apply and financial_write)
+                        else:
+                            before_effect()
+                            outcome=runner.post_normal(key,uid,apply=apply and financial_write)
                     if (unified_runtime is not None and financial_write
                             and (outcome.get('retry_allowed') is False or outcome.get('write_outcome')=='unknown')):
                         raise StateError('pdf_registered_reconciliation_required')
@@ -349,6 +371,7 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
                     else:
                         counts['needs_review']+=1
                         if apply:projection.unit(key,uid)
+                except DriveReadDeferred:raise
                 except StateError as error:
                     if (unified_runtime is not None and financial_write
                             and str(error)=='pdf_registered_reconciliation_required'):

@@ -603,6 +603,7 @@ class HostedReceiptPipeline:
         if self.restricted_intake and plans:
             raise StateError('receipt_intake_scope_multipage')
         from .pdf_intake_production import Context, process
+        from .pdf_intake_registry import DriveReadDeferred
         state = self.owner.read()
         safe, held = [], 0
         for source in plans:
@@ -619,6 +620,9 @@ class HostedReceiptPipeline:
         if safe:
             try:
                 context = Context(env, settings, self.pipeline.db, writable=True, remote_proof=False)
+            except DriveReadDeferred:
+                counts.update(deferred=len(safe),pdf_drive_read_deferred=1)
+                return counts
             except Exception:
                 counts['needs_review'] += len(safe)
                 return counts
