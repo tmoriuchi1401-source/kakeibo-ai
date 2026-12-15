@@ -45,6 +45,18 @@ def test_zero_effect_archive_release_keeps_every_old_UNKNOWN_and_all_normal_perm
     assert registry==fence
 
 
+def test_zero_effect_operator_keeps_registered_kind_configuration_passive_and_exact():
+    from app.receipt_intake_application import KEY
+    info={KEY:dict(schema='registered-intake-kind-v1',approval_reference='synthetic-prior-approval'),
+          'review_current_inbox_confirmation':{'saved':True},'review_shared_sources':{'saved':True}}
+    before=deepcopy(info)
+    r.passive_configuration(info,{'schema':r.ZERO})
+    assert info==before
+    for forbidden in ['review_only_plan','review_manual_posting','review_pdf_posting','review_intake_application']:
+        with pytest.raises(StateError):r.passive_configuration(dict(info,**{forbidden:{}}),{'schema':r.ZERO})
+    with pytest.raises(StateError):r.passive_configuration(info,{'schema':r.SCHEMA})
+
+
 @pytest.mark.parametrize('change',['financial','ui','registry','source','peer','parent','native','decision','extra_source','case_count'])
 def test_changed_evidence_never_releases_parent_or_archives(change):
     k,registry=fixture();record=k['record'];original_observe=k['observe']
