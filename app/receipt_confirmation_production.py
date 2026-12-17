@@ -441,9 +441,12 @@ def execute(env,apply,diagnostic=lambda _:None):
         if hosted:
             plan['hosted_receipts']=True
             if 'review_only_plan' not in store.value['receipt_hosted_v1']:
-                from .receipt_scan_questions import references
-                questions=references(question_before,store.value.get('confirmation_items',{}),folder)
-                if questions:plan['native_questions']=questions
+                from .receipt_scan_questions import references,enqueue
+                questions=references(question_before,store.value.get('confirmation_items',{}),folder,
+                    **({'limit':None} if window is not None else {}))
+                if window is not None:
+                    enqueue(store,questions,normal_authority.check)
+                elif questions:plan['native_questions']=questions
         path=Path(env['RECEIPT_SCAN_PLAN']);path.write_text(json.dumps(plan),encoding='utf-8');path.chmod(0o600)
     if not hosted and review.refresh_needed():
         # Existing display writer, only after actual accounting changes.

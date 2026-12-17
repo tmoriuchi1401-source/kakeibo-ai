@@ -200,6 +200,7 @@ def receipts(settings, *, apply: bool) -> dict:
                 if os.environ.get('RECEIPT_INTAKE_LIMIT')=='all':
                     from .receipt_work_window import WorkWindow
                     pipeline.work_window=WorkWindow(dict(os.environ),db=db)
+                    pipeline.defer_pdf_projection=True
                 if 'review_only_plan' in pipeline.owner.read():
                     raise ValueError('receipt_review_only_scan_required')
                 if 'native_questions' in scan_plan:
@@ -248,6 +249,14 @@ def receipts(settings, *, apply: bool) -> dict:
                 stage = 'receipt_projection'
                 from .expense_view import ExpenseViewPipeline
                 ExpenseViewPipeline(db).refresh()
+            if hosted and getattr(pipeline,'work_window',None) is not None:
+                for name,value in pipeline.flush_pdf_projections().items():counts[name]=counts.get(name,0)+value
+                from .receipt_scan_questions import stage_queued
+                from .sheets import SheetsReadPacer
+                questions=stage_queued(pipeline,normalize_folder_id(settings.receipt_drive_folder_id),
+                    pipeline.work_window,case_pacer=SheetsReadPacer(interval=61))
+                counts['needs_review']+=questions['staged']
+                counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+questions['deferred']
         except Exception as error:
             from .production_run import SourceFailure,failure_diagnostic
             raise SourceFailure(source_error_code(error), stage, counts,

@@ -441,10 +441,14 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                     if archive_terminal(context,source['source_id'],source['sha256']):counts['archived']=counts.get('archived',0)+1
             except StateError:counts['archive_held']=counts.get('archive_held',0)+1
     if unified_runtime is not None:
-        counts['unified_cases']=projection.flush()
-        counts['unified_deferred']=projection.deferred
-        counts['legacy_projection_held']=projection.legacy_held
-        if projection.budget_deferred:counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+projection.budget_deferred
+        if window is not None and getattr(unified_runtime,'defer_pdf_projection',False):
+            if not hasattr(unified_runtime,'pending_pdf_projections'):unified_runtime.pending_pdf_projections=[]
+            unified_runtime.pending_pdf_projections.append(projection)
+        else:
+            counts['unified_cases']=projection.flush()
+            counts['unified_deferred']=projection.deferred
+            counts['legacy_projection_held']=projection.legacy_held
+            if projection.budget_deferred:counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+projection.budget_deferred
         if window is not None and apply and last_source is not None:
             from .receipt_work_window import advance
             advance(unified_runtime.owner.store,'pdf',last_source,unified_runtime.writer.authority.check)

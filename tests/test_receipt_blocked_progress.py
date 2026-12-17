@@ -104,6 +104,29 @@ def test_partial_pdf_observation_does_not_block_later_normal_original_in_all_sco
     assert db.calls==ai.analyze_receipt.call_count==0
 
 
+def test_four_new_medical_holds_do_not_block_normal_plan_or_three_case_handoff(monkeypatch,tmp_path):
+    from app.receipt_scan_questions import backlog
+    runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path)
+    held=[dict(id='000-private-held-'+str(n),version='1',mimeType='image/png')for n in range(4)]
+    from app.google_clients import read_only_drive_service
+    reader=read_only_drive_service()
+    reader.files().list().execute.return_value=dict(files=held+[single])
+    original_download=download.side_effect
+    download.side_effect=lambda sid,*args:b'private-local-only:'+sid.encode() if sid!=single['id'] else original_download(sid,*args)
+    # Distinct local observations; neither path opens an external parser.
+    monkeypatch.setattr(scan,'evaluate_receipt_privacy',lambda raw,*a,**k:SimpleNamespace(
+        classification='medical' if raw.startswith(b'private-') else 'normal',gemini_allowed=not raw.startswith(b'private-')))
+    old=deepcopy(runtime.owner.store.value.get('confirmation_items',{}))
+    result,plan=run(1,enabled='true',limit='all')
+    assert result['inbox_evaluated']==5 and result['medical_detected']==4
+    assert download.call_args_list[-1].args[0]==single['id']
+    assert [s['source_id']for s in plan['sources']]==[single['id']] and 'native_questions'not in plan
+    queued=backlog(runtime.owner.store.value)
+    assert len(queued)==4 and {q['source']['source_id']for q in queued}=={f['id']for f in held}
+    assert all(runtime.owner.store.value['confirmation_items'][k]==v for k,v in old.items())
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
 def test_missing_list_checksum_cannot_create_a_second_native_owner(monkeypatch,tmp_path):
     from hashlib import sha256
     runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path)

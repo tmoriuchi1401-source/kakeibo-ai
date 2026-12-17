@@ -648,6 +648,18 @@ class HostedReceiptPipeline:
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
         return counts
 
+    def flush_pdf_projections(self):
+        counts=dict(unified_cases=0,unified_deferred=0,legacy_projection_held=0)
+        for projection in getattr(self,'pending_pdf_projections',[]):
+            if not self.work_window.can_start('projection'):
+                counts['unified_deferred']+=len(projection.targets);continue
+            counts['unified_cases']+=projection.flush()
+            counts['unified_deferred']+=projection.deferred
+            counts['legacy_projection_held']+=projection.legacy_held
+            counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+projection.budget_deferred
+        self.pending_pdf_projections=[]
+        return counts
+
 
 def production_authority(settings,env):
     """Same fixed workflow, durable parent receipt attempt and current main."""

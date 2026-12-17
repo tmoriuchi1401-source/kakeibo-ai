@@ -74,6 +74,20 @@ def test_unknown_financial_response_stops_before_the_next_original(monkeypatch):
     assert last['intent']is None
 
 
+def test_all_originals_finish_accounting_before_any_exception_projection(monkeypatch):
+    from app.receipt_hosted import HostedReceiptPipeline
+    context,runtime,runner,db,plans,units,projection=many(monkeypatch)
+    runtime.defer_pdf_projection=True;runtime.work_window=context.work_window
+    projection.flush=Mock(side_effect=lambda:0 if len(db.writes)==6 else pytest.fail('Exception display preceded later accounting'))
+    for plan in plans:
+        production.process(context,None,[plan],apply=True,financial_write=True,unified_runtime=runtime)
+    assert len(db.writes)==6 and len(runtime.pending_pdf_projections)==3
+    projection.flush.assert_not_called()
+    counts=HostedReceiptPipeline.flush_pdf_projections(runtime)
+    assert counts['unified_cases']==0 and projection.flush.call_count==3
+    assert not runtime.pending_pdf_projections
+
+
 def test_missing_small_category_and_payment_do_not_block_later_normal_originals(monkeypatch):
     from app.page_receipt_model import digest
     from app.receipt_item_review import card

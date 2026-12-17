@@ -14,7 +14,10 @@ def require(value):
     if not value:raise StateError('receipt_scan_question_changed')
 
 
-def references(before, after, folder_id):
+BACKLOG='receipt_scan_question_backlog_v1'
+
+
+def references(before, after, folder_id, *, limit=3):
     """Only questions newly created by this scan; never adopt old UI choices."""
     from .receipt_confirmation import review_id
     require(type(before) is dict and type(after) is dict)
@@ -26,8 +29,62 @@ def references(before, after, folder_id):
             and item.get('folder_id')==folder_id and review_id(item['kind'],item['source'])==key)
         result.append(dict(kind=item['kind'],native_ref=dict(namespace='receipt_confirmation',key=key,
             snapshot_digest=digest(item)),source=deepcopy(item['source']),folder_id=folder_id))
-    require(len(result)<=3)
+    require(limit in (3,None) and (limit is None or len(result)<=limit))
     return result
+
+
+def backlog(root):
+    rows=root.get(BACKLOG,[])
+    require(type(rows) is list)
+    keys=set()
+    for row in rows:
+        require(type(row) is dict and set(row)=={'kind','native_ref','source','folder_id'}
+            and row['kind'] in {'medical','intake'} and type(row['native_ref']) is dict)
+        ref=row['native_ref']
+        require(set(ref)=={'namespace','key','snapshot_digest'} and ref['namespace']=='receipt_confirmation'
+            and type(ref['key']) is str and ref['key'] not in keys
+            and type(ref['snapshot_digest']) is str and re.fullmatch('[a-f0-9]{64}',ref['snapshot_digest']))
+        require(type(row['source']) is dict and set(row['source'])=={'source_id','sha256','version','mime_type'}
+            and type(row['folder_id']) is str)
+        keys.add(ref['key'])
+    return deepcopy(rows)
+
+
+def _save_backlog(store,rows,guard):
+    backlog({BACKLOG:rows});guard()
+    require(store.transport.read()==store.payload)
+    root=deepcopy(store.value)
+    if rows:root[BACKLOG]=deepcopy(rows)
+    else:root.pop(BACKLOG,None)
+    store.save(root,preserve_hosted=True)
+
+
+def enqueue(store,rows,guard):
+    """Only newly observed references; never enumerate/adopt old questions."""
+    pending=backlog(store.value);known={r['native_ref']['key']:r for r in pending}
+    for row in rows:
+        key=row['native_ref']['key']
+        if key in known:require(known[key]==row)
+        else:pending.append(deepcopy(row));known[key]=row
+    if pending!=backlog(store.value):_save_backlog(store,pending,guard)
+
+
+def stage_queued(runtime,folder_id,window,*,case_pacer=None):
+    """Reuse single-case checked handoffs after accounting; retain budget deferrals."""
+    written=0;first=True
+    while backlog(runtime.owner.store.value) and window.can_start('projection'):
+        row=backlog(runtime.owner.store.value)[0]
+        if not first and case_pacer is not None:
+            case_pacer()
+            if not window.can_start('projection'):break
+        written+=stage(runtime,[row],folder_id)
+        if first and case_pacer is not None:case_pacer()
+        first=False
+        # A lost intake reply never reaches this acknowledgement. The ordinary
+        # started/UNKNOWN owner fence prevents a subsequent automatic resend.
+        pending=backlog(runtime.owner.store.value);require(pending[0]==row)
+        _save_backlog(runtime.owner.store,pending[1:],runtime.writer.authority.check)
+    return dict(staged=written,deferred=len(backlog(runtime.owner.store.value)))
 
 
 def checked(runtime, rows, folder_id):

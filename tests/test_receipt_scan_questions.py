@@ -97,6 +97,67 @@ def test_lost_intake_reply_keeps_started_owner_and_never_replays(monkeypatch):
     assert port.calls.count('intake')==1
 
 
+def test_new_question_backlog_resumes_after_budget_without_adopting_old_questions(monkeypatch):
+    runtime,_,ai,port,db,_,_,_,service,rows=rig(monkeypatch)
+    before=deepcopy(service.items)
+    questions.enqueue(runtime.owner.store,rows,runtime.writer.authority.check)
+    assert questions.backlog(runtime.owner.store.value)==rows and service.items==before
+    assert questions.stage_queued(runtime,'synthetic-folder',SimpleNamespace(can_start=lambda _:False))==dict(staged=0,deferred=1)
+    assert 'intake'not in port.calls
+    result=questions.stage_queued(runtime,'synthetic-folder',SimpleNamespace(can_start=lambda _:True))
+    assert result==dict(staged=1,deferred=0) and questions.BACKLOG not in runtime.owner.store.value
+    requests=deepcopy(runtime.owner.read()['requests'])
+    assert questions.stage_queued(runtime,'synthetic-folder',SimpleNamespace(can_start=lambda _:True))==dict(staged=0,deferred=0)
+    assert port.calls.count('intake')==1 and runtime.owner.read()['requests']==requests
+    assert service.items==before and ai.analyze_receipt.call_count==db.calls==0
+
+
+def test_more_than_three_new_questions_collect_without_adopting_before_or_old_inputs():
+    from app.receipt_confirmation import medical_waiting_item
+    items={}
+    for n in range(5):
+        source=dict(source_id='synthetic-new-held-source-'+str(n),version='1',sha256=str(n)*64,mime_type='image/png')
+        items[review_id('medical',source)]=medical_waiting_item(source,'synthetic-folder')
+    before={next(iter(items)):deepcopy(next(iter(items.values())))}
+    rows=questions.references(before,items,'synthetic-folder',limit=None)
+    assert len(rows)==4 and all(r['native_ref']['key']not in before for r in rows)
+    with pytest.raises(StateError):questions.references(before,items,'synthetic-folder')
+    modified=deepcopy(items);modified[next(k for k in items if k not in before)]['inputs'][0]='owner draft'
+    with pytest.raises(StateError):questions.references(before,modified,'synthetic-folder',limit=None)
+
+
+def test_lost_queued_intake_never_acknowledges_or_resends(monkeypatch):
+    runtime,_,_,port,db,_,_,_,_,rows=rig(monkeypatch)
+    questions.enqueue(runtime.owner.store,rows,runtime.writer.authority.check)
+    intake=port.intake
+    def lost(*args):intake(*args);raise TimeoutError()
+    port.intake=lost
+    with pytest.raises(TimeoutError):questions.stage_queued(runtime,'synthetic-folder',SimpleNamespace(can_start=lambda _:True))
+    assert questions.backlog(runtime.owner.store.value)==rows
+    with pytest.raises(StateError):questions.stage_queued(runtime,'synthetic-folder',SimpleNamespace(can_start=lambda _:True))
+    assert port.calls.count('intake')==1 and db.calls==0
+    assert next(iter(runtime.owner.store.value[KEY]['requests'].values()))['state']=='started'
+
+
+def test_queue_cooldown_expiry_retains_unsent_case_before_second_intake(monkeypatch):
+    from app.receipt_confirmation import medical_waiting_item
+    from app.sheets import SheetsReadPacer
+    items={}
+    for n in range(2):
+        source=dict(source_id='synthetic-queued-'+str(n),version='1',sha256=str(n)*64,mime_type='image/png')
+        items[review_id('medical',source)]=medical_waiting_item(source,'synthetic-folder')
+    rows=questions.references({},items,'synthetic-folder')
+    store=SimpleNamespace(value={questions.BACKLOG:rows},payload=b'unchanged',transport=SimpleNamespace(read=lambda:b'unchanged'))
+    store.save=lambda value,**kwargs:setattr(store,'value',value)
+    runtime=SimpleNamespace(owner=SimpleNamespace(store=store),writer=SimpleNamespace(authority=SimpleNamespace(check=Mock())))
+    now=[0];sent=[]
+    pacer=SheetsReadPacer(interval=61,clock=lambda:now[0],sleep=lambda delay:now.__setitem__(0,now[0]+delay))
+    monkeypatch.setattr(questions,'stage',lambda r,rs,f:sent.append((now[0],rs[0]))or 1)
+    result=questions.stage_queued(runtime,'synthetic-folder',SimpleNamespace(can_start=lambda _:now[0]<30),case_pacer=pacer)
+    assert result==dict(staged=1,deferred=1) and now[0]==61
+    assert sent==[(0,rows[0])] and questions.backlog(store.value)==rows[1:]
+
+
 def test_actual_source_entry_hands_new_questions_to_existing_owner(monkeypatch,tmp_path):
     from app import production_source as source,receipt_hosted
     runtime,_,ai,port,db,_,parent,_,service,rows=rig(monkeypatch)
@@ -114,6 +175,33 @@ def test_actual_source_entry_hands_new_questions_to_existing_owner(monkeypatch,t
     result=source.receipts(settings,apply=True)
     assert result['needs_review']==1 and result['written']==0 and port.calls.count('intake')==1
     assert (service.items,db.rows,parent.value)==before and ai.analyze_receipt.call_count==db.calls==0
+
+
+def test_all_scope_source_finishes_normal_work_before_question_cooldowns(monkeypatch,tmp_path):
+    from app import production_source as source,receipt_hosted
+    runtime,_,ai,port,db,_,_,_,service,rows=rig(monkeypatch)
+    questions.enqueue(runtime.owner.store,rows,runtime.writer.authority.check)
+    path=tmp_path/'all-scan.json'
+    path.write_text(json.dumps(dict(sources=[dict(source_id='synthetic-ready-normal')],multipage_sources=[],hosted_receipts=True)))
+    for name,value in dict(RECEIPT_SCAN_PLAN=str(path),RECEIPT_CONFIRMATION_BINDING='existing',
+            RECEIPT_HOSTED_REVIEW_BINDING='existing',RECEIPT_INTAKE_LIMIT='all').items():monkeypatch.setenv(name,value)
+    monkeypatch.setattr(source,'SheetsDB',Mock(return_value=db))
+    monkeypatch.setattr(source,'make_receipt_pipeline',Mock(return_value=runtime.pipeline))
+    monkeypatch.setattr(receipt_hosted,'open_pipeline',Mock(return_value=runtime))
+    order=[]
+    runtime.process_pending=Mock(side_effect=lambda **k:order.append('pending'))
+    runtime.flush_pdf_projections=Mock(side_effect=lambda:order.append('pdf_questions')or{})
+    monkeypatch.setattr(source,'process_inbox',lambda *a,**k:order.append('normal_work'))
+    handoff=questions.stage_queued
+    def after(*args,**kwargs):
+        order.append('questions');kwargs['case_pacer']=None
+        return handoff(*args,**kwargs)
+    monkeypatch.setattr(questions,'stage_queued',after)
+    settings=SimpleNamespace(spreadsheet_id='synthetic-sheet',receipt_drive_folder_id='synthetic-folder',processed_drive_folder_id='',validate=Mock())
+    result=source.receipts(settings,apply=True)
+    assert order==['pending','normal_work','pdf_questions','questions']
+    assert result['needs_review']==1 and port.calls.count('intake')==1 and not questions.backlog(runtime.owner.store.value)
+    assert ai.analyze_receipt.call_count==db.calls==0
 
 
 @pytest.mark.parametrize('kind',['medical','intake'])
