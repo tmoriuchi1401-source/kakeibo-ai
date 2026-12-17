@@ -1,0 +1,44 @@
+{
+  "base_git_sha": "5484f645e8663db221c2ba64cfe6c564486b73f5",
+  "files": {
+    ".github/workflows/kakeibo-production.yml": {
+      "base_sha256": "cc738166c6b907fd632562ea62a1d038d966582743e712f7553bada44fe561c4",
+      "blocks": [
+        {
+          "before": "        options: [reanalyze, replay]\n        default: reanalyze\n      receipt_limit:\n        description: Maximum new fixed receipts per run; first run uses one\n        type: choice\n        options: ['1', '2', '3']\n        default: '1'\n      review_existing_only:\n        description: Existing unified review only, no inbox/AI/source actions; separate activation approval required\n",
+          "after": "        options: [reanalyze, replay]\n        default: reanalyze\n      receipt_limit:\n        description: Receipt scope; all uses the normal bounded work window\n        type: choice\n        options: ['1', '2', '3', 'all']\n        default: '1'\n      review_existing_only:\n        description: Existing unified review only, no inbox/AI/source actions; separate activation approval required\n"
+        },
+        {
+          "before": "          RECEIPT_STORE: ${{ inputs.receipt_store }}\n          RECEIPT_MANIFEST: ${{ inputs.receipt_manifest }}\n          RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}\n          RECEIPT_LIMIT: ${{ inputs.receipt_limit || '1' }}\n          RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}\n          REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}\n        run: |\n",
+          "after": "          RECEIPT_STORE: ${{ inputs.receipt_store }}\n          RECEIPT_MANIFEST: ${{ inputs.receipt_manifest }}\n          RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}\n          RECEIPT_LIMIT: ${{ github.event_name == 'schedule' && 'all' || inputs.receipt_limit || '1' }}\n          RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}\n          REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}\n        run: |\n"
+        }
+      ]
+    },
+    "app/production_flow.py": {
+      "base_sha256": "f7148372999475ff4305fffde1078354f219d4bc413978a58977d6cd7f7423e2",
+      "blocks": [
+        {
+          "before": "    if source=='receipts' and (apply or column_preview or source_preview or normal_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):\n        with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:\n            prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))\n            # The ordinary confirmation child deliberately has no owner token.\n            # A fixed zero-write operator prepares its empty scan in the\n            # existing authenticated parent, before that sanitizing boundary.\n",
+          "after": "    if source=='receipts' and (apply or column_preview or source_preview or normal_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):\n        with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:\n            prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))\n            if env.get('RECEIPT_INTAKE_LIMIT') == 'all':\n                from .receipt_work_window import START_ENV\n                prepared[START_ENV] = str(monotonic())\n            # The ordinary confirmation child deliberately has no owner token.\n            # A fixed zero-write operator prepares its empty scan in the\n            # existing authenticated parent, before that sanitizing boundary.\n"
+        },
+        {
+          "before": "            result['medical_detected']=scan['medical_detected']\n            result['confirmed_written']=scan['written']\n            result['archived']=scan.get('archived',0)\n            for name in ('medical_ai_requests','medical_ai_reused','medical_ai_candidates','medical_ai_held','medical_auto_written','medical_local_written',\n                         'review_pending','normal_review_pending','medical_review_pending','intake_review_pending'):\n                if name in scan:result[name]=scan[name]\n",
+          "after": "            result['medical_detected']=scan['medical_detected']\n            result['confirmed_written']=scan['written']\n            result['archived']=scan.get('archived',0)\n            for name in ('inbox_evaluated','intake_candidates','intake_excluded','receipt_budget_deferred'):\n                if name in scan:result[name]=(result.get(name,0) if name=='receipt_budget_deferred' else 0)+scan[name]\n            for name in ('medical_ai_requests','medical_ai_reused','medical_ai_candidates','medical_ai_held','medical_auto_written','medical_local_written',\n                         'review_pending','normal_review_pending','medical_review_pending','intake_review_pending'):\n                if name in scan:result[name]=scan[name]\n"
+        },
+        {
+          "before": "            source == \"receipt_reimport\" and env.get(\"RECEIPT_REIMPORT_OPERATION\") == \"replay\"):\n        child_env.pop(\"GEMINI_API_KEY\", None)\n    try:\n        result = subprocess.run(command(source, apply=apply, canary_target=canary_target,money_canary=money_canary,\n            **({\"amazon_catchup\":True} if amazon_catchup else {})), cwd=REPO, env=child_env,\n                                capture_output=True, text=True, encoding=\"utf-8\", timeout=900)\n    except subprocess.TimeoutExpired:\n        if source == 'amazon':\n            from .production_run import SourceFailure\n",
+          "after": "            source == \"receipt_reimport\" and env.get(\"RECEIPT_REIMPORT_OPERATION\") == \"replay\"):\n        child_env.pop(\"GEMINI_API_KEY\", None)\n    try:\n        timeout = 900\n        if source in {'receipts','receipt_confirmation'}:\n            from .receipt_work_window import START_ENV, WorkWindow\n            if START_ENV in child_env:\n                window = WorkWindow(child_env)\n                timeout = max(1, 900-(monotonic()-window.started))\n        result = subprocess.run(command(source, apply=apply, canary_target=canary_target,money_canary=money_canary,\n            **({\"amazon_catchup\":True} if amazon_catchup else {})), cwd=REPO, env=child_env,\n                                capture_output=True, text=True, encoding=\"utf-8\", timeout=timeout)\n    except subprocess.TimeoutExpired:\n        if source == 'amazon':\n            from .production_run import SourceFailure\n"
+        }
+      ]
+    },
+    "app/production_run.py": {
+      "base_sha256": "f4f5deb982ed76dcb56edf1fc93497a60078a4fd62252663167afe4962087459",
+      "blocks": [
+        {
+          "before": "    \"money_notice_review\",\n    \"medical_local_written\",\n    \"found\", \"fetched\", \"new\", \"written\", \"written_purchases\", \"new_eligible\",\n    \"already_present\", \"duplicate\", \"needs_review\", \"review\", \"withheld\", \"deferred\",\n    \"gemini_quota_deferred\", \"gemini_unavailable_deferred\",\n    \"failure\", \"errors\", \"failed_files\", \"imported_files\", \"skipped_files\",\n",
+          "after": "    \"money_notice_review\",\n    \"medical_local_written\",\n    \"found\", \"fetched\", \"new\", \"written\", \"written_purchases\", \"new_eligible\",\n    \"inbox_evaluated\", \"intake_candidates\", \"intake_excluded\", \"receipt_budget_deferred\",\n    \"already_present\", \"duplicate\", \"needs_review\", \"review\", \"withheld\", \"deferred\",\n    \"gemini_quota_deferred\", \"gemini_unavailable_deferred\",\n    \"failure\", \"errors\", \"failed_files\", \"imported_files\", \"skipped_files\",\n"
+        }
+      ]
+    }
+  }
+}
