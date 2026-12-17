@@ -88,6 +88,19 @@ def test_all_originals_finish_accounting_before_any_exception_projection(monkeyp
     assert not runtime.pending_pdf_projections
 
 
+def test_saved_units_without_legacy_analysis_marker_never_repeat_ai_or_completed_write(monkeypatch):
+    context,runtime,runner,db,plans,units,_=many(monkeypatch)
+    state=context.store.load()
+    for key,uid in units:state['pages'][key]['analysis']={}
+    state['generation']+=1;context.store.save(state)
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert result['written']==2 and len(db.writes)==6
+    before=deepcopy((context.store.load(),db.data))
+    again=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert again['written']==0 and (context.store.load(),db.data)==before and len(db.writes)==6
+    runner.analyze.assert_not_called()
+
+
 def test_missing_small_category_and_payment_do_not_block_later_normal_originals(monkeypatch):
     from app.page_receipt_model import digest
     from app.receipt_item_review import card

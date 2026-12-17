@@ -245,7 +245,7 @@ def _fair_work(plans,state,root):
         unknown=any(r['status']=='analysis_started' for _,r in pages)
         saved=[];fresh=[]
         for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
-            if r['analysis']:
+            if r['analysis'] or r['units']:
                 if any(u['status'] not in TERMINAL and uid not in reviewed
                        and not u.get('candidate',{}).get('ui_projected') for uid,u in r['units'].items()):saved.append(key)
             elif not unknown and r['status'] not in TERMINAL and r['status']!='privacy_observation_changed' and due(r,int(time())):
@@ -284,6 +284,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     from .pdf_analysis_outcomes import due,circuit_open
     pending=[key for key,r in context.store.load()['pages'].items()
              if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
+             and (window is None or not r['units'])
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
              and due(r,int(time()))
              and not r['page']['clearly_sensitive']
@@ -350,7 +351,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                 from .receipt_inbox_confirmation import scope as inbox_scope
                 with inbox_scope(getattr(context,'inbox_confirmation',None),source,raw):
                     if not record['analysis']:before_effect()
-                    if window is not None and record['analysis']:
+                    if window is not None and (record['analysis'] or record['units']):
                         result={'status':record['status'],'units':len(record['units'])}
                     else:
                         result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
