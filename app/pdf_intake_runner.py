@@ -22,7 +22,8 @@ from .receipt_item_review import prepare, fields, evaluate, card, check_snapshot
 from .receipt_item_review_ui import read_snapshot
 
 
-def observe_source(raw, source_id, store, *, observer=observe_pdf, reuse_complete=False):
+def observe_source(raw, source_id, store, *, observer=observe_pdf, reuse_complete=False,
+                   can_observe=None, source_page_count=None):
     """Observe ALL pages before any allowed page reaches an external parser."""
     if reuse_complete:
         # Reuse only fully observed, unchanged bytes. The exact fresh PNG
@@ -35,15 +36,28 @@ def observe_source(raw, source_id, store, *, observer=observe_pdf, reuse_complet
         if (len(same)==source.page_count and {r['page']['page_number'] for r in same}==set(range(1,source.page_count+1))
                 and all(r['page']['observation_complete'] for r in same)):
             return [page_key(r['page']) for r in sorted(same,key=lambda r:r['page']['page_number'])]
-    observed = observer(raw, source_id)
-    source = SourceRef(source_file_id=source_id,source_content_hash=sha256(raw).hexdigest(),page_count=len(observed.pages))
+    if can_observe is not None:
+        from .pdf_intake_production import page_count
+        if (type(source_page_count) is not int or not 2<=source_page_count<=50
+                or source_page_count!=page_count(raw)):
+            raise StateError('pdf_intake_source_structure_invalid')
+        source = SourceRef(source_file_id=source_id,source_content_hash=sha256(raw).hexdigest(),page_count=source_page_count)
+        same = [r for r in store.load()['pages'].values() if r['page']['source']['source_file_id']==source_id]
+        if any(r['page']['source']!=source.model_dump() for r in same):
+            raise StateError('pdf_intake_source_changed')
+        done={r['page']['page_number'] for r in same if r['page']['observation_complete']}
+        observed=observer(raw,source_id,page_numbers=set(range(1,source_page_count+1))-done,
+                          can_observe=can_observe)
+    else:
+        observed = observer(raw, source_id)
+        source = SourceRef(source_file_id=source_id,source_content_hash=sha256(raw).hexdigest(),page_count=len(observed.pages))
     if observed.source_content_hash != source.source_content_hash or not 2 <= source.page_count <= 50:
         raise StateError('pdf_intake_source_structure_invalid')
     existing = store.load()
     same = [r for r in existing['pages'].values() if r['page']['source']['source_file_id']==source_id]
     if any(r['page']['source'] != source.model_dump() for r in same):
         raise StateError('pdf_intake_source_changed')
-    registered=[]
+    registered=[page_key(r['page']) for r in same] if can_observe is not None else []
     for observation in observed.pages:
         old = next((r['page'] for r in same if r['page']['page_number']==observation.page_number),None)
         if old is not None:
@@ -63,7 +77,8 @@ def observe_source(raw, source_id, store, *, observer=observe_pdf, reuse_complet
             observation_render_hash=observation.page_hash,review_identity='0'*64,authority_revision=1,
             clearly_sensitive=observation.clearly_sensitive).model_dump()
         page['review_identity']=review_identity(page)
-        registered.append(store.register(page))
+        key=store.register(page)
+        if key not in registered:registered.append(key)
     return registered
 
 
@@ -166,7 +181,7 @@ class PageIntake:
         self.store,self.source,self.db,self.proof_client,self.analyzer_factory=store,source,db,proof_client,analyzer_factory
         self.clock=clock or (lambda:datetime.now(timezone.utc).isoformat(timespec='seconds'))
         self.analysis_clock=analysis_clock or (lambda:int(time()))
-        if type(unit_limit) is not int or not 1<=unit_limit<=10:raise StateError('pdf_intake_unit_limit_invalid')
+        if unit_limit is not None and (type(unit_limit) is not int or not 1<=unit_limit<=10):raise StateError('pdf_intake_unit_limit_invalid')
         self.unit_limit,self.written=unit_limit,0
 
     def current_page(self,sid,number):
@@ -295,7 +310,7 @@ class PageIntake:
         check_duplicates(self.db,ledger_source_id(uid),ReceiptResult.model_validate(validation['parsed']))
         if not apply:return {'status':'ready_to_write','write':0,'plan':expected}
         if execution_guard is not None:execution_guard()
-        if self.written>=self.unit_limit:return {'status':'unit_limit','write':0}
+        if self.unit_limit is not None and self.written>=self.unit_limit:return {'status':'unit_limit','write':0}
         # Fresh page, source, master and ledger after plan; claim exact plan once.
         if registered is None:
             self.gate().authorize(page)

@@ -63,7 +63,7 @@ def link_existing_unit(runtime,runner,key,uid,original):
     if validation['status']!='ready_to_confirm':return None
     parsed=ReceiptResult.model_validate(validation['parsed'])
     if existing_purchase(runner.db,parsed)is None:return None
-    if runner.written>=runner.unit_limit:return dict(status='unit_limit',write=0)
+    if runner.unit_limit is not None and runner.written>=runner.unit_limit:return dict(status='unit_limit',write=0)
     source=dict(original,source_id=ledger_source_id(uid),classification='normal',transaction_kind='purchase')
     uri=original_uri(original['source_id'],page['page_number']);plan=runtime.writer.prepare(parsed,source,uri,receipt_uri=uri,pdf_purchase_only=True)
     # The existing writer uses tuple row pairs; the native registry persists
@@ -109,7 +109,8 @@ def apply_purchase_link(runtime,runner,key,uid,original,record,plan,request_id,*
     """One shared durable native link intent; no retry or new writer."""
     normal_context(runtime)
     unit=record['units'][uid];candidate=unit['candidate'];page=record['page'];source=plan['source']
-    require(unit['intent'] is None and unit['posting_authority'] is None and runner.written<runner.unit_limit)
+    require(unit['intent'] is None and unit['posting_authority'] is None
+        and (runner.unit_limit is None or runner.written<runner.unit_limit))
     if execution is None:runner.gate().authorize(page)
     else:execution.guard()
     runtime._fresh(original);normal_context(runtime)

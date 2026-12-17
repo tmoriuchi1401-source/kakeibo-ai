@@ -122,6 +122,8 @@ def receipts(settings, *, apply: bool) -> dict:
                 counts["unchanged"] += 1
             elif status == 'deferred':
                 counts['deferred']=counts.get('deferred',0)+1
+                if result.get('reason')=='receipt_work_budget':
+                    counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+1
                 # Affected receipts, not the number of failed API requests.
                 key = {429:'gemini_quota_deferred',503:'gemini_unavailable_deferred'}.get(
                     result.get('gemini_api_status'))
@@ -195,6 +197,9 @@ def receipts(settings, *, apply: bool) -> dict:
                 # Root financial flag and the current pending parent authority.
                 # Review-only/operator branches above retain prepare-only.
                 pipeline = open_pipeline(settings, pipeline, approved, dict(os.environ),native_apply=True)
+                if os.environ.get('RECEIPT_INTAKE_LIMIT')=='all':
+                    from .receipt_work_window import WorkWindow
+                    pipeline.work_window=WorkWindow(dict(os.environ),db=db)
                 if 'review_only_plan' in pipeline.owner.read():
                     raise ValueError('receipt_review_only_scan_required')
                 if 'native_questions' in scan_plan:
@@ -203,11 +208,33 @@ def receipts(settings, *, apply: bool) -> dict:
                     counts['needs_review']+=stage_questions(pipeline,scan_plan['native_questions'],
                         normalize_folder_id(settings.receipt_drive_folder_id),case_pacer=SheetsReadPacer(interval=61))
                 pipeline.process_pending(progress=progress)
-            process_inbox(
-                settings.receipt_drive_folder_id, pipeline,
-                settings.processed_drive_folder_id, progress=progress,
-                **({'approved_sources':approved} if approved is not None else {}),
-            )
+            if hosted and getattr(pipeline,'work_window',None) is not None:
+                from .receipt_work_window import rotate,progress as intake_progress,advance
+                # Reuse the same ordinary scanner/runner in source batches.
+                # A completed/held source cannot take the next source's turn.
+                work=rotate(approved+multipage,intake_progress(pipeline.owner.store.value)['pdf'],
+                            key=lambda s:s['source_id'])
+                for selected in work:
+                    if not pipeline.work_window.can_start('work'):
+                        counts['deferred']=counts.get('deferred',0)+1
+                        counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+1
+                        continue
+                    if 'page_count' in selected:
+                        stage='pdf_page_intake'
+                        native=pipeline.process_multipage(settings,[selected],dict(os.environ))
+                        for name,value in native.items():counts[name]=counts.get(name,0)+value
+                    else:
+                        stage='receipt_processing'
+                        process_inbox(settings.receipt_drive_folder_id,pipeline,
+                            settings.processed_drive_folder_id,progress=progress,approved_sources=[selected])
+                    advance(pipeline.owner.store,'pdf',selected['source_id'],pipeline.writer.authority.check)
+                multipage=[]
+            else:
+                process_inbox(
+                    settings.receipt_drive_folder_id, pipeline,
+                    settings.processed_drive_folder_id, progress=progress,
+                    **({'approved_sources':approved} if approved is not None else {}),
+                )
             if multipage and hosted:
                 stage='pdf_page_intake'
                 pdf_counts=pipeline.process_multipage(settings,multipage,dict(os.environ))

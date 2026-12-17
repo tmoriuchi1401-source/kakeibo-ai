@@ -282,7 +282,8 @@ def _observe_page(page, embedded, source_id, source_hash, number, known, budget,
 
 def observe_pdf(content: bytes, source_file_id: str, *,
                 known_source_classification: str | None = None,
-                known_page_classifications: dict[int, str] | None = None) -> PdfObservations:
+                known_page_classifications: dict[int, str] | None = None,
+                page_numbers=None, can_observe=None) -> PdfObservations:
     """Finish every local observation before returning any sendable page.
 
     OCR is required even for text PDFs: embedded text cannot reveal all visible
@@ -311,6 +312,10 @@ def observe_pdf(content: bytes, source_file_id: str, *,
         pages = []
         budget = bounded.WorkBudget()
         for index in range(count):
+            if page_numbers is not None and index+1 not in page_numbers:
+                continue
+            if can_observe is not None and not can_observe():
+                break  # Metadata only; a partial observation grants no AI.
             failure_status, failure_reason = 'extraction_failed', 'embedded_extraction_failed'
             try:
                 with _suppress_pypdf_output():
@@ -344,6 +349,7 @@ def observe_pdf(content: bytes, source_file_id: str, *,
                             raise ValueError('pdf_payload_identity_changed')
                         return payload
         return PdfObservations(source_file_id, source_hash, tuple(pages),
+                               status='observation_deferred' if page_numbers is not None and len(pages)<len(page_numbers) else 'observed',
                                work=budget.metadata(), _page_renderer=regenerate)
     except Exception:
         return rejected('pdf_observation_failed')

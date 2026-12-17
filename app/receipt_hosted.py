@@ -581,8 +581,12 @@ class HostedReceiptPipeline:
                 entry=self.review.read(rid)['entry']
                 if entry.get('schema')!=general_schema or not receipt_intake_source_matches(self.intake_restriction,entry.get('source',{})):
                     raise StateError('receipt_intake_scope_pending')
-        for rid in pending[:1]:
+        window=getattr(self,'work_window',None)
+        processed=0
+        for rid in pending if window is not None else pending[:1]:
+            if window is not None and not window.can_start('write'):break
             result = self.register(rid)
+            processed+=1
             written = result.get('financial_write_count', 0)
             if written:
                 if (type(written) is not int or written < 0 or result.get('state') != '記帳済み'
@@ -590,7 +594,7 @@ class HostedReceiptPipeline:
                     raise StateError('receipt_hosted_pending_readback_required')
                 if progress is not None:
                     progress('receipt_review', dict(status='imported', financial_write_count=written))
-        return min(len(pending), 1)
+        return processed
 
     def process_multipage(self, settings, plans, env):
         """Keep the existing page/Unit engine and its purpose/privacy gates.
@@ -630,8 +634,10 @@ class HostedReceiptPipeline:
                 from . import receipt_source_identity as identity
                 for planned in safe:
                     original=identity.pdf_original(self.owner.store.value,planned)
-                    self._fresh(original)
                     store=self.owner.store
+                    if getattr(context,'work_window',None) is not None and identity.lookup(store.value,original) is not None:
+                        continue  # The actual AI/post/stage still rechecks the full source.
+                    self._fresh(original)
                     if identity.lookup(store.value,original)is None:
                         baseline=self.identity_observer(original)
                         self.writer.authority.check();self._fresh(original)

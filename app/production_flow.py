@@ -133,6 +133,9 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     if source=='receipts' and (apply or column_preview or source_preview or normal_preview) and env.get('RECEIPT_CONFIRMATION_BINDING') and not env.get('RECEIPT_SCAN_PLAN'):
         with tempfile.TemporaryDirectory(prefix='receipt-intake-',dir=env.get('RUNNER_TEMP')) as directory:
             prepared=dict(env,RECEIPT_SCAN_PLAN=str(Path(directory)/'plan.json'))
+            if env.get('RECEIPT_INTAKE_LIMIT') == 'all':
+                from .receipt_work_window import START_ENV
+                prepared[START_ENV] = str(monotonic())
             # The ordinary confirmation child deliberately has no owner token.
             # A fixed zero-write operator prepares its empty scan in the
             # existing authenticated parent, before that sanitizing boundary.
@@ -157,6 +160,8 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             result['medical_detected']=scan['medical_detected']
             result['confirmed_written']=scan['written']
             result['archived']=scan.get('archived',0)
+            for name in ('inbox_evaluated','intake_candidates','intake_excluded','receipt_budget_deferred'):
+                if name in scan:result[name]=(result.get(name,0) if name=='receipt_budget_deferred' else 0)+scan[name]
             for name in ('medical_ai_requests','medical_ai_reused','medical_ai_candidates','medical_ai_held','medical_auto_written','medical_local_written',
                          'review_pending','normal_review_pending','medical_review_pending','intake_review_pending'):
                 if name in scan:result[name]=scan[name]
@@ -183,9 +188,15 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             source == "receipt_reimport" and env.get("RECEIPT_REIMPORT_OPERATION") == "replay"):
         child_env.pop("GEMINI_API_KEY", None)
     try:
+        timeout = 900
+        if source in {'receipts','receipt_confirmation'}:
+            from .receipt_work_window import START_ENV, WorkWindow
+            if START_ENV in child_env:
+                window = WorkWindow(child_env)
+                timeout = max(1, 900-(monotonic()-window.started))
         result = subprocess.run(command(source, apply=apply, canary_target=canary_target,money_canary=money_canary,
             **({"amazon_catchup":True} if amazon_catchup else {})), cwd=REPO, env=child_env,
-                                capture_output=True, text=True, encoding="utf-8", timeout=900)
+                                capture_output=True, text=True, encoding="utf-8", timeout=timeout)
     except subprocess.TimeoutExpired:
         if source == 'amazon':
             from .production_run import SourceFailure

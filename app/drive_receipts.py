@@ -30,11 +30,36 @@ def is_supported_receipt_mime(mime_type: str) -> bool:
 
 
 def receipt_batch(files, limit="1", *, excluded=()):
-    """Bound expensive production scans; unselected originals stay in the inbox."""
-    if limit not in {"1", "2", "3"}:
+    """Normal all-inbox work uses a time window; retain pinned operator limits."""
+    if limit not in {"1", "2", "3", "all"}:
         raise RuntimeError("receipt_intake_limit_invalid")
-    return [f for f in files if is_supported_receipt_mime(f["mimeType"])
-            and f["id"] not in excluded][:int(limit)]
+    eligible = [f for f in files if is_supported_receipt_mime(f["mimeType"])
+                and f["id"] not in excluded]
+    return eligible if limit == 'all' else eligible[:int(limit)]
+
+
+def receipt_files(reader, folder, *, fields='id,mimeType,version,sha256Checksum,size'):
+    """Complete metadata inventory before admitting any original or effect."""
+    files, tokens, seen = [], set(), set()
+    token = None
+    while True:
+        args = dict(q=f"'{folder}' in parents and trashed=false", pageSize=100,
+                    orderBy='createdTime', fields='nextPageToken,files('+fields+')',
+                    supportsAllDrives=True, includeItemsFromAllDrives=True)
+        if token:
+            args['pageToken'] = token
+        result = reader.files().list(**args).execute(num_retries=0)
+        for item in result.get('files', []):
+            if item['id'] in seen:
+                raise RuntimeError('receipt_inbox_collection_incomplete')
+            seen.add(item['id'])
+            files.append(item)
+        token = result.get('nextPageToken')
+        if not token:
+            return files
+        if token in tokens:
+            raise RuntimeError('receipt_inbox_collection_incomplete')
+        tokens.add(token)
 
 
 def _receipt_suppression(raw):
@@ -126,16 +151,16 @@ def process_inbox(folder_id:str,pipeline:ReceiptPipeline,processed_folder_id:str
     processed_folder_id=normalize_folder_id(processed_folder_id) if processed_folder_id else ""
     svc=drive_service()
     q=f"'{folder_id}' in parents and trashed=false"
-    response=svc.files().list(
-        q=q,fields="nextPageToken,files(id,name,mimeType,version,webViewLink,parents,appProperties)",orderBy="createdTime",pageSize=100,
-        supportsAllDrives=True,includeItemsFromAllDrives=True,
-    ).execute()
-    if response.get("nextPageToken"):
-        raise RuntimeError("receipt_inbox_collection_incomplete")
-    files=response.get("files",[])
+    files=receipt_files(svc,folder_id,fields='id,name,mimeType,version,webViewLink,parents,appProperties')
     results=[]
     approved=None if approved_sources is None else {x['source_id']:x for x in approved_sources}
     for f in files:
+        window=getattr(pipeline,'work_window',None)
+        if window is not None and not window.can_start('analysis'):
+            if approved is None or f['id'] in approved:
+                deferred=dict(status='deferred',reason='receipt_work_budget')
+                results.append((f.get('name',''),deferred));progress('receipt_processing',deferred)
+            continue
         if not is_supported_receipt_mime(f["mimeType"]): continue
         progress('receipt_preflight')
         if approved is not None:

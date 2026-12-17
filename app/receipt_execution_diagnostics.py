@@ -8,7 +8,7 @@ PHASES = frozenset({'context', 'parent', 'owner', 'catalog', 'native', 'pdf_owne
 CLASSES = frozenset({'StateError', 'RuntimeError', 'ValueError', 'TypeError', 'KeyError',
     'AttributeError', 'ImportError', 'ModuleNotFoundError', 'RefreshError', 'HttpError',
     'TimeoutError', 'ConnectionError', 'ReadTimeout', 'ConnectTimeout', 'SSLError', 'OSError', 'OtherError'})
-FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
+FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py', 'receipt_work_window.py',
     'receipt_hosted.py', 'receipt_hosted_review.py', 'receipt_purpose_owner.py',
     'receipt_hosted_writer.py', 'receipt_legacy_posting.py', 'pdf_intake_production.py',
     'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',

@@ -105,6 +105,7 @@ COUNT_KEYS = PDF_HOLD_COUNTS | frozenset({
     "money_notice_review",
     "medical_local_written",
     "found", "fetched", "new", "written", "written_purchases", "new_eligible",
+    "inbox_evaluated", "intake_candidates", "intake_excluded", "receipt_budget_deferred",
     "already_present", "duplicate", "needs_review", "review", "withheld", "deferred",
     "gemini_quota_deferred", "gemini_unavailable_deferred",
     "failure", "errors", "failed_files", "imported_files", "skipped_files",

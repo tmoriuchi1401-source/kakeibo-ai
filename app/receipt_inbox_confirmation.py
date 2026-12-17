@@ -90,7 +90,15 @@ def resumable_pdf(config,source,registry,root=None,*,normal_automation=False,cat
     records=[r for r in registry['pages'].values() if r['page']['source']['source_file_id']==source['source_id']]
     if normal_automation and (source.get('mime_type')!='application/pdf' or
             not records or records[0]['page']['source']['page_count']<2):return False
-    if not complete_pdf_privacy(source,records):return False
+    if not complete_pdf_privacy(source,records):
+        # A bounded local observation can resume missing pages. It cannot send
+        # AI until the unchanged whole-source privacy gate is complete.
+        return bool(normal_automation and records and len(records)<records[0]['page']['source']['page_count']
+            and all(r['page']['source']==records[0]['page']['source']
+                and r['page']['source']['source_content_hash']==source['sha256']
+                and r['page']['automatic_classification']=='normal' and r['page']['observation_complete']
+                and not r['page']['clearly_sensitive'] and r['page'].get('human_page_kind') not in {'medical','payroll','unknown'}
+                and r['status']=='observed' and not r['analysis'] and not r['units'] for r in records))
     from .pdf_intake_registry import TERMINAL
     reviewed={r.get('native_ref',{}).get('key') for r in (root or {}).get('receipt_hosted_v1',{}).get('requests',{}).values() if r}
     if any(u.get('intent') is not None and u['intent'].get('status')!='complete'

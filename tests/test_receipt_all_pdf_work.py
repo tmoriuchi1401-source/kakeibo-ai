@@ -1,0 +1,149 @@
+"""Multiple native PDF originals, the existing writer, and exact fake-ledger readback."""
+from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import Mock
+import pytest
+
+from app import pdf_intake_production as production
+from app.pdf_intake_registry import RegistryStore
+from app.pdf_intake_runner import observe_source,whole_source_ai
+from app.receipt_work_window import WorkWindow
+from app.drive_run_state import StateError
+from test_pdf_intake_runner import rig
+from test_pdf_intake_registry import Memory
+from test_pdf_intake_authority import page,RAW
+
+
+def many(monkeypatch,fail_after=None,*,first_kind='unknown'):
+    combined=RegistryStore(Memory(),'anchor');plans=[];units=[];runner=db=None
+    for i in range(3):
+        sid='syntheticPDFSource'+str(i)
+        current,key,uid,ledger=rig(first_kind if i==0 else 'normal',source_id=sid,
+                                    amounts=(250+i*30,480+i*70))
+        value=current.store.load()['pages'][key]
+        value['analysis']=dict(manifest=deepcopy(value['units'][uid]['candidate']['manifest']),
+                               payload_hash='a'*64,analyzed_at='2026-10-07 10:00:00')
+        value['status']='units_observed'
+        combined.register(value['page'])
+        state=combined.load();state['pages'][key]=value;state['generation']+=1;combined.save(state)
+        for number in (1,3):
+            k=combined.register(page(number,classification='normal',source_id=sid))
+            state=combined.load();state['pages'][k]['status']='intentionally_skipped';state['generation']+=1;combined.save(state)
+        plans.append(dict(source_id=sid,page_count=3,sha256=value['page']['source']['source_content_hash']))
+        units.append((key,uid))
+        if runner is None:runner,db=current,ledger
+    runner.store=combined;runner.db=db;runner.unit_limit=None;db.fail_after=fail_after
+    runner.analyze=Mock(side_effect=AssertionError('Saved analysis must not be sent again'))
+    root=SimpleNamespace(value={'receipt_hosted_v1':{'requests':{}}},payload=b'unchanged-root',
+                         transport=SimpleNamespace(read=lambda:b'unchanged-root'))
+    runtime=SimpleNamespace(owner=SimpleNamespace(store=root,read=lambda:dict(financial_write_enabled=True)),
+                            native_apply=True,writer=SimpleNamespace(authority=SimpleNamespace(check=Mock())),_fresh=Mock())
+    projection=SimpleNamespace(pending=Mock(),unit=Mock(),hide_pending=Mock(),hide=Mock(),flush=lambda:0,
+                               deferred=0,legacy_held=0,budget_deferred=0)
+    monkeypatch.setattr('app.receipt_scan_pdf_reviews.UnifiedPDFProjection',lambda *a,**k:projection)
+    monkeypatch.setattr('app.receipt_source_identity.pdf_original',lambda root,source:source)
+    monkeypatch.setattr('app.receipt_normal_pdf_posting.link_existing_unit',lambda *a:None)
+    monkeypatch.setattr('app.receipt_work_window.advance',Mock())
+    monkeypatch.setattr(production,'page_count',lambda raw:3)
+    monkeypatch.setattr(production,'monotonic',lambda:0)
+    context=SimpleNamespace(store=combined,runner=lambda _:runner,source=lambda _:RAW,process_started=0,
+                            work_window=WorkWindow({},db=db,clock=lambda:0))
+    return context,runtime,runner,db,plans,units,projection
+
+
+def test_hold_then_two_normal_pdfs_post_in_one_window_and_replay_zero(monkeypatch):
+    context,runtime,runner,db,plans,units,projection=many(monkeypatch)
+    held=deepcopy(context.store.load()['pages'][units[0][0]])
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert result['written']==2 and len(db.writes)==6
+    assert context.store.load()['pages'][units[0][0]]==held
+    assert all(context.store.load()['pages'][k]['units'][u]['intent']['status']=='complete'for k,u in units[1:])
+    assert sum(r[4]for r in db.data['支出明細'])==1760
+    before=deepcopy(db.data)
+    again=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert again['written']==0 and db.data==before and len(db.writes)==6
+    runner.analyze.assert_not_called()
+
+
+def test_unknown_financial_response_stops_before_the_next_original(monkeypatch):
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,fail_after=1)
+    with pytest.raises(StateError,match='registered_reconciliation_required'):
+        production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert len(db.writes)==1
+    last=context.store.load()['pages'][units[2][0]]['units'][units[2][1]]
+    assert last['intent']is None
+
+
+def test_missing_small_category_and_payment_do_not_block_later_normal_originals(monkeypatch):
+    from app.page_receipt_model import digest
+    from app.receipt_item_review import card
+    context,runtime,runner,db,plans,units,projection=many(monkeypatch,first_kind='normal')
+    state=context.store.load();key,uid=units[0];unit=state['pages'][key]['units'][uid]
+    record=unit['candidate']['record'];record['items'][0]['category']=''
+    record.pop('digest');record['digest']=digest(record)
+    unit['candidate']['view']=card(record,categories=db.categories());unit['status']='needs_human_completion'
+    state['generation']+=1;context.store.save(state);before=deepcopy(context.store.load()['pages'][key])
+    answer=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert answer['written']==2 and len(db.writes)==6
+    assert context.store.load()['pages'][key]==before
+    projection.unit.assert_any_call(key,uid)
+    runner.analyze.assert_not_called()  # No payment-only or category-only extra AI.
+
+
+def test_two_fresh_originals_reserve_analyze_post_and_read_back_in_same_window(monkeypatch):
+    from app.pdf_intake_runner import PageIntake
+    from app.page_receipt_model import PageUnit
+    context,runtime,runner,db,plans,units,_=many(monkeypatch)
+    templates={}
+    state=context.store.load()
+    for key,uid in units[1:]:
+        templates[state['pages'][key]['page']['source']['source_file_id']]=deepcopy(state['pages'][key]['units'][uid])
+        state['pages'][key].update(status='observed',analysis={},units={})
+    state['generation']+=1;context.store.save(state)
+    runner.analyze=PageIntake.analyze.__get__(runner)
+    runner.analyzer_factory=lambda permission:SimpleNamespace(permission=permission)
+    monkeypatch.setattr('app.page_receipt_ai.authorize_payload',lambda *a,**k:{'payload_sha256':'synthetic'})
+    sent=[]
+    def read(readonly,sid,number):
+        p=next(r['page']for r in context.store.load()['pages'].values()
+               if r['page']['source']['source_file_id']==sid and r['page']['page_number']==number)
+        readonly.analyzer.permission(PageUnit.model_validate(p),b'synthetic-only')
+        current=next(r for r in context.store.load()['pages'].values()if r['page']==p)
+        assert current['status']=='analysis_started'  # Durable reservation precedes the response.
+        sent.append((sid,number));u=templates[sid];uid=u['candidate']['record']['legacy']['identity']['receipt_unit_id']
+        return dict(status='would_import',manifest=u['candidate']['manifest'],payload_sha256='b'*64,
+                    completion_drafts=[dict(identity=dict(receipt_unit_id=uid),hard_issues=[])],
+                    item_records=[u['candidate']['record']])
+    monkeypatch.setattr('app.page_receipt_readonly.ReadonlyPageReceipts.run',read)
+    answer=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert len(sent)==2 and len(set(sent))==2 and answer['written']==2 and len(db.writes)==6
+    assert all(context.store.load()['pages'][key]['analysis']for key,_ in units[1:])
+    assert all(context.store.load()['pages'][key]['units'][uid]['readback']for key,uid in units[1:])
+    before=deepcopy(db.data)
+    assert production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)['written']==0
+    assert len(sent)==2 and db.data==before and len(db.writes)==6
+
+
+def test_partial_local_observation_resumes_missing_pages_without_whole_source_ai(monkeypatch):
+    from app.receipt_inbox_confirmation import resumable_pdf
+    from app.receipt_pdf_units import PageObservation,PdfObservations
+    from hashlib import sha256
+    store=RegistryStore(Memory(),'anchor');calls=[]
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    def observer(raw,sid,*,page_numbers,can_observe):
+        calls.append(set(page_numbers));number=min(page_numbers)
+        observation=PageObservation(sid,sha256(raw).hexdigest(),number,'a'*64,'extracted','normal',
+                                    'normal_receipt_evidence',observation_complete=True)
+        return PdfObservations(sid,sha256(raw).hexdigest(),(observation,),status='observation_deferred')
+    for expected in (1,2,3):
+        keys=observe_source(RAW,'synthetic-resume',store,observer=observer,reuse_complete=True,
+                            source_page_count=3,can_observe=lambda:True)
+        assert len(keys)==expected
+        if expected<3:
+            with pytest.raises(StateError,match='whole_source_privacy_held'):
+                whole_source_ai(store,store.load()['pages'][keys[0]]['page'])
+            assert resumable_pdf(None,dict(source_id='synthetic-resume',sha256=sha256(RAW).hexdigest(),
+                        mime_type='application/pdf'),store.load(),normal_automation=True)
+    assert calls==[{1,2,3},{2,3},{3}]
+    assert observe_source(RAW,'synthetic-resume',store,observer=lambda *_a,**_k:pytest.fail('no completed OCR replay'),
+                reuse_complete=True,source_page_count=3,can_observe=lambda:True)==keys

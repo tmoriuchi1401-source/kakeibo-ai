@@ -36,8 +36,10 @@ def fixture(monkeypatch,*,payment='au PAY'):
     return runtime,runner,key,uid,db,ai,original
 
 @pytest.mark.parametrize('payment',['au PAY','Smart Code'])
-def test_native_unit_links_existing_purchase_with_two_rows_and_physical_page_uri(monkeypatch,payment):
+@pytest.mark.parametrize('limit',[1,None])
+def test_native_unit_links_existing_purchase_with_two_rows_and_physical_page_uri(monkeypatch,payment,limit):
     runtime,runner,key,uid,db,ai,original=fixture(monkeypatch,payment=payment);root=deepcopy(runtime.owner.store.value);before=deepcopy(db.rows)
+    runner.unit_limit=limit
     candidate=deepcopy(runner.store.load()['pages'][key]['units'][uid]['candidate'])
     result=link_existing_unit(runtime,runner,key,uid,original)
     assert result['linked_existing']is True and result['spending_delta']==0 and result['items']==2 and result['total']==730

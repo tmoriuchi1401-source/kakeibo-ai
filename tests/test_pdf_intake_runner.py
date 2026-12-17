@@ -28,13 +28,13 @@ class DB:
         if len(self.writes)==self.fail_after:raise TimeoutError()
 
 
-def rig(kind='normal',item_count=None,*,payment=''):
-    value=page(classification=kind,source_id='newPDFSourceFile01')
+def rig(kind='normal',item_count=None,*,payment='',source_id='newPDFSourceFile01',amounts=(250,480)):
+    value=page(classification=kind,source_id=source_id)
     store=RegistryStore(Memory(),'anchor');key=store.register(value);db=DB()
     p=PageUnit.model_validate(value)
-    result={'date':'2026-10-07','merchant':'synthetic店','total':730,'payment_method':payment,'transaction_kind':'purchase','note':'',
-            'items':[{'name':'牛乳','quantity':1,'amount':250,'major_category':'食費','minor_category':'食料品','note':'','confidence':.99},
-                     {'name':'洗剤','quantity':1,'amount':480,'major_category':'日用品','minor_category':'洗剤','note':'','confidence':.99}]}
+    result={'date':'2026-10-07','merchant':'synthetic店','total':sum(amounts),'payment_method':payment,'transaction_kind':'purchase','note':'',
+            'items':[{'name':'牛乳','quantity':1,'amount':amounts[0],'major_category':'食費','minor_category':'食料品','note':'','confidence':.99},
+                     {'name':'洗剤','quantity':1,'amount':amounts[1],'major_category':'日用品','minor_category':'洗剤','note':'','confidence':.99}]}
     if item_count is not None:
         result['items']=[dict(result['items'][0],name='Synthetic product '+str(i+1),amount=100) for i in range(item_count)]
         result['total']=100*item_count

@@ -86,9 +86,9 @@ on:
         options: [reanalyze, replay]
         default: reanalyze
       receipt_limit:
-        description: Maximum new fixed receipts per run; first run uses one
+        description: Receipt scope; all uses the normal bounded work window
         type: choice
-        options: ['1', '2', '3']
+        options: ['1', '2', '3', 'all']
         default: '1'
       review_existing_only:
         description: Existing unified review only, no inbox/AI/source actions; separate activation approval required
@@ -250,7 +250,7 @@ jobs:
           RECEIPT_STORE: ${{ inputs.receipt_store }}
           RECEIPT_MANIFEST: ${{ inputs.receipt_manifest }}
           RECEIPT_OPERATION: ${{ inputs.receipt_operation || 'reanalyze' }}
-          RECEIPT_LIMIT: ${{ inputs.receipt_limit || '1' }}
+          RECEIPT_LIMIT: ${{ github.event_name == 'schedule' && 'all' || inputs.receipt_limit || '1' }}
           RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS: ${{ secrets.RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS }}
           REVIEW_EXISTING_ONLY: ${{ inputs.review_existing_only || false }}
         run: |
