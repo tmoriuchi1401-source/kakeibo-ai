@@ -80,7 +80,7 @@ def test_receipt_batch_filters_before_bounding_and_retains_original_list(limit):
     assert files==before
 
 
-@pytest.mark.parametrize('bad',['0','4','',None,'all'])
+@pytest.mark.parametrize('bad',['0','4','',None,'ALL'])
 def test_invalid_receipt_bound_stops_before_context(monkeypatch,bad):
     from app import receipt_confirmation_production as runtime
     monkeypatch.setattr(runtime,'open_context',lambda *a:pytest.fail('context before bound validation'))

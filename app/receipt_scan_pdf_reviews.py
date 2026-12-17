@@ -32,7 +32,7 @@ class UnifiedPDFProjection:
             and service.store.anchor==context.store.anchor
             and service.config==context.config['registry'] and service.store.load()==context.store.load()
             and service.config['owner_digest']==digest(runtime.owner.store.value['manifest']['owner_email']))
-        require(type(plans) is list and 1<=len(plans)<=3
+        require(type(plans) is list and len(plans)>=1 and (getattr(context,'work_window',None) is not None or len(plans)<=3)
             and len({s['source_id'] for s in plans})==len(plans))
         self.runtime,self.context,self.service,self.plans=runtime,context,service,plans
         self.targets=set();self.case_pacer=case_pacer;self.deferred=0;self.legacy_held=0
@@ -65,6 +65,10 @@ class UnifiedPDFProjection:
         for index,(kind,key) in enumerate(targets):
             if self.clock()+120>=self.deadline:
                 self.budget_deferred+=len(targets)-index;break
+            if getattr(self,'skip_owned',False) and any(r.get('kind')==kind
+                    and r.get('native_ref',{}).get('namespace')=='pdf_registry'
+                    and r['native_ref'].get('key')==key for r in state['requests'].values()):
+                continue  # Read-only no-op; never replay old input or authority.
             entry=make_pdf_case(self.service,kind,key);source=entry['source']
             require(type(source) is dict and runtime.purpose_services._source_bindings(entry) is None)
             planned=[s for s in self.plans if s['source_id']==source['source_id']]

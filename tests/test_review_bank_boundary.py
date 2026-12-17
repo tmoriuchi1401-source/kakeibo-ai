@@ -39,7 +39,27 @@ RECEIPT_DELTA = (
 def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
+def without_all_inbox_delta(path, source):
+    fixed=json.loads((ROOT/'tests/fixtures/receipt_all_inbox_shared_delta.json').read_text(encoding='utf8'))
+    assert fixed['base_git_sha']=='5484f645e8663db221c2ba64cfe6c564486b73f5'
+    expected={
+        '.github/workflows/kakeibo-production.yml':('cc738166c6b907fd632562ea62a1d038d966582743e712f7553bada44fe561c4',2),
+        'app/production_flow.py':('f7148372999475ff4305fffde1078354f219d4bc413978a58977d6cd7f7423e2',3),
+        'app/production_run.py':('f4f5deb982ed76dcb56edf1fc93497a60078a4fd62252663167afe4962087459',1),
+    }
+    delta=fixed['files'][path]
+    assert (delta['base_sha256'],len(delta['blocks']))==expected[path]
+    # Nested historical reversals may already have received exact main306.
+    if sha(source)==delta['base_sha256']:return source
+    for block in delta['blocks']:
+        assert source.count(block['after'])==1,'fixed receipt work-window delta changed'
+        source=source.replace(block['after'],block['before'],1)
+    assert sha(source)==delta['base_sha256'],'unreviewed main306 execution change'
+    return source
+
+
 def without_existing_review_delta(path, source):
+    source=without_all_inbox_delta(path,source)
     if path=='app/production_flow.py':
         # A finite declaration is forwarded only in the confirmation branch.
         # Removing this exact block must reconstruct the already-reviewed
@@ -92,6 +112,7 @@ def without_incident_receipt_delta(path,source):
     The fixture captures the public reviewed main before this incident change.
     Unknown changes, including inside a declared block, fail this comparison.
     """
+    source=without_all_inbox_delta(path,source)
     if path=='app/production_run.py':
         before='COUNT_KEYS = frozenset({\n'
         after=('from .receipt_execution_diagnostics import PDF_HOLD_COUNTS\n\n'
@@ -250,3 +271,19 @@ def test_pdf_diagnostic_delta_cannot_hide_shared_count_changes(old,new):
     path='app/production_run.py';source=(ROOT/path).read_text(encoding='utf-8')
     changed=source.replace(old,new);assert changed!=source
     with pytest.raises(AssertionError):without_incident_receipt_delta(path,changed)
+
+
+@pytest.mark.parametrize('path,old,new',[
+    ('app/production_flow.py',"source in {'receipts','receipt_confirmation'}","source in {'receipts','receipt_confirmation','bank'}"),
+    ('app/production_flow.py','timeout = 900','timeout = 1800'),
+    ('app/production_flow.py',"env.get('RECEIPT_INTAKE_LIMIT') == 'all'","True"),
+    ('app/production_flow.py',"result.get(name,0) if name=='receipt_budget_deferred' else 0","1"),
+    ('app/production_run.py','"inbox_evaluated", "intake_candidates"','"written", "intake_candidates"'),
+    ('.github/workflows/kakeibo-production.yml',"'47 21 * * *'","'47 22 * * *'"),
+    ('.github/workflows/kakeibo-production.yml','cancel-in-progress: false','cancel-in-progress: true'),
+    ('.github/workflows/kakeibo-production.yml',"inputs.receipt_limit || '1'","inputs.receipt_limit || 'all'"),
+])
+def test_all_inbox_delta_cannot_hide_bank_scope_deadline_counts_or_lock_changes(path,old,new):
+    source=(ROOT/path).read_text(encoding='utf8');changed=source.replace(old,new)
+    assert changed!=source
+    with pytest.raises(AssertionError):without_all_inbox_delta(path,changed)

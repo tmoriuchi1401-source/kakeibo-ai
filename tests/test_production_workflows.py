@@ -97,7 +97,7 @@ def test_parent_is_disabled_by_default_and_only_runs_validated_main():
     assert inputs["canary_source"]["default"]=="amazon"
     assert inputs["receipt_operation"]["options"] == ["reanalyze", "replay"]
     assert inputs["receipt_limit"]["default"] == "1"
-    assert inputs["receipt_limit"]["options"] == ["1", "2", "3"]
+    assert inputs["receipt_limit"]["options"] == ["1", "2", "3", "all"]
     job = parent["jobs"]["production"]
     assert "vars.KAKEIBO_PRODUCTION_ENABLED == 'true'" in job["if"]
     assert "vars.KAKEIBO_LEGACY_DISABLED == 'true'" in job["if"]

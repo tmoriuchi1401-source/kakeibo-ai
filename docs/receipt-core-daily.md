@@ -18,7 +18,7 @@
 
 - coreから `aupay_card` を除外。Amazon・au PAY残高と既存review/reconcile/auto-expense/表示更新だけを実行する。カード・銀行・PayPay・レシートは起動しない。省略sourceのready検証を維持する。
 - core/drive_receiptsは親ledger全sourceとnative 3種をread-onlyで検査し、pendingなら金融処理前に停止。core内で失敗が発生した場合は次の独立sourceも起動しない。UNKNOWNの自動retryやpending解除は行わない。
-- レシートの事前スキャンとpreviewを原本単位で既定1件に制限。既存 `receipt_limit` 入力で手動時のみ1～3件を選べる。scheduleは1件。通常workerはスキャンが許可した原本だけを受け取る。
+- 正規レシート定期は全原本をmetadata評価し、既存の時間/API予算内で順次処理する。保守用の `receipt_limit` 1～3件と通常の`all`を区別し、workerはスキャンが許可した原本だけを受け取る。保留・完了原本の後続も評価し、未完了部分は既存Root/registryへ保存して再開する。詳細は[運用手順](receipt-operations.md)。
 - 同一版の既存医療/未回答受付保留は再走査枠から除外する。未走査原本のreviewを閉じず、既存入力を保持する。未完了原本は残り、成功/既取込原本の移動規則、版/hash検証、重複防止は従来どおり。
 - `RECEIPT_CONFIRMATION_BINDING`、医療手入力、privacy gate、PDF全ページの境界は維持。医療・給与・sensitive_unknownは通常AI planへ入らない。件数はPDFのページ数ではなく原本数であり、単一原本が900秒以内に必ず完了する保証ではない。既存timeoutは延長しない。
 - repository/main/validated、schedule payloadとscope、専用flag、workflow SHA、attempt1を検証。全経路の既存 `kakeibo-production` concurrencyを維持。

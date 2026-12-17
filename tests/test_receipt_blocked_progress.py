@@ -28,11 +28,11 @@ def prepared(monkeypatch,tmp_path,*,owned=False):
     monkeypatch.setattr(pdf,'open_ownership_registry',lambda *_:registry)
     privacy=Mock(return_value=SimpleNamespace(classification='normal',gemini_allowed=True))
     monkeypatch.setattr(scan,'evaluate_receipt_privacy',privacy)
-    def run(number,event='schedule',enabled='false'):
+    def run(number,event='schedule',enabled='false',limit='1'):
         path=tmp_path/('plan'+str(number)+'.json')
         result=scan.execute(dict(RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='synthetic-owner-binding',
             RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt,GITHUB_EVENT_NAME=event,
-            PDF_INTAKE_AUTOMATION_ENABLED=enabled,PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',RECEIPT_INTAKE_LIMIT='1'),True)
+            PDF_INTAKE_AUTOMATION_ENABLED=enabled,PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',RECEIPT_INTAKE_LIMIT=limit),True)
         return result,json.loads(path.read_text())
     return runtime,transport,ai,db,multi,single,registry,download,privacy,run
 
@@ -81,12 +81,50 @@ def test_explicitly_enabled_native_pdf_path_remains_reachable_for_its_existing_o
     registry.load=Mock(return_value=dict(pages={str(n):dict(page=dict(native_page,page_number=n),
         status='observed',analysis={},units={})for n in (1,2)}))
     context=SimpleNamespace(store=object())
-    opened=Mock(return_value=context);observe=Mock(return_value=['synthetic-existing-page'])
+    opened=Mock(return_value=context);observe=Mock(return_value=['synthetic-existing-page-1','synthetic-existing-page-2'])
     monkeypatch.setattr(pdf,'Context',opened);monkeypatch.setattr(engine,'observe_source',observe)
     before=transport.read();result,plan=run(1,enabled='true')
     assert [p['source_id']for p in plan['multipage_sources']]==[multi['id']]
     opened.assert_called_once();observe.assert_called_once();privacy.assert_not_called()
     assert transport.read()==before and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_partial_pdf_observation_does_not_block_later_normal_original_in_all_scope(monkeypatch,tmp_path):
+    from app import pdf_intake_runner as engine
+    from app.receipt_work_window import PROGRESS
+    runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path)
+    monkeypatch.setattr(pdf,'Context',lambda *a,**k:SimpleNamespace(store=object()))
+    monkeypatch.setattr(engine,'observe_source',Mock(return_value=['synthetic-first-page-only']))
+    before=deepcopy(runtime.owner.store.value)
+    result,plan=run(1,enabled='true',limit='all')
+    assert result['inbox_evaluated']==2 and result['receipt_budget_deferred']==1
+    assert not plan['multipage_sources'] and [s['source_id']for s in plan['sources']]==[single['id']]
+    after=deepcopy(runtime.owner.store.value);cursor=after.pop(PROGRESS)
+    assert after==before and cursor['scan'] in {multi['id'],single['id']}
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_four_new_medical_holds_do_not_block_normal_plan_or_three_case_handoff(monkeypatch,tmp_path):
+    from app.receipt_scan_questions import backlog
+    runtime,transport,ai,db,multi,single,registry,download,privacy,run=prepared(monkeypatch,tmp_path)
+    held=[dict(id='000-private-held-'+str(n),version='1',mimeType='image/png')for n in range(4)]
+    from app.google_clients import read_only_drive_service
+    reader=read_only_drive_service()
+    reader.files().list().execute.return_value=dict(files=held+[single])
+    original_download=download.side_effect
+    download.side_effect=lambda sid,*args:b'private-local-only:'+sid.encode() if sid!=single['id'] else original_download(sid,*args)
+    # Distinct local observations; neither path opens an external parser.
+    monkeypatch.setattr(scan,'evaluate_receipt_privacy',lambda raw,*a,**k:SimpleNamespace(
+        classification='medical' if raw.startswith(b'private-') else 'normal',gemini_allowed=not raw.startswith(b'private-')))
+    old=deepcopy(runtime.owner.store.value.get('confirmation_items',{}))
+    result,plan=run(1,enabled='true',limit='all')
+    assert result['inbox_evaluated']==5 and result['medical_detected']==4
+    assert download.call_args_list[-1].args[0]==single['id']
+    assert [s['source_id']for s in plan['sources']]==[single['id']] and 'native_questions'not in plan
+    queued=backlog(runtime.owner.store.value)
+    assert len(queued)==4 and {q['source']['source_id']for q in queued}=={f['id']for f in held}
+    assert all(runtime.owner.store.value['confirmation_items'][k]==v for k,v in old.items())
+    assert db.calls==ai.analyze_receipt.call_count==0
 
 
 def test_missing_list_checksum_cannot_create_a_second_native_owner(monkeypatch,tmp_path):

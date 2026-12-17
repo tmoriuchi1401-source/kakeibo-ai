@@ -18,6 +18,35 @@ from app.drive_run_state import StateError
 from test_receipt_normal_scope import rig, script_verify
 
 
+def test_all_inbox_scan_isolates_stale_original_and_preserves_native_history(monkeypatch,tmp_path):
+    from app import receipt_confirmation_production as preparation
+    from app.receipt_work_window import PROGRESS
+    runtime,_,_,port,db,_,_,_,_,source,raw=opened(monkeypatch,financial=True)
+    settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
+        receipt_drive_folder_id=port.state['config']['folder_id'],processed_drive_folder_id='synthetic-processed-folder')
+    good=dict(id=source['source_id'],name='Invented ordinary receipt',mimeType=source['mime_type'],version=source['version'])
+    bad=dict(id='aaa-stale-original',mimeType='image/png',version='1')
+    def metadata(s,*_):
+        if s['source_id']==bad['id']:raise StateError('confirmation_source_changed')
+        return deepcopy(good)
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,metadata))
+    reader=Mock();reader.files().list().execute.return_value=dict(files=[bad,good])
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
+    download=Mock(return_value=raw);monkeypatch.setattr('app.google_clients.download_drive_file',download)
+    monkeypatch.setattr(preparation,'evaluate_receipt_privacy',lambda *_:SimpleNamespace(classification='normal',gemini_allowed=True))
+    plan=tmp_path/'all-scan.json'
+    before=deepcopy(runtime.owner.store.value)
+    result=preparation.execute(dict(RECEIPT_INTAKE_LIMIT='all',RECEIPT_SCAN_PLAN=str(plan),
+        RECEIPT_HOSTED_REVIEW_BINDING='existing-synthetic-binding',RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt),True)
+    assert result['inbox_evaluated']==result['intake_candidates']==2
+    assert result['blocked']==1 and result['written']==0 and db.calls==0
+    assert download.call_count==1 and json.loads(plan.read_text())['sources'][0]['source_id']==good['id']
+    after=deepcopy(runtime.owner.store.value)
+    assert after.pop(PROGRESS)==dict(schema=1,scan=good['id'],pdf='',pages={})
+    assert after==before
+    runtime.owner.read()  # Existing normal/native readers still accept the Root.
+
+
 def test_completed_history_readers_do_not_issue_current_financial_authority(monkeypatch):
     runtime, _, ai, port, db, _, entry, settings, _ = rig(monkeypatch)
     whole = deepcopy(runtime.owner.store.value)

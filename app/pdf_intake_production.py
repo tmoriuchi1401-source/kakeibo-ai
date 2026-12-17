@@ -86,6 +86,12 @@ def open_ownership_registry(env,settings):
 class Context:
     def __init__(self,env,settings,db,*,writable,remote_proof=True):
         self.process_started=monotonic()
+        self.env=env
+        self.work_window=None
+        if env.get('RECEIPT_INTAKE_LIMIT')=='all':
+            from .receipt_work_window import WorkWindow
+            self.work_window=WorkWindow(env,db=db)
+            self.process_started=self.work_window.started
         from .receipt_inbox_confirmation import configuration
         self.inbox_confirmation=configuration(env)
         from .settings import service_account_source
@@ -129,7 +135,8 @@ class Context:
             ai=GeminiAI(settings.gemini_api_key,settings.normal_receipt_gemini_model,request_attempts=1)
             return GeminiPageReceipts(ai.client,ai.model,permission,retry_reads=True)
         from .utils import now_jst_string
-        return PageIntake(self.store,self.source,self.db,self.proof,analyzer,clock=now_jst_string,unit_limit=1)
+        return PageIntake(self.store,self.source,self.db,self.proof,analyzer,clock=now_jst_string,
+                          unit_limit=None if getattr(self,'work_window',None) is not None else 1)
 
 
 class Projection:
@@ -225,8 +232,37 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         return dict(deferred=len(plans),pdf_drive_read_deferred=1)
 
 
+def _fair_work(plans,state,root):
+    """Saved actionable Units first; one page per source in each round."""
+    from .receipt_work_window import rotate,progress
+    from .pdf_analysis_outcomes import due
+    cursor=progress(root)
+    ordered=rotate(plans,cursor['pdf'],key=lambda s:s['source_id'])
+    reviewed={r.get('native_ref',{}).get('key') for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()}
+    groups={False:[],True:[]}
+    for source in ordered:
+        pages=[(k,r) for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
+        unknown=any(r['status']=='analysis_started' for _,r in pages)
+        saved=[];fresh=[]
+        for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
+            if r['analysis'] or r['units']:
+                if any(u['status'] not in TERMINAL and uid not in reviewed
+                       and not u.get('candidate',{}).get('ui_projected') for uid,u in r['units'].items()):saved.append(key)
+            elif not unknown and r['status'] not in TERMINAL and r['status']!='privacy_observation_changed' and due(r,int(time())):
+                fresh.append(key)
+        groups[False].append((source,saved));groups[True].append((source,fresh))
+    work=[]
+    for phase in (False,True):
+        queues=groups[phase]
+        while any(keys for _,keys in queues):
+            for source,keys in queues:
+                if keys:work.append((source,[keys.pop(0)]))
+    return work
+
+
 def _process(context,settings,plans,*,apply,financial_write,unified_runtime,before_effect):
     started=getattr(context,'process_started',monotonic())
+    window=getattr(context,'work_window',None)
     if unified_runtime is not None:
         state=unified_runtime.owner.read()
         from .receipt_normal_pdf_posting import has_unit_review
@@ -237,16 +273,18 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
         from .sheets import SheetsReadPacer
         projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61),
                                         deadline=started+PROJECTION_BUDGET_SECONDS,clock=monotonic,before_stage=before_effect)
+        projection.skip_owned=window is not None
     else:projection=Projection(context)
     runner=context.runner(settings)
     counts={'found':0,'written':0,'needs_review':0,'unchanged':0,'failure':0}
     analyzed=0
-    if len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
+    if window is None and len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
     sources={p['source_id'] for p in plans}
     held_sources={r['page']['source']['source_file_id'] for r in context.store.load()['pages'].values()if r['status']=='analysis_started'}
     from .pdf_analysis_outcomes import due,circuit_open
     pending=[key for key,r in context.store.load()['pages'].items()
              if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
+             and (window is None or not r['units'])
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
              and due(r,int(time()))
              and not r['page']['clearly_sensitive']
@@ -255,8 +293,10 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     # Rotate the bounded AI slot each three-hour window. A single failing
     # page must not indefinitely starve other independently eligible pages.
     offset=(int(time())//10800)%len(pending) if pending else 0
-    selected=set((pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
-    for source in plans:
+    selected=set(pending if window is not None else (pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
+    work=_fair_work(plans,context.store.load(),unified_runtime.owner.store.value) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
+    raw_cache={};last_source=last_page=None
+    for source,scheduled_keys in work:
         if monotonic()-started>=PROCESS_BUDGET_SECONDS:
             counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
             counts['deferred']=counts.get('deferred',0)+1;continue
@@ -268,7 +308,11 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             unified_runtime.writer.authority.check();unified_runtime._fresh(original)
         # The scanner plan is NOT permission. Runtime rereads registry and source.
         try:
-            raw=context.source(source['source_id'])
+            raw=raw_cache.get(source['source_id'])
+            if raw is None:
+                raw=context.source(source['source_id'])
+                raw_cache.clear()  # Keep at most one bounded original in memory.
+                raw_cache[source['source_id']]=raw
             if sha256(raw).hexdigest()!=source['sha256'] or page_count(raw)!=source['page_count']:
                 raise StateError('pdf_intake_source_changed')
             state=context.store.load();keys=[k for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
@@ -276,6 +320,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             # Reuse saved Units before a new AI reading can consume the budget.
             # Existing Unit ownership, input and accounting gates still apply.
             keys.sort(key=lambda key:not bool(state['pages'][key]['analysis']))
+            if scheduled_keys is not None:keys=scheduled_keys
         except DriveReadDeferred:raise
         except Exception:counts['failure']+=1;continue
         unknown=[k for k in keys if state['pages'][k]['status']=='analysis_started']
@@ -292,20 +337,24 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             record=context.store.load()['pages'][key]
             if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
-            if monotonic()-started>=PROCESS_BUDGET_SECONDS:
+            if monotonic()-started>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('analysis' if new_analysis else 'write'):
                 counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                 counts['deferred']=counts.get('deferred',0)+1;continue
             if (new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
                     or new_analysis and key not in selected
-                    or new_analysis and analyzed>=MAX_NEW_PAGE_ANALYSES
-                    or new_analysis and runner.written>=runner.unit_limit):
+                    or new_analysis and window is None and analyzed>=MAX_NEW_PAGE_ANALYSES
+                    or new_analysis and runner.unit_limit is not None and runner.written>=runner.unit_limit):
                 counts['deferred']=counts.get('deferred',0)+1;continue
+            last_source,last_page=source['source_id'],key
             try:
                 if new_analysis:analyzed+=1
                 from .receipt_inbox_confirmation import scope as inbox_scope
                 with inbox_scope(getattr(context,'inbox_confirmation',None),source,raw):
                     if not record['analysis']:before_effect()
-                    result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
+                    if window is not None and (record['analysis'] or record['units']):
+                        result={'status':record['status'],'units':len(record['units'])}
+                    else:
+                        result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
                 for code,value in result.get('hold_counts',{}).items():counts[code]=counts.get(code,0)+value
                 if not context.store.load()['pages'][key]['units']:
                     counts['needs_review']+=1
@@ -319,7 +368,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                 continue
             except Exception:counts['failure']+=1;continue
             for uid in context.store.load()['pages'][key]['units']:
-                if monotonic()-started>=PROCESS_BUDGET_SECONDS:
+                if monotonic()-started>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('write'):
                     counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                     counts['deferred']=counts.get('deferred',0)+1;continue
                 counts['found']+=1
@@ -376,8 +425,10 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         if apply:projection.unit(key,uid)
                 except DriveReadDeferred:raise
                 except StateError as error:
+                    current=context.store.load()['pages'][key]['units'][uid]
                     if (unified_runtime is not None and financial_write
-                            and str(error)=='pdf_registered_reconciliation_required'):
+                            and (str(error)=='pdf_registered_reconciliation_required'
+                                or current.get('intent') is not None and current['intent'].get('status')!='complete')):
                         raise  # Stop before another Unit, never auto-complete an uncertain attempt.
                     counts['needs_review']+=1
                     if apply:projection.unit(key,uid)
@@ -391,10 +442,18 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                     if archive_terminal(context,source['source_id'],source['sha256']):counts['archived']=counts.get('archived',0)+1
             except StateError:counts['archive_held']=counts.get('archive_held',0)+1
     if unified_runtime is not None:
-        counts['unified_cases']=projection.flush()
-        counts['unified_deferred']=projection.deferred
-        counts['legacy_projection_held']=projection.legacy_held
-        if projection.budget_deferred:counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+projection.budget_deferred
+        if window is not None and getattr(unified_runtime,'defer_pdf_projection',False):
+            if not hasattr(unified_runtime,'pending_pdf_projections'):unified_runtime.pending_pdf_projections=[]
+            unified_runtime.pending_pdf_projections.append(projection)
+        else:
+            counts['unified_cases']=projection.flush()
+            counts['unified_deferred']=projection.deferred
+            counts['legacy_projection_held']=projection.legacy_held
+            if projection.budget_deferred:counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+projection.budget_deferred
+        if window is not None and apply and last_source is not None:
+            from .receipt_work_window import advance
+            advance(unified_runtime.owner.store,'pdf',last_source,unified_runtime.writer.authority.check)
+            advance(unified_runtime.owner.store,'page',last_page,unified_runtime.writer.authority.check,source_id=last_source)
     return counts
 
 

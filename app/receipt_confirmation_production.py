@@ -229,12 +229,10 @@ def execute(env,apply,diagnostic=lambda _:None):
             normalize_folder_id(destination),drive_service(),lambda sid:download_drive_file(sid,reader))
     resumed_archives=archive()
     folder=normalize_folder_id(settings.receipt_drive_folder_id)
-    result=reader.files().list(q=f"'{folder}' in parents and trashed=false",pageSize=100,orderBy='createdTime',
-        fields='nextPageToken,files(id,mimeType,version,sha256Checksum,size)',supportsAllDrives=True,includeItemsFromAllDrives=True).execute(num_retries=0)
-    if result.get('nextPageToken'):raise StateError('receipt_inbox_collection_incomplete')
+    from .drive_receipts import receipt_files
+    files=receipt_files(reader,folder)
     plans=[];multipage_plans=[];pdf_context=None;blocked_sources=set();counts={'found':0,'medical_detected':0,'blocked':0,'written':0,'medical_local_written':0,'failure':0,'archived':resumed_archives}
     previous_medical={x['source']['source_id'] for x in review.items.values() if x['kind']=='medical'}
-    files=result.get('files',[])
     from .receipt_inbox_confirmation import configuration as inbox_configuration,answer_existing,scope as inbox_scope,match as inbox_match,metadata_history
     inbox_confirmation=inbox_configuration(env) if hosted_mode else None
     if inbox_confirmation is not None:
@@ -276,119 +274,146 @@ def execute(env,apply,diagnostic=lambda _:None):
                 normal_automation=pdf_automatic,categories=resumption_categories))
     excluded.update(receipt_intake_exclusions(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),files=files))
     batch=receipt_batch(files,env.get('RECEIPT_INTAKE_LIMIT','1'),excluded=excluded)
+    window=None
+    if hosted_mode and env.get('RECEIPT_INTAKE_LIMIT')=='all':
+        from .receipt_work_window import WorkWindow,rotate,progress
+        window=WorkWindow(env,db=db)
+        batch=rotate(batch,progress(store.value)['scan'])
+        counts.update(inbox_evaluated=len(files),intake_candidates=len(batch),intake_excluded=len(files)-len(batch))
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.
     blocked_sources.update(f['id'] for f in files if f['id'] not in selected)
-    for f in batch:
-        diagnostic('confirmation_source_read')
-        if not is_supported_receipt_mime(f['mimeType']):continue
-        counts['found']+=1
-        source=dict(source_id=f['id'],mime_type=f['mimeType'],version=f['version'])
-        before=metadata(source,folder)
-        hold=receipt_intake_metadata_hold(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),f['id'])
-        if hold:
-            # No byte retrieval, OCR, candidate or financial plan. The normal
-            # owner still verifies source ownership before publishing the case.
-            from .medical_receipt_privacy import classify_receipt_text
-            fields='id,version,mimeType,sha256Checksum,size,parents,trashed'
-            observed=reader.files().get(fileId=f['id'],fields=fields).execute(num_retries=0)
-            if (any(observed.get(k)!=hold[k] for k in ('id','version','mimeType','sha256Checksum','size'))
-                    or observed.get('trashed') is not False or observed.get('parents')!=[folder]
-                    or observed!=reader.files().get(fileId=f['id'],fields=fields).execute(num_retries=0)
-                    or before!=metadata(source,folder)):
-                raise StateError('confirmation_source_changed')
-            source['sha256']=observed['sha256Checksum']
-            if any(source['sha256']==s['source_content_hash'] for s in owned):
-                raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
-            review.observe_intake_hold(source,folder,classify_receipt_text(''),processing_hold='privacy_unknown')
-            counts['blocked']+=1;blocked_sources.add(f['id']);continue
-        payload=download_drive_file(f['id'],reader)
-        if before!=metadata(source,folder):raise StateError('confirmation_source_changed')
-        source['sha256']=sha256(payload).hexdigest()
-        receipt_intake_check_bytes(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),source,payload)
-        if any(source['sha256']==s['source_content_hash'] and
-               ((not pdf_automatic and inbox_match(inbox_confirmation,source) is None) or s['source_file_id']!=f['id']) for s in owned):
-            raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
-        if f['mimeType']=='application/pdf':
-            from .pdf_intake_production import page_count,Context,MAX_FILES
-            # Always separate multipage PDFs, including when the adapter is
-            # unavailable. No fall-through to whole-document AI or archive.
-            try:number=page_count(payload)
-            except StateError:
+    last_scanned=None
+    for index,f in enumerate(batch):
+        if window is not None and not window.can_start('prepare'):
+            counts['deferred']=counts.get('deferred',0)+len(batch)-index
+            counts['receipt_budget_deferred']=len(batch)-index
+            break
+        last_scanned=f['id']
+        try:
+            diagnostic('confirmation_source_read')
+            if not is_supported_receipt_mime(f['mimeType']):continue
+            counts['found']+=1
+            source=dict(source_id=f['id'],mime_type=f['mimeType'],version=f['version'])
+            before=metadata(source,folder)
+            hold=receipt_intake_metadata_hold(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),f['id'])
+            if hold:
+                # No byte retrieval, OCR, candidate or financial plan. The normal
+                # owner still verifies source ownership before publishing the case.
+                from .medical_receipt_privacy import classify_receipt_text
+                fields='id,version,mimeType,sha256Checksum,size,parents,trashed'
+                observed=reader.files().get(fileId=f['id'],fields=fields).execute(num_retries=0)
+                if (any(observed.get(k)!=hold[k] for k in ('id','version','mimeType','sha256Checksum','size'))
+                        or observed.get('trashed') is not False or observed.get('parents')!=[folder]
+                        or observed!=reader.files().get(fileId=f['id'],fields=fields).execute(num_retries=0)
+                        or before!=metadata(source,folder)):
+                    raise StateError('confirmation_source_changed')
+                source['sha256']=observed['sha256Checksum']
+                if any(source['sha256']==s['source_content_hash'] for s in owned):
+                    raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
+                review.observe_intake_hold(source,folder,classify_receipt_text(''),processing_hold='privacy_unknown')
                 counts['blocked']+=1;blocked_sources.add(f['id']);continue
-            if number>1:
-                # Whole-source/legacy ownership cannot be bypassed by changing
-                # the PDF route or minting new Unit IDs in the native registry.
-                old_sources=[r.get('source',{}) for r in review.items.values()]
-                old_sources += [r['source'] for r in store.value.get('receipt_hosted_v1',{}).get('records',{}).values()]
-                if hosted_mode and any(s.get('source_id')==f['id'] or s.get('sha256')==source['sha256'] for s in old_sources):
-                    from .receipt_confirmation import closed_intake_metadata
-                    conflicts=[(k,x)for k,x in review.items.items()if x['source']['source_id']==f['id']or x['source']['sha256']==source['sha256']]
-                    owned_elsewhere=any(r['source']['source_id']==f['id']or r['source']['sha256']==source['sha256']for r in hosted_records.values())
-                    closed_only=(conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)
-                        or metadata_history(k,x,source,inbox_confirmation)for k,x in conflicts))
-                    if closed_only and (pdf_automatic or inbox_match(inbox_confirmation,source) is not None):
-                        pass  # Exact current-inbox answer; normal PDF privacy/Unit checks follow.
-                    elif closed_only:
-                        from .medical_receipt_privacy import classify_receipt_text
-                        review.observe_intake_hold(source,folder,classify_receipt_text(''))
-                        counts['blocked']+=1;blocked_sources.add(f['id']);continue
-                    else:
-                        counts['blocked']+=1;blocked_sources.add(f['id']);continue
-                intake_enabled=(env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true' or inbox_match(inbox_confirmation,source) is not None)
-                if not intake_enabled or not env.get('PDF_INTAKE_CONFIG_FILE_ID') or len(multipage_plans)>=MAX_FILES:
-                    if hosted_mode and not intake_enabled and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
-                        from .medical_receipt_privacy import classify_receipt_text
-                        # Uninspected content stays UNKNOWN; this is a processing
-                        # hold, never a privacy decision or permission to send AI.
-                        review.observe_intake_hold(source,folder,classify_receipt_text(''),processing_hold='multipage_automation_disabled')
-                    counts['blocked']+=1;blocked_sources.add(f['id']);continue
-                if pdf_context is None:
-                    pdf_context=Context(env,settings,db,writable=True,**({'remote_proof':False} if hosted_mode else {}))
-                from .pdf_intake_runner import observe_source
-                archived=pdf_context.proof.archive(f['id'],source['sha256']) if not hosted_mode else {'archive_allowed':False}
-                if archived['archive_allowed']:
-                    from .pdf_intake_production import archive_terminal
-                    archive_terminal(pdf_context,f['id'],source['sha256'])
-                    counts['archived']+=1;continue
-                diagnostic('pdf_registration')
-                try:
-                    with inbox_scope(inbox_confirmation,source,payload):
-                        keys=observe_source(payload,f['id'],pdf_context.store,reuse_complete=True)
+            payload=download_drive_file(f['id'],reader)
+            if before!=metadata(source,folder):raise StateError('confirmation_source_changed')
+            source['sha256']=sha256(payload).hexdigest()
+            receipt_intake_check_bytes(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),source,payload)
+            if any(source['sha256']==s['source_content_hash'] and
+                   ((not pdf_automatic and inbox_match(inbox_confirmation,source) is None) or s['source_file_id']!=f['id']) for s in owned):
+                raise StateError('receipt_hosted_native_owner_conflict_or_unknown')
+            if f['mimeType']=='application/pdf':
+                from .pdf_intake_production import page_count,Context
+                # Always separate multipage PDFs, including when the adapter is
+                # unavailable. No fall-through to whole-document AI or archive.
+                try:number=page_count(payload)
                 except StateError:
                     counts['blocked']+=1;blocked_sources.add(f['id']);continue
-                multipage_plans.append({**source,'page_count':number,'page_keys':keys})
-                counts['multipage_sources']=counts.get('multipage_sources',0)+1
-                reader=read_only_drive_service()
+                if number>1:
+                    # Whole-source/legacy ownership cannot be bypassed by changing
+                    # the PDF route or minting new Unit IDs in the native registry.
+                    old_sources=[r.get('source',{}) for r in review.items.values()]
+                    old_sources += [r['source'] for r in store.value.get('receipt_hosted_v1',{}).get('records',{}).values()]
+                    if hosted_mode and any(s.get('source_id')==f['id'] or s.get('sha256')==source['sha256'] for s in old_sources):
+                        from .receipt_confirmation import closed_intake_metadata
+                        conflicts=[(k,x)for k,x in review.items.items()if x['source']['source_id']==f['id']or x['source']['sha256']==source['sha256']]
+                        owned_elsewhere=any(r['source']['source_id']==f['id']or r['source']['sha256']==source['sha256']for r in hosted_records.values())
+                        closed_only=(conflicts and not owned_elsewhere and all(closed_intake_metadata(k,x,source,exact_source=True)
+                            or metadata_history(k,x,source,inbox_confirmation)for k,x in conflicts))
+                        if closed_only and (pdf_automatic or inbox_match(inbox_confirmation,source) is not None):
+                            pass  # Exact current-inbox answer; normal PDF privacy/Unit checks follow.
+                        elif closed_only:
+                            from .medical_receipt_privacy import classify_receipt_text
+                            review.observe_intake_hold(source,folder,classify_receipt_text(''))
+                            counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                        else:
+                            counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                    intake_enabled=(env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true' or inbox_match(inbox_confirmation,source) is not None)
+                    if not intake_enabled or not env.get('PDF_INTAKE_CONFIG_FILE_ID'):
+                        if hosted_mode and not intake_enabled and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
+                            from .medical_receipt_privacy import classify_receipt_text
+                            # Uninspected content stays UNKNOWN; this is a processing
+                            # hold, never a privacy decision or permission to send AI.
+                            review.observe_intake_hold(source,folder,classify_receipt_text(''),processing_hold='multipage_automation_disabled')
+                        counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                    if pdf_context is None:
+                        pdf_context=Context(env,settings,db,writable=True,**({'remote_proof':False} if hosted_mode else {}))
+                    from .pdf_intake_runner import observe_source
+                    archived=pdf_context.proof.archive(f['id'],source['sha256']) if not hosted_mode else {'archive_allowed':False}
+                    if archived['archive_allowed']:
+                        from .pdf_intake_production import archive_terminal
+                        archive_terminal(pdf_context,f['id'],source['sha256'])
+                        counts['archived']+=1;continue
+                    diagnostic('pdf_registration')
+                    try:
+                        with inbox_scope(inbox_confirmation,source,payload):
+                            keys=observe_source(payload,f['id'],pdf_context.store,reuse_complete=True,
+                                **({'can_observe':lambda:window.can_start('prepare'),'source_page_count':number} if window is not None else {}))
+                    except StateError as error:
+                        if str(error) not in {'pdf_intake_source_changed','pdf_intake_source_structure_invalid'}:raise
+                        counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                    if len(keys)!=number:
+                        counts['deferred']=counts.get('deferred',0)+1
+                        counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+1
+                        blocked_sources.add(f['id']);continue
+                    multipage_plans.append({**source,'page_count':number,'page_keys':keys})
+                    counts['multipage_sources']=counts.get('multipage_sources',0)+1
+                    reader=read_only_drive_service()
+                    continue
+            owner_route='' if hosted_mode else review.route_owner_intake(source,folder)
+            if owner_route and owner_route!='医療':
                 continue
-        owner_route='' if hosted_mode else review.route_owner_intake(source,folder)
-        if owner_route and owner_route!='医療':
-            continue
-        with inbox_scope(inbox_confirmation,source,payload):
-            gate=evaluate_receipt_privacy(payload,f['mimeType'],**({'known_source_classification':'medical'} if f['id'] in previous_medical or owner_route=='医療' else {}))
-        if gate.classification=='medical':
-            review.observe_medical(source,folder);counts['medical_detected']+=1
-            if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
-        elif gate.classification=='normal' and gate.gemini_allowed:
-            from .receipt_confirmation import closed_intake_metadata
-            if hosted_mode and any((x['source'].get('source_id')==source['source_id']
-                    or x['source'].get('sha256')==source['sha256']) and not (closed_intake_metadata(key,x,source,exact_source=True)
-                        or metadata_history(key,x,source,inbox_confirmation))
-                    for key,x in review.items.items()):
-                counts['blocked']+=1;blocked_sources.add(f['id']);continue
-            if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
-            if env.get('RECEIPT_SCAN_PLAN'):
-                directory=Path(env['RECEIPT_SCAN_PLAN']).parent
-                original=directory/(sha256(f['id'].encode()).hexdigest()+'.bin')
-                original.write_bytes(payload);original.chmod(0o600)
-                plans.append(dict(source,path=str(original)))
-        elif gate.classification=='payroll':
-            # A confident non-receipt is outside accounting and external AI.
-            if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
-        else:
+            with inbox_scope(inbox_confirmation,source,payload):
+                gate=evaluate_receipt_privacy(payload,f['mimeType'],**({'known_source_classification':'medical'} if f['id'] in previous_medical or owner_route=='医療' else {}))
+            if gate.classification=='medical':
+                review.observe_medical(source,folder);counts['medical_detected']+=1
+                if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
+            elif gate.classification=='normal' and gate.gemini_allowed:
+                from .receipt_confirmation import closed_intake_metadata
+                if hosted_mode and any((x['source'].get('source_id')==source['source_id']
+                        or x['source'].get('sha256')==source['sha256']) and not (closed_intake_metadata(key,x,source,exact_source=True)
+                            or metadata_history(key,x,source,inbox_confirmation))
+                        for key,x in review.items.items()):
+                    counts['blocked']+=1;blocked_sources.add(f['id']);continue
+                if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
+                if env.get('RECEIPT_SCAN_PLAN'):
+                    directory=Path(env['RECEIPT_SCAN_PLAN']).parent
+                    original=directory/(sha256(f['id'].encode()).hexdigest()+'.bin')
+                    original.write_bytes(payload);original.chmod(0o600)
+                    plans.append(dict(source,path=str(original)))
+            elif gate.classification=='payroll':
+                # A confident non-receipt is outside accounting and external AI.
+                if not hosted_mode:review.resolve_intake_kind(source,folder,gate)
+            else:
+                counts['blocked']+=1;blocked_sources.add(f['id'])
+                review.observe_intake_hold(source,folder,gate)
+        except StateError as error:
+            if window is None or str(error) not in {
+                    'confirmation_source_changed','receipt_hosted_native_owner_conflict_or_unknown'}:
+                raise
             counts['blocked']+=1;blocked_sources.add(f['id'])
-            review.observe_intake_hold(source,folder,gate)
     diagnostic('confirmation_apply')
+    if window is not None and last_scanned is not None and normal_authority is not None:
+        from .receipt_work_window import advance
+        advance(store,'scan',last_scanned,normal_authority.check)
     if not hosted_mode:review.finish_intake_scan(blocked_sources)
     # Optional new owner uses the SAME Actions receipt scope. Never let the
     # legacy confirmation writer and the new owner both post these originals.
@@ -416,9 +441,12 @@ def execute(env,apply,diagnostic=lambda _:None):
         if hosted:
             plan['hosted_receipts']=True
             if 'review_only_plan' not in store.value['receipt_hosted_v1']:
-                from .receipt_scan_questions import references
-                questions=references(question_before,store.value.get('confirmation_items',{}),folder)
-                if questions:plan['native_questions']=questions
+                from .receipt_scan_questions import references,enqueue
+                questions=references(question_before,store.value.get('confirmation_items',{}),folder,
+                    **({'limit':None} if window is not None else {}))
+                if window is not None:
+                    enqueue(store,questions,normal_authority.check)
+                elif questions:plan['native_questions']=questions
         path=Path(env['RECEIPT_SCAN_PLAN']);path.write_text(json.dumps(plan),encoding='utf-8');path.chmod(0o600)
     if not hosted and review.refresh_needed():
         # Existing display writer, only after actual accounting changes.
