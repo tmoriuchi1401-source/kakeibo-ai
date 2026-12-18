@@ -47,7 +47,8 @@ def test_all_inbox_scan_isolates_stale_original_and_preserves_native_history(mon
     runtime.owner.read()  # Existing normal/native readers still accept the Root.
 
 
-def test_regular_scan_prepares_cached_pdf_before_cold_observation_uses_budget(monkeypatch,tmp_path):
+@pytest.mark.parametrize('previous_known',[False,True])
+def test_regular_scan_prepares_cached_work_and_hands_over_to_cold_successors(monkeypatch,tmp_path,previous_known):
     from app import receipt_confirmation_production as preparation
     from app import pdf_intake_production as production
     from app import pdf_intake_runner as intake
@@ -60,6 +61,10 @@ def test_regular_scan_prepares_cached_pdf_before_cold_observation_uses_budget(mo
     now=[0];store=RegistryStore(Memory(),'anchor')
     for number in (1,2,3):store.register(page(number,classification='normal',source_id=known))
     payloads={known:RAW,cold:b'synthetic distinct cold PDF'}
+    if previous_known:
+        value=deepcopy(runtime.owner.store.value)
+        value[PROGRESS]=dict(schema=1,scan=known,pdf='',pages={})
+        runtime.owner.store.save(value)
     files=[dict(id=sid,mimeType='application/pdf',version='1',sha256Checksum=sha256(raw).hexdigest())
            for sid,raw in payloads.items()]
     settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
@@ -86,10 +91,10 @@ def test_regular_scan_prepares_cached_pdf_before_cold_observation_uses_budget(mo
         PDF_INTAKE_AUTOMATION_ENABLED='true',PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',
         RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='synthetic',
         RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt),True)
-    assert observed==[known,cold]
-    assert [p['source_id']for p in json.loads(path.read_text())['multipage_sources']]==[known]
+    assert observed==([cold] if previous_known else [known,cold])
+    assert [p['source_id']for p in json.loads(path.read_text())['multipage_sources']]==([] if previous_known else [known])
     assert result['inbox_evaluated']==2 and result['intake_candidates']==2 and result['receipt_budget_deferred']==1
-    after=deepcopy(runtime.owner.store.value);after.pop(PROGRESS)
+    after=deepcopy(runtime.owner.store.value);after.pop(PROGRESS);before.pop(PROGRESS,None)
     assert after==before and db.calls==0
 
 

@@ -283,8 +283,13 @@ def execute(env,apply,diagnostic=lambda _:None):
         from .receipt_work_window import WorkWindow,rotate,progress
         window=WorkWindow(env,db=db)
         batch=rotate(batch,progress(store.value)['scan'])
-        # Stable within tiers; all existing fresh source/privacy checks follow.
-        batch.sort(key=lambda f:f['id'] not in observed_normal_sources)
+        # Give cached work the first preparation opportunity, but hand over
+        # after a pass ends in that group. A permanent cached backlog must not
+        # starve new/partial local observations. Each group keeps its durable
+        # successor; all fresh source/privacy checks below remain mandatory.
+        cold_first=progress(store.value)['scan'] in observed_normal_sources
+        batch.sort(key=lambda f:(f['id'] in observed_normal_sources) if cold_first
+                   else (f['id'] not in observed_normal_sources))
         counts.update(inbox_evaluated=len(files),intake_candidates=len(batch),intake_excluded=len(files)-len(batch))
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.

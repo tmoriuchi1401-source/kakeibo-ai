@@ -604,6 +604,9 @@ class HostedReceiptPipeline:
         composition financial apply also requires the current Root setting;
         original archival remains a separate, disabled capability here.
         """
+        if (type(work_kind)is not str or work_kind not in {'all','saved','remaining'}
+                or work_kind!='all' and getattr(self,'work_window',None) is None):
+            raise StateError('pdf_intake_work_kind_invalid')
         if self.restricted_intake and plans:
             raise StateError('receipt_intake_scope_multipage')
         from .pdf_intake_production import Context, process

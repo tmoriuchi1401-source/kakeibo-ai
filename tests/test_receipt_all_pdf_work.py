@@ -227,3 +227,11 @@ def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(m
     assert all(context.store.load()['pages'][k]['units'][uid]['readback'] for k,uid in units[1:])
     assert context.store.load()['pages'][units[0][0]]['analysis']=={}
     assert runner.analyze.call_count==(0 if native_first else 1)
+
+
+@pytest.mark.parametrize('kind',['invalid','saved','remaining',None,[]])
+def test_work_selection_rejects_invalid_or_non_normal_calls_before_context(kind):
+    from app.receipt_hosted import HostedReceiptPipeline
+    # No owner, source, registry or IO exists: reject before constructing any.
+    with pytest.raises(StateError,match='work_kind_invalid'):
+        HostedReceiptPipeline.process_multipage(SimpleNamespace(),None,[],{},work_kind=kind)
