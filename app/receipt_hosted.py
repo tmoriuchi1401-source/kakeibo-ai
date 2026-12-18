@@ -627,6 +627,12 @@ class HostedReceiptPipeline:
         if safe:
             try:
                 context = Context(env, settings, self.pipeline.db, writable=True, remote_proof=False)
+                if work_kind=='saved':
+                    from .pdf_intake_production import _fair_work
+                    ready={s['source_id'] for s,_ in _fair_work(safe,context.store.load(),self.owner.store.value,
+                        categories=self.pipeline.db.categories(),work_kind='saved')}
+                    safe=[s for s in safe if s['source_id'] in ready]
+                    if not safe:return counts  # No identity reads/writes for non-actionable hints.
             except DriveReadDeferred:
                 counts.update(deferred=len(safe),pdf_drive_read_deferred=1)
                 return counts

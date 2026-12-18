@@ -67,6 +67,22 @@ def test_native_exceptions_reach_same_columns_and_one_registration_without_old_u
     assert accounting.calls==ai.analyze_receipt.call_count==0
 
 
+def test_saved_only_pass_does_not_observe_or_install_identity_for_non_actionable_hints(monkeypatch):
+    from app.receipt_work_window import WorkWindow
+    runtime,_,_,_,_,_,_,service,_,_,_,_,_,plans,context=rig(monkeypatch)
+    root=deepcopy(runtime.owner.store.value);root.pop('receipt_source_identity_baselines_v1',None)
+    runtime.owner.store.save(root)
+    runtime.work_window=context.work_window=WorkWindow({},clock=lambda:0)
+    runtime.identity_observer=Mock(side_effect=AssertionError('No saved work needs this original identity'))
+    runtime._fresh=Mock(side_effect=AssertionError('No saved work needs this original read'))
+    monkeypatch.setattr(production,'Context',lambda *_a,**_kw:context)
+    before=deepcopy((runtime.owner.store.value,service.store.load()))
+    answer=runtime.process_multipage(None,plans,{},work_kind='saved')
+    assert answer.get('written',0)==0
+    runtime.identity_observer.assert_not_called();runtime._fresh.assert_not_called()
+    assert (runtime.owner.store.value,service.store.load())==before
+
+
 def test_normal_ready_unit_waiting_for_financial_activation_is_not_an_exception(monkeypatch):
     runtime,_,_,port,_,_,_,service,db,_,key,uid,runner,plans,context=rig(monkeypatch,'normal')
     # Other pages are retained completed observations, outside this unit's test.
