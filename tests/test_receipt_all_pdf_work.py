@@ -177,7 +177,8 @@ def test_partial_local_observation_resumes_missing_pages_without_whole_source_ai
 
 
 @pytest.mark.parametrize('native_first',[False,True])
-def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(monkeypatch,tmp_path,native_first):
+@pytest.mark.parametrize('exhausted',[True,False])
+def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(monkeypatch,tmp_path,native_first,exhausted):
     """Use the actual regular source entry and native writer, not a new runner."""
     import json
     from app import production_source as source
@@ -197,7 +198,7 @@ def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(m
     ai_writes_seen=[]
     def unavailable(*_a,**_k):
         ai_writes_seen.append(len(db.writes))
-        now[0]=400
+        now[0]=400 if exhausted else 100
         return dict(status='analysis_failed',units=0,hold_counts=dict(pdf_api_503=1))
     runner.analyze=Mock(side_effect=unavailable)
     runtime.process_pending=Mock(return_value=0)
@@ -207,7 +208,7 @@ def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(m
     native=[dict(source_id='aaa-new-image',mime_type='image/png')] if native_first else []
     def process_native(*_a,**_kw):
         ai_writes_seen.append(len(db.writes))
-        now[0]=400
+        now[0]=400 if exhausted else 100
     monkeypatch.setattr(source,'process_inbox',process_native)
     monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:db)
     monkeypatch.setattr(source,'make_receipt_pipeline',lambda *_a:SimpleNamespace())
@@ -223,10 +224,104 @@ def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(m
         processed_drive_folder_id='synthetic-processed',validate=lambda **_kw:None)
     result=source.receipts(settings,apply=True)
     assert result['written']==2 and result['failure']==0 and len(db.writes)==6
-    assert ai_writes_seen==[6]
+    assert ai_writes_seen==[6]*(2 if native_first and not exhausted else 1)
     assert all(context.store.load()['pages'][k]['units'][uid]['readback'] for k,uid in units[1:])
     assert context.store.load()['pages'][units[0][0]]['analysis']=={}
-    assert runner.analyze.call_count==(0 if native_first else 1)
+    assert runner.analyze.call_count==(0 if native_first and exhausted else 1)
+    from app.receipt_work_window import advance
+    cursor=[c.args[2]for c in advance.call_args_list if c.args[1]=='pdf']
+    assert cursor[-1]==(native[0]['source_id']if native_first and exhausted else plans[0]['source_id'])
+
+
+@pytest.mark.parametrize('elapsed',[241,301])
+def test_mixed_pdfs_resume_durable_page_successors_without_starvation(monkeypatch,elapsed):
+    import json
+    from app.receipt_work_window import advance,rotate,progress,START_ENV
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,first_kind='normal')
+    monkeypatch.setattr('app.receipt_work_window.advance',advance)
+    root=runtime.owner.store
+    def save(value,*,preserve_hosted):
+        assert preserve_hosted
+        root.value=deepcopy(value);root.payload=json.dumps(value,sort_keys=True).encode()
+    root.save=save;root.transport.read=lambda:root.payload
+    state=context.store.load()
+    for record in state['pages'].values():record.update(status='observed',analysis={},units={})
+    state['generation']+=1;context.store.save(state)
+    before=deepcopy(state);now=[0];tried=[]
+    monkeypatch.setattr(production,'monotonic',lambda:now[0])
+    def unavailable(key,**_kw):
+        tried.append(key);now[0]=elapsed
+        return dict(status='analysis_failed',units=0,hold_counts=dict(pdf_api_503=1))
+    runner.analyze=Mock(side_effect=unavailable)
+    for attempt in range(9):
+        # A new process sees only the durable continuation, with no in-memory
+        # ordering carried over from the preceding daily attempt.
+        root.value=json.loads(root.payload) if root.payload!=b'unchanged-root' else root.value
+        now[0]=0;context.work_window=WorkWindow({START_ENV:'0'},clock=lambda:now[0])
+        ordered=rotate(plans,progress(root.value)['pdf'],key=lambda s:s['source_id'])
+        for plan in ordered:
+            production.process(context,None,[plan],apply=True,financial_write=True,
+                               unified_runtime=runtime,work_kind='remaining')
+        assert len(tried)==attempt+1
+        page=context.store.load()['pages'][tried[-1]]['page']
+        sid=page['source']['source_file_id']
+        cursor=progress(root.value)
+        assert cursor['pdf']==sid and cursor['pages'][sid]==tried[-1]
+    assert len(set(tried))==9  # Every eligible page of every original gets a turn.
+    assert [before['pages'][key]['page']['source']['source_file_id']for key in tried]==[
+        plan['source_id']for _ in range(3)for plan in plans]
+    assert context.store.load()==before and not db.writes
+
+
+def test_drive_read_deferral_keeps_prior_cursors_and_allows_independent_pdf(monkeypatch):
+    from app.pdf_intake_registry import DriveReadDeferred
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,first_kind='normal')
+    from app.receipt_work_window import advance
+    state=context.store.load()
+    for key,_ in units:state['pages'][key].update(status='observed',analysis={},units={})
+    state['generation']+=1;context.store.save(state)
+    context.store.io.mutation_attempted=False
+    before=deepcopy(context.store.load())
+    runner.analyze=Mock(return_value=dict(status='analysis_failed',units=0,hold_counts=dict(pdf_api_503=1)))
+    def read(sid):
+        if sid==plans[1]['source_id']:raise DriveReadDeferred(503)
+        return RAW
+    context.source=read
+    results=[]
+    for plan in plans:
+        results.append(production.process(context,None,[plan],apply=True,financial_write=True,
+                       unified_runtime=runtime,work_kind='remaining'))
+    assert results[1]==dict(deferred=1,pdf_drive_read_deferred=1)
+    assert runner.analyze.call_count==2 and not db.writes
+    assert [c.args[2]for c in advance.call_args_list if c.args[1]=='pdf']==[
+        plans[0]['source_id'],plans[2]['source_id']]
+    assert [c.args[2]for c in advance.call_args_list if c.args[1]=='page']==[units[0][0],units[2][0]]
+    assert context.store.load()==before
+
+
+def test_circuit_skips_and_nonfinancial_reviews_do_not_reset_admitted_ai_cursors(monkeypatch):
+    from app.page_receipt_model import digest
+    from app.receipt_item_review import card
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,first_kind='normal')
+    from app.receipt_work_window import advance
+    state=context.store.load()
+    for key,uid in units[:2]:state['pages'][key].update(status='observed',analysis={},units={})
+    key,uid=units[2];unit=state['pages'][key]['units'][uid]
+    record=unit['candidate']['record'];record['items'][0]['category']=''
+    record.pop('digest');record['digest']=digest(record)
+    unit['candidate']['view']=card(record,categories=db.categories());unit['status']='needs_human_completion'
+    state['generation']+=1;context.store.save(state)
+    failed=[False]
+    def unavailable(*_a,**_kw):
+        failed[0]=True
+        return dict(status='analysis_failed',units=0,hold_counts=dict(pdf_api_503=1))
+    runner.analyze=Mock(side_effect=unavailable)
+    monkeypatch.setattr('app.pdf_analysis_outcomes.circuit_open',lambda *_:failed[0])
+    for plan in plans:
+        production.process(context,None,[plan],apply=True,financial_write=True,unified_runtime=runtime,work_kind='remaining')
+    assert runner.analyze.call_count==1 and not db.writes
+    assert [c.args[2]for c in advance.call_args_list if c.args[1]=='pdf']==[plans[0]['source_id']]
+    assert [c.args[2]for c in advance.call_args_list if c.args[1]=='page']==[units[0][0]]
 
 
 @pytest.mark.parametrize('kind',['invalid','saved','remaining',None,[]])

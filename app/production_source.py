@@ -233,7 +233,9 @@ def receipts(settings, *, apply: bool) -> dict:
                         stage='receipt_processing'
                         process_inbox(settings.receipt_drive_folder_id,pipeline,
                             settings.processed_drive_folder_id,progress=progress,approved_sources=[selected])
-                    advance(pipeline.owner.store,'pdf',selected['source_id'],pipeline.writer.authority.check)
+                        advance(pipeline.owner.store,'pdf',selected['source_id'],pipeline.writer.authority.check)
+                    # PDF admission owns its exact page/source continuation.
+                    # A source with no admitted work must not overwrite it.
                 multipage=[]
             else:
                 process_inbox(
