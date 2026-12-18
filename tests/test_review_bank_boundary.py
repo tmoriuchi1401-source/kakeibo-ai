@@ -40,6 +40,13 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 def without_all_inbox_delta(path, source):
+    if path=='.github/workflows/kakeibo-production.yml':
+        security=json.loads((ROOT/'tests/fixtures/security_log_shared_delta.json').read_text(encoding='utf8'))
+        assert security['base_git_sha']=='6c216d141e531fba25fceaf6d52d0d9784be64b1'
+        assert sha(security['before'])==security['base_sha256']
+        if source!=security['before']:
+            assert source==security['after'],'unreviewed security workflow change'
+            source=security['before']
     fixed=json.loads((ROOT/'tests/fixtures/receipt_all_inbox_shared_delta.json').read_text(encoding='utf8'))
     assert fixed['base_git_sha']=='5484f645e8663db221c2ba64cfe6c564486b73f5'
     expected={
