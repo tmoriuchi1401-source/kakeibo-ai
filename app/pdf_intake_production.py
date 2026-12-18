@@ -357,7 +357,10 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                     or new_analysis and window is None and analyzed>=MAX_NEW_PAGE_ANALYSES
                     or new_analysis and runner.unit_limit is not None and runner.written>=runner.unit_limit):
                 counts['deferred']=counts.get('deferred',0)+1;continue
-            last_source,last_page=source['source_id'],key
+            # Native completion/review already tracks saved work. Only a new
+            # AI admission advances its round-robin; a later review or circuit
+            # skip must not reset the successor of the page actually tried.
+            if new_analysis:last_source,last_page=source['source_id'],key
             try:
                 if new_analysis:analyzed+=1
                 from .receipt_inbox_confirmation import scope as inbox_scope
