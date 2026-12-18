@@ -211,6 +211,11 @@ def receipts(settings, *, apply: bool) -> dict:
                 pipeline.process_pending(progress=progress)
             if hosted and getattr(pipeline,'work_window',None) is not None:
                 from .receipt_work_window import rotate,progress as intake_progress,advance
+                # Finish saved Units across prepared PDFs before new AI/retry.
+                if multipage:
+                    stage='pdf_page_intake'
+                    cached=pipeline.process_multipage(settings,multipage,dict(os.environ),work_kind='saved')
+                    for name,value in cached.items():counts[name]=counts.get(name,0)+value
                 # Reuse the same ordinary scanner/runner in source batches.
                 # A completed/held source cannot take the next source's turn.
                 work=rotate(approved+multipage,intake_progress(pipeline.owner.store.value)['pdf'],
@@ -222,7 +227,7 @@ def receipts(settings, *, apply: bool) -> dict:
                         continue
                     if 'page_count' in selected:
                         stage='pdf_page_intake'
-                        native=pipeline.process_multipage(settings,[selected],dict(os.environ))
+                        native=pipeline.process_multipage(settings,[selected],dict(os.environ),work_kind='remaining')
                         for name,value in native.items():counts[name]=counts.get(name,0)+value
                     else:
                         stage='receipt_processing'

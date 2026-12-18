@@ -217,12 +217,12 @@ class Projection:
             self.batch([{'updateDimensionProperties':{'range':{'sheetId':SHEET_ID,'dimension':'ROWS','startIndex':indices[0],'endIndex':indices[-1]+1},'properties':{'hiddenByUser':True},'fields':'hiddenByUser'}}])
 
 
-def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None):
+def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=None,work_kind='all'):
     effects={'attempted':False}
     def before_effect():effects['attempted']=True
     try:
         return _process(context,settings,plans,apply=apply,financial_write=financial_write,
-                        unified_runtime=unified_runtime,before_effect=before_effect)
+                        unified_runtime=unified_runtime,before_effect=before_effect,work_kind=work_kind)
     except DriveReadDeferred:
         if (unified_runtime is None or effects['attempted']
                 or getattr(context.store.io,'mutation_attempted',True)):
@@ -232,27 +232,34 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         return dict(deferred=len(plans),pdf_drive_read_deferred=1)
 
 
-def _fair_work(plans,state,root):
+def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     """Saved actionable Units first; one page per source in each round."""
     from .receipt_work_window import rotate,progress
     from .pdf_analysis_outcomes import due
     cursor=progress(root)
     ordered=rotate(plans,cursor['pdf'],key=lambda s:s['source_id'])
     reviewed={r.get('native_ref',{}).get('key') for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()}
-    groups={False:[],True:[]}
+    if work_kind not in {'all','saved','remaining'}:raise StateError('pdf_intake_work_kind_invalid')
+    groups={'saved':[],'fresh':[],'review':[]}
     for source in ordered:
         pages=[(k,r) for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
         unknown=any(r['status']=='analysis_started' for _,r in pages)
-        saved=[];fresh=[]
+        saved=[];fresh=[];review=[]
         for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
             if r['analysis'] or r['units']:
-                if any(u['status'] not in TERMINAL and uid not in reviewed
-                       and not u.get('candidate',{}).get('ui_projected') for uid,u in r['units'].items()):saved.append(key)
+                units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and uid not in reviewed
+                       and not u.get('candidate',{}).get('ui_projected')]
+                if units:
+                    from .receipt_item_review import evaluate,fields
+                    ready=categories is None or any(evaluate(u['candidate']['record'],fields(u['candidate']['record']),
+                        categories)['status']=='ready_to_confirm' for u in units)
+                    (saved if ready else review).append(key)
             elif not unknown and r['status'] not in TERMINAL and r['status']!='privacy_observation_changed' and due(r,int(time())):
                 fresh.append(key)
-        groups[False].append((source,saved));groups[True].append((source,fresh))
+        groups['saved'].append((source,saved));groups['fresh'].append((source,fresh));groups['review'].append((source,review))
     work=[]
-    for phase in (False,True):
+    phases=('saved',) if work_kind=='saved' else ('fresh','review') if work_kind=='remaining' else tuple(groups)
+    for phase in phases:
         queues=groups[phase]
         while any(keys for _,keys in queues):
             for source,keys in queues:
@@ -260,9 +267,13 @@ def _fair_work(plans,state,root):
     return work
 
 
-def _process(context,settings,plans,*,apply,financial_write,unified_runtime,before_effect):
+def _process(context,settings,plans,*,apply,financial_write,unified_runtime,before_effect,work_kind='all'):
     started=getattr(context,'process_started',monotonic())
     window=getattr(context,'work_window',None)
+    # Selection only narrows ordinary all-inbox work; it grants no authority.
+    if (work_kind not in {'all','saved','remaining'} or work_kind!='all'
+            and (window is None or unified_runtime is None)):
+        raise StateError('pdf_intake_work_kind_invalid')
     if unified_runtime is not None:
         state=unified_runtime.owner.read()
         from .receipt_normal_pdf_posting import has_unit_review
@@ -294,7 +305,8 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     # page must not indefinitely starve other independently eligible pages.
     offset=(int(time())//10800)%len(pending) if pending else 0
     selected=set(pending if window is not None else (pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
-    work=_fair_work(plans,context.store.load(),unified_runtime.owner.store.value) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
+    work=_fair_work(plans,context.store.load(),unified_runtime.owner.store.value,
+        categories=runner.db.categories(),work_kind=work_kind) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
     raw_cache={};last_source=last_page=None
     for source,scheduled_keys in work:
         if monotonic()-started>=PROCESS_BUDGET_SECONDS:
