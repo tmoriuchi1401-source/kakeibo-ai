@@ -235,3 +235,26 @@ def test_work_selection_rejects_invalid_or_non_normal_calls_before_context(kind)
     # No owner, source, registry or IO exists: reject before constructing any.
     with pytest.raises(StateError,match='work_kind_invalid'):
         HostedReceiptPipeline.process_multipage(SimpleNamespace(),None,[],{},work_kind=kind)
+
+
+@pytest.mark.parametrize('change',['bytes','page_count','identity','privacy'])
+def test_cached_plan_is_only_a_hint_and_rechecks_before_any_first_source_write(monkeypatch,change):
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,first_kind='normal')
+    sid=plans[0]['source_id'];key,uid=units[0]
+    if change=='bytes':context.source=lambda source_id:b'changed source bytes' if source_id==sid else RAW
+    elif change=='page_count':plans[0]['page_count']=2
+    elif change=='identity':
+        def fresh(original):
+            if original['source_id']==sid:raise StateError('receipt_hosted_source_changed')
+        runtime._fresh=fresh
+    else:
+        # Preserve the sealed observation/identity; the native privacy-change
+        # fence is a valid registry update, not a forged replacement page.
+        state=context.store.load();state['pages'][key]['status']='privacy_observation_changed'
+        state['generation']+=1;context.store.save(state)
+    before=deepcopy(context.store.load()['pages'][key])
+    result=production.process(context,None,plans,apply=True,financial_write=True,
+        unified_runtime=runtime,work_kind='saved')
+    assert result['written']==2 and len(db.writes)==6
+    assert context.store.load()['pages'][key]==before and before['units'][uid]['intent']is None
+    runner.analyze.assert_not_called()

@@ -259,17 +259,13 @@ def execute(env,apply,diagnostic=lambda _:None):
     excluded.update(f['id'] for f in files if f['id'] in hosted_records
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
         and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
-    owned=[];observed_normal_sources=set()
+    owned=[];ownership=None
     pdf_automatic=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
     if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
         from .pdf_intake_production import open_ownership_registry
         ownership=open_ownership_registry(env,settings).load()
         owned=[p['page']['source'] for p in ownership['pages'].values()]
         from .receipt_inbox_confirmation import resumable_pdf,complete_pdf_privacy
-        for f in files:
-            registered=[r for r in ownership['pages'].values() if r['page']['source']['source_file_id']==f['id']]
-            if complete_pdf_privacy(dict(sha256=f.get('sha256Checksum')),registered):
-                observed_normal_sources.add(f['id'])
         resumption_categories=db.categories() if pdf_automatic else None
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
             f.get('sha256Checksum')==s['source_content_hash'] for s in owned)
@@ -283,22 +279,35 @@ def execute(env,apply,diagnostic=lambda _:None):
         from .receipt_work_window import WorkWindow,rotate,progress
         window=WorkWindow(env,db=db)
         batch=rotate(batch,progress(store.value)['scan'])
-        # Give cached work the first preparation opportunity, but hand over
-        # after a pass ends in that group. A permanent cached backlog must not
-        # starve new/partial local observations. Each group keeps its durable
-        # successor; all fresh source/privacy checks below remain mandatory.
-        cold_first=progress(store.value)['scan'] in observed_normal_sources
-        batch.sort(key=lambda f:(f['id'] in observed_normal_sources) if cold_first
-                   else (f['id'] not in observed_normal_sources))
         counts.update(inbox_evaluated=len(files),intake_candidates=len(batch),intake_excluded=len(files)-len(batch))
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.
     blocked_sources.update(f['id'] for f in files if f['id'] not in selected)
+    if window is not None and pdf_automatic and ownership is not None:
+        # A scan plan is a scheduling hint, NEVER original/AI/financial authority.
+        # Reuse complete, same-content native observations without doing cold
+        # OCR first. process_multipage still rereads bytes, source identity,
+        # page count, privacy, native ownership and each effect's authority.
+        # Keep the single durable scan cursor for the remaining cold/partial
+        # originals, rather than resetting it with a second priority group.
+        remaining=[]
+        for f in batch:
+            source=dict(source_id=f['id'],version=f.get('version'),sha256=f.get('sha256Checksum'),mime_type=f['mimeType'])
+            registered=[(k,r) for k,r in ownership['pages'].items() if r['page']['source']['source_file_id']==f['id']]
+            if (f['mimeType']=='application/pdf' and registered
+                    and registered[0][1]['page']['source']['page_count']>1
+                    and not receipt_intake_metadata_hold(env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),f['id'])
+                    and complete_pdf_privacy(source,[r for _,r in registered])):
+                keys=[k for k,r in sorted(registered,key=lambda pair:pair[1]['page']['page_number'])]
+                multipage_plans.append({**source,'page_count':len(keys),'page_keys':keys})
+                counts['found']+=1;counts['multipage_sources']=counts.get('multipage_sources',0)+1
+            else:remaining.append(f)
+        batch=remaining
     last_scanned=None
     for index,f in enumerate(batch):
         if window is not None and not window.can_start('prepare'):
             counts['deferred']=counts.get('deferred',0)+len(batch)-index
-            counts['receipt_budget_deferred']=len(batch)-index
+            counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+len(batch)-index
             break
         last_scanned=f['id']
         try:

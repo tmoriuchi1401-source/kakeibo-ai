@@ -48,7 +48,7 @@ def test_all_inbox_scan_isolates_stale_original_and_preserves_native_history(mon
 
 
 @pytest.mark.parametrize('previous_known',[False,True])
-def test_regular_scan_prepares_cached_work_and_hands_over_to_cold_successors(monkeypatch,tmp_path,previous_known):
+def test_regular_scan_plans_cached_pdfs_without_resetting_cold_successor(monkeypatch,tmp_path,previous_known):
     from app import receipt_confirmation_production as preparation
     from app import pdf_intake_production as production
     from app import pdf_intake_runner as intake
@@ -60,7 +60,8 @@ def test_regular_scan_prepares_cached_work_and_hands_over_to_cold_successors(mon
     folder=port.state['config']['folder_id'];known='bbb-known-pdf-source';cold='aaa-cold-pdf-source'
     now=[0];store=RegistryStore(Memory(),'anchor')
     for number in (1,2,3):store.register(page(number,classification='normal',source_id=known))
-    payloads={known:RAW,cold:b'synthetic distinct cold PDF'}
+    cold_ids=[cold,'ccc-cold-pdf-source','ddd-cold-pdf-source']
+    payloads={known:RAW,**{sid:('synthetic distinct '+sid).encode() for sid in cold_ids}}
     if previous_known:
         value=deepcopy(runtime.owner.store.value)
         value[PROGRESS]=dict(schema=1,scan=known,pdf='',pages={})
@@ -69,11 +70,15 @@ def test_regular_scan_prepares_cached_work_and_hands_over_to_cold_successors(mon
            for sid,raw in payloads.items()]
     settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
         receipt_drive_folder_id=folder,processed_drive_folder_id='synthetic-processed-folder')
-    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,
-        lambda source,_folder:deepcopy(next(f for f in files if f['id']==source['source_id']))))
+    metadata_calls=[];downloads=[]
+    def metadata(source,_folder):
+        metadata_calls.append(source['source_id'])
+        return deepcopy(next(f for f in files if f['id']==source['source_id']))
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,metadata))
     reader=Mock();reader.files().list().execute.return_value=dict(files=files)
     monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
-    monkeypatch.setattr('app.google_clients.download_drive_file',lambda sid,_reader:payloads[sid])
+    def download(sid,_reader):downloads.append(sid);return payloads[sid]
+    monkeypatch.setattr('app.google_clients.download_drive_file',download)
     monkeypatch.setattr(production,'open_ownership_registry',lambda *_:store)
     monkeypatch.setattr(production,'Context',lambda *_a,**_kw:SimpleNamespace(store=store))
     monkeypatch.setattr(production,'page_count',lambda _:3)
@@ -81,19 +86,27 @@ def test_regular_scan_prepares_cached_work_and_hands_over_to_cold_successors(mon
     actual_observe=intake.observe_source;observed=[]
     def observe(raw,sid,*args,**kwargs):
         observed.append(sid)
-        if sid==cold:
+        if sid in cold_ids:
             now[0]=130
             return []  # The cold read exhausted preparation before a safe OCR start.
         return actual_observe(raw,sid,*args,**kwargs)
     monkeypatch.setattr(intake,'observe_source',observe)
     path=tmp_path/'prepared-cached.json';before=deepcopy(runtime.owner.store.value)
-    result=preparation.execute(dict(RECEIPT_INTAKE_LIMIT='all',**{START_ENV:'0'},
+    env=dict(RECEIPT_INTAKE_LIMIT='all',**{START_ENV:'0'},
         PDF_INTAKE_AUTOMATION_ENABLED='true',PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',
         RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='synthetic',
-        RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt),True)
-    assert observed==([cold] if previous_known else [known,cold])
-    assert [p['source_id']for p in json.loads(path.read_text())['multipage_sources']]==([] if previous_known else [known])
-    assert result['inbox_evaluated']==2 and result['intake_candidates']==2 and result['receipt_budget_deferred']==1
+        RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt)
+    expected=([cold_ids[1],cold_ids[2],cold_ids[0],cold_ids[1]] if previous_known
+              else [cold_ids[0],cold_ids[1],cold_ids[2],cold_ids[0]])
+    for next_cold in expected:
+        now[0]=0
+        result=preparation.execute(env,True)
+        assert observed[-1]==next_cold
+        assert [p['source_id']for p in json.loads(path.read_text())['multipage_sources']]==[known]
+        assert result['inbox_evaluated']==4 and result['intake_candidates']==4
+        assert result['receipt_budget_deferred']==3  # Partial original plus two not started.
+    assert observed==expected and downloads==expected
+    assert known not in metadata_calls  # Planning alone grants no original/effect authority.
     after=deepcopy(runtime.owner.store.value);after.pop(PROGRESS);before.pop(PROGRESS,None)
     assert after==before and db.calls==0
 
