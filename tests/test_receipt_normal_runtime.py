@@ -47,6 +47,52 @@ def test_all_inbox_scan_isolates_stale_original_and_preserves_native_history(mon
     runtime.owner.read()  # Existing normal/native readers still accept the Root.
 
 
+def test_regular_scan_prepares_cached_pdf_before_cold_observation_uses_budget(monkeypatch,tmp_path):
+    from app import receipt_confirmation_production as preparation
+    from app import pdf_intake_production as production
+    from app import pdf_intake_runner as intake
+    from app.pdf_intake_registry import RegistryStore
+    from test_pdf_intake_registry import Memory
+    from test_pdf_intake_authority import page,RAW
+    from app.receipt_work_window import PROGRESS,START_ENV
+    runtime,_,_,port,db,_,_,_,_,_,_=opened(monkeypatch,financial=True)
+    folder=port.state['config']['folder_id'];known='bbb-known-pdf-source';cold='aaa-cold-pdf-source'
+    now=[0];store=RegistryStore(Memory(),'anchor')
+    for number in (1,2,3):store.register(page(number,classification='normal',source_id=known))
+    payloads={known:RAW,cold:b'synthetic distinct cold PDF'}
+    files=[dict(id=sid,mimeType='application/pdf',version='1',sha256Checksum=sha256(raw).hexdigest())
+           for sid,raw in payloads.items()]
+    settings=SimpleNamespace(spreadsheet_id=runtime.owner.store.spreadsheet_id,
+        receipt_drive_folder_id=folder,processed_drive_folder_id='synthetic-processed-folder')
+    monkeypatch.setattr(preparation,'open_context',lambda *_:(settings,runtime.owner.store,db,
+        lambda source,_folder:deepcopy(next(f for f in files if f['id']==source['source_id']))))
+    reader=Mock();reader.files().list().execute.return_value=dict(files=files)
+    monkeypatch.setattr('app.google_clients.read_only_drive_service',lambda:reader)
+    monkeypatch.setattr('app.google_clients.download_drive_file',lambda sid,_reader:payloads[sid])
+    monkeypatch.setattr(production,'open_ownership_registry',lambda *_:store)
+    monkeypatch.setattr(production,'Context',lambda *_a,**_kw:SimpleNamespace(store=store))
+    monkeypatch.setattr(production,'page_count',lambda _:3)
+    monkeypatch.setattr('app.receipt_work_window.monotonic',lambda:now[0])
+    actual_observe=intake.observe_source;observed=[]
+    def observe(raw,sid,*args,**kwargs):
+        observed.append(sid)
+        if sid==cold:
+            now[0]=130
+            return []  # The cold read exhausted preparation before a safe OCR start.
+        return actual_observe(raw,sid,*args,**kwargs)
+    monkeypatch.setattr(intake,'observe_source',observe)
+    path=tmp_path/'prepared-cached.json';before=deepcopy(runtime.owner.store.value)
+    result=preparation.execute(dict(RECEIPT_INTAKE_LIMIT='all',**{START_ENV:'0'},
+        PDF_INTAKE_AUTOMATION_ENABLED='true',PDF_INTAKE_CONFIG_FILE_ID='synthetic-config',
+        RECEIPT_SCAN_PLAN=str(path),RECEIPT_HOSTED_REVIEW_BINDING='synthetic',
+        RECEIPT_PARENT_ATTEMPT=runtime.writer.authority.attempt),True)
+    assert observed==[known,cold]
+    assert [p['source_id']for p in json.loads(path.read_text())['multipage_sources']]==[known]
+    assert result['inbox_evaluated']==2 and result['intake_candidates']==2 and result['receipt_budget_deferred']==1
+    after=deepcopy(runtime.owner.store.value);after.pop(PROGRESS)
+    assert after==before and db.calls==0
+
+
 def test_completed_history_readers_do_not_issue_current_financial_authority(monkeypatch):
     runtime, _, ai, port, db, _, entry, settings, _ = rig(monkeypatch)
     whole = deepcopy(runtime.owner.store.value)

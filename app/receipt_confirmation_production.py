@@ -259,13 +259,17 @@ def execute(env,apply,diagnostic=lambda _:None):
     excluded.update(f['id'] for f in files if f['id'] in hosted_records
         and hosted_records[f['id']].get('state') in {'review','held','validated_unposted','synthetic_complete','posted'}
         and (hosted_mode or hosted_records[f['id']]['source']['version']==f.get('version')))
-    owned=[]
+    owned=[];observed_normal_sources=set()
     pdf_automatic=env.get('PDF_INTAKE_AUTOMATION_ENABLED')=='true'
     if hosted_mode and env.get('PDF_INTAKE_CONFIG_FILE_ID'):
         from .pdf_intake_production import open_ownership_registry
         ownership=open_ownership_registry(env,settings).load()
         owned=[p['page']['source'] for p in ownership['pages'].values()]
-        from .receipt_inbox_confirmation import resumable_pdf
+        from .receipt_inbox_confirmation import resumable_pdf,complete_pdf_privacy
+        for f in files:
+            registered=[r for r in ownership['pages'].values() if r['page']['source']['source_file_id']==f['id']]
+            if complete_pdf_privacy(dict(sha256=f.get('sha256Checksum')),registered):
+                observed_normal_sources.add(f['id'])
         resumption_categories=db.categories() if pdf_automatic else None
         excluded.update(f['id'] for f in files if any(f['id']==s['source_file_id'] or
             f.get('sha256Checksum')==s['source_content_hash'] for s in owned)
@@ -279,6 +283,8 @@ def execute(env,apply,diagnostic=lambda _:None):
         from .receipt_work_window import WorkWindow,rotate,progress
         window=WorkWindow(env,db=db)
         batch=rotate(batch,progress(store.value)['scan'])
+        # Stable within tiers; all existing fresh source/privacy checks follow.
+        batch.sort(key=lambda f:f['id'] not in observed_normal_sources)
         counts.update(inbox_evaluated=len(files),intake_candidates=len(batch),intake_excluded=len(files)-len(batch))
     selected={f['id'] for f in batch}
     # A partial scan must never close a review for an unexamined original.

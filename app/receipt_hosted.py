@@ -596,7 +596,7 @@ class HostedReceiptPipeline:
                     progress('receipt_review', dict(status='imported', financial_write_count=written))
         return processed
 
-    def process_multipage(self, settings, plans, env):
+    def process_multipage(self, settings, plans, env, *, work_kind='all'):
         """Keep the existing page/Unit engine and its purpose/privacy gates.
 
         Native PDF authority is not converted into whole-source permission.
@@ -620,7 +620,7 @@ class HostedReceiptPipeline:
                 held += 1
             else:
                 safe.append(source)
-        counts = dict(needs_review=held)
+        counts = dict(needs_review=held if work_kind!='saved' else 0)
         if safe:
             try:
                 context = Context(env, settings, self.pipeline.db, writable=True, remote_proof=False)
@@ -643,8 +643,9 @@ class HostedReceiptPipeline:
                         self.writer.authority.check();self._fresh(original)
                         store.save(identity.add_baseline(store.value,baseline))
                     self._fresh(original)
+            selection={} if work_kind=='all' else dict(work_kind=work_kind)
             native = process(context, settings, safe, apply=True,
-                             financial_write=self.native_apply and state['financial_write_enabled'],unified_runtime=self)
+                             financial_write=self.native_apply and state['financial_write_enabled'],unified_runtime=self,**selection)
             for key, value in native.items(): counts[key] = counts.get(key, 0) + value
         return counts
 

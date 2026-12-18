@@ -174,3 +174,56 @@ def test_partial_local_observation_resumes_missing_pages_without_whole_source_ai
     assert calls==[{1,2,3},{2,3},{3}]
     assert observe_source(RAW,'synthetic-resume',store,observer=lambda *_a,**_k:pytest.fail('no completed OCR replay'),
                 reuse_complete=True,source_page_count=3,can_observe=lambda:True)==keys
+
+
+@pytest.mark.parametrize('native_first',[False,True])
+def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(monkeypatch,tmp_path,native_first):
+    """Use the actual regular source entry and native writer, not a new runner."""
+    import json
+    from app import production_source as source
+    from app.receipt_hosted import HostedReceiptPipeline
+    from app.receipt_work_window import START_ENV
+    def unexpected(error):raise error
+    monkeypatch.setattr(source,'source_error_code',unexpected)
+    context,runtime,runner,db,plans,units,projection=many(monkeypatch,first_kind='normal')
+    now=[0]
+    monkeypatch.setattr(production,'monotonic',lambda:now[0])
+    monkeypatch.setattr('app.receipt_work_window.monotonic',lambda:now[0])
+    context.work_window=WorkWindow({START_ENV:'0'},clock=lambda:now[0])
+    # The first selected PDF needs a new AI read; the next two already have
+    # independently usable saved results. A slow read must not precede them.
+    state=context.store.load();state['pages'][units[0][0]].update(status='observed',analysis={},units={})
+    state['generation']+=1;context.store.save(state)
+    ai_writes_seen=[]
+    def unavailable(*_a,**_k):
+        ai_writes_seen.append(len(db.writes))
+        now[0]=400
+        return dict(status='analysis_failed',units=0,hold_counts=dict(pdf_api_503=1))
+    runner.analyze=Mock(side_effect=unavailable)
+    runtime.process_pending=Mock(return_value=0)
+    runtime.process_multipage=lambda settings,selected,env,**kwargs:production.process(
+        context,settings,selected,apply=True,financial_write=True,unified_runtime=runtime,**kwargs)
+    runtime.flush_pdf_projections=lambda:HostedReceiptPipeline.flush_pdf_projections(runtime)
+    native=[dict(source_id='aaa-new-image',mime_type='image/png')] if native_first else []
+    def process_native(*_a,**_kw):
+        ai_writes_seen.append(len(db.writes))
+        now[0]=400
+    monkeypatch.setattr(source,'process_inbox',process_native)
+    monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:db)
+    monkeypatch.setattr(source,'make_receipt_pipeline',lambda *_a:SimpleNamespace())
+    monkeypatch.setattr('app.receipt_hosted.open_pipeline',lambda *_a,**_kw:runtime)
+    monkeypatch.setattr('app.receipt_scan_questions.stage_queued',lambda *_a,**_kw:dict(staged=0,deferred=0))
+    monkeypatch.setattr('app.expense_view.ExpenseViewPipeline',lambda *_a:SimpleNamespace(refresh=lambda:None))
+    plan=tmp_path/'prepared.json';plan.write_text(json.dumps(dict(
+        sources=native,multipage_sources=plans,hosted_receipts=True)))
+    for name,value in dict(RECEIPT_INTAKE_LIMIT='all',RECEIPT_WORK_WINDOW_START='0',
+            RECEIPT_SCAN_PLAN=str(plan),RECEIPT_CONFIRMATION_BINDING='synthetic',
+            RECEIPT_HOSTED_REVIEW_BINDING='synthetic').items():monkeypatch.setenv(name,value)
+    settings=SimpleNamespace(spreadsheet_id='synthetic',receipt_drive_folder_id='synthetic-inbox',
+        processed_drive_folder_id='synthetic-processed',validate=lambda **_kw:None)
+    result=source.receipts(settings,apply=True)
+    assert result['written']==2 and result['failure']==0 and len(db.writes)==6
+    assert ai_writes_seen==[6]
+    assert all(context.store.load()['pages'][k]['units'][uid]['readback'] for k,uid in units[1:])
+    assert context.store.load()['pages'][units[0][0]]['analysis']=={}
+    assert runner.analyze.call_count==(0 if native_first else 1)
