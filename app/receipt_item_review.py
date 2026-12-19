@@ -5,6 +5,7 @@ adapters. Execution is disabled by default; UI projection never enables it.
 The limited live runner validates a Google-authenticated snapshot, PLAN ONLY.
 """
 from copy import deepcopy
+from .receipt_timing import timed
 import re
 import time
 from datetime import datetime,timezone
@@ -142,6 +143,7 @@ def bulk_category(record,current,category,categories):
     return result
 
 
+@timed('accounting_validation')
 def evaluate(record,current,categories,*,confirmation=None):
     validate(record);base=record['legacy'];issues=base['hard_issues'][:];missing=[];provenance={}
     review='review_evidence' in record

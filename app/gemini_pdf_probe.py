@@ -23,6 +23,27 @@ class MemoryRegistry:
         self.raw=after;self.version+=1
 
 
+def _bounded_passes(context,plan,processor):
+    """Exercise existing per-pass admission, continuing only saved progress.
+
+    At most two passes for this fixed two-page fixture. No completed page may
+    be changed/replayed; no-progress, retry deferral and unknown state stop.
+    """
+    totals={}
+    for _ in range(2):
+        before=context.store.load()
+        saved={k:v for k,v in before['pages'].items()if v['analysis']}
+        counts=processor(context,None,[plan],apply=False,financial_write=False)
+        for k,v in counts.items():totals[k]=totals.get(k,0)+v
+        after=context.store.load()
+        if any(after['pages'].get(k)!=v for k,v in saved.items()):
+            raise AssertionError('synthetic_saved_analysis_changed')
+        old=sum(bool(v['analysis'])for v in before['pages'].values())
+        new=sum(bool(v['analysis'])for v in after['pages'].values())
+        if new==2 or new<=old:break
+    return totals
+
+
 def run(client,*,emit=print):
     from .pdf_intake_registry import RegistryStore
     from .pdf_intake_runner import PageIntake,observe_source
@@ -58,7 +79,7 @@ def run(client,*,emit=print):
     runner=PageIntake(store,source,db,UnavailableProof(),analyzer)
     context=SimpleNamespace(store=store,source=source,runner=lambda _:runner,db=db)
     plan=dict(source_id=sid,sha256=FIXTURE_SHA256,page_count=2)
-    counts=process(context,None,[plan],apply=False,financial_write=False)
+    counts=_bounded_passes(context,plan,process)
     after=store.load();analysed=sum(bool(r['analysis'])for r in after['pages'].values())
     if db.plan or any(u['intent']is not None for r in after['pages'].values()for u in r['units'].values()):
         raise AssertionError('synthetic_posting_intent_forbidden')

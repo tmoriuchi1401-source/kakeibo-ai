@@ -40,6 +40,20 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 def without_all_inbox_delta(path, source):
+    if path=='app/production_flow.py':
+        security=json.loads((ROOT/'tests/fixtures/security_log_shared_delta.json').read_text(encoding='utf8'))
+        if source==security['flow_after']:source=security['flow_before']
+        else:
+            # Historical reversals call this again on older fixed sources.
+            # An altered new telemetry block must never enter those reversals.
+            assert 'from .gemini_diagnostics import records as api_records'not in source,'unreviewed diagnostic execution change'
+    if path=='.github/workflows/kakeibo-production.yml':
+        security=json.loads((ROOT/'tests/fixtures/security_log_shared_delta.json').read_text(encoding='utf8'))
+        assert security['base_git_sha']=='6c216d141e531fba25fceaf6d52d0d9784be64b1'
+        assert sha(security['before'])==security['base_sha256']
+        if source!=security['before']:
+            assert source==security['after'],'unreviewed security workflow change'
+            source=security['before']
     fixed=json.loads((ROOT/'tests/fixtures/receipt_all_inbox_shared_delta.json').read_text(encoding='utf8'))
     assert fixed['base_git_sha']=='5484f645e8663db221c2ba64cfe6c564486b73f5'
     expected={
@@ -199,13 +213,28 @@ def workflow_without_receipt_delta(workflow):
     return sha(json.dumps(value, sort_keys=True, separators=(',', ':')))
 
 
+def without_drive_read_timing(source):
+    # Exact whole-file reversal: no state, writer, retry or error rule may hide
+    # behind the receipt-session-only observer on existing GETs.
+    for after,before in [
+        ('from .receipt_timing import timed\n',''),
+        ("    @staticmethod\n    @timed('drive_read')\n    def _read_request(request):",'    @staticmethod\n    def _read_request(request):'),
+        ("                timed('retry_wait')(time.sleep)(.5*2**attempt)",'                time.sleep(.5*2**attempt)'),
+    ]:
+        assert source.count(after)==1,'unreviewed state transport timing delta'
+        source=source.replace(after,before,1)
+    assert sha(source)==BASE_CODE['app/drive_run_state.py'],'state transport behavior changed'
+    return source
+
+
 def test_shared_receipt_delta_keeps_reviewed_bank_and_card_execution_contract():
     assert digest(BASE_CODE) == 'c7a12abbfc7314e135d08e6b66330bc5ce2239f4ff22242f93322eafc8082a74'
     assert digest(BASE_CODE) in REVIEWED_BANK_CODE_SHA256 and set(BASE_CODE) == set(CODE_PATHS)
     current = code_contract()
     assert digest(current) in REVIEWED_BANK_CODE_SHA256
-    for path in set(BASE_CODE) - {'app/production_flow.py', 'app/production_run.py', '.github/workflows/kakeibo-production.yml'}:
+    for path in set(BASE_CODE) - {'app/production_flow.py', 'app/production_run.py', '.github/workflows/kakeibo-production.yml','app/drive_run_state.py'}:
         assert current[path] == BASE_CODE[path], path
+    without_drive_read_timing((ROOT/'app/drive_run_state.py').read_text(encoding='utf8'))
     source = without_incident_receipt_delta('app/production_flow.py',(ROOT/'app/production_flow.py').read_text(encoding='utf-8'))
     assert sha(without_incident_receipt_delta('app/production_run.py',(ROOT/'app/production_run.py').read_text(encoding='utf-8')))==BASE_CODE['app/production_run.py']
     assert flow_without_receipt_delta(source) == BASE_FLOW_AST
@@ -219,6 +248,19 @@ def test_bank_branch_or_shared_source_change_cannot_hide_in_receipt_delta():
     assert changed != source and flow_without_receipt_delta(changed) != BASE_FLOW_AST
     changed = source.replace("source != 'receipts' or not apply", "source == 'bank' or not apply")
     with pytest.raises(AssertionError): flow_without_receipt_delta(changed)
+
+
+@pytest.mark.parametrize('old,new',[
+    ('for attempt in range(3):','for attempt in range(4):'),
+    ('request.execute(num_retries=0)','request.execute(num_retries=1)'),
+    ('self.service.files().update(','self.service.files().create('),
+    ('state_drive_write_unknown','state_drive_read_failed'),
+])
+def test_drive_writer_and_finite_retry_mutation_cannot_hide_in_timing(old,new):
+    source=(ROOT/'app/drive_run_state.py').read_text(encoding='utf8')
+    changed=source.replace(old,new)
+    assert changed!=source
+    with pytest.raises(AssertionError):without_drive_read_timing(changed)
 
 
 def test_bank_schedule_or_new_credentials_cannot_hide_in_receipt_workflow_delta():

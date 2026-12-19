@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .receipt_timing import timed
 from datetime import datetime, timezone
 import re
 import time
@@ -130,6 +131,7 @@ class SheetsReadPacer:
         self.clock, self.sleep, self.next_read = clock, sleep, 0.0
         self.interval = interval
 
+    @timed('retry_wait')
     def __call__(self):
         delay = self.next_read - self.clock()
         if delay > 0:
@@ -180,6 +182,7 @@ class SheetsDB:
         """Expose bounded read/retry counts for a single CLI process."""
         return dict(self._read_metrics())
 
+    @timed('sheets_read')
     def _execute_sheet_read(self, request_factory):
         """Retry only Sheets read-quota responses; never wrap writes."""
         metrics=self._read_metrics(); metrics["logical"] += 1
@@ -199,7 +202,7 @@ class SheetsDB:
                 if not 0 <= jitter <= 1:
                     raise ValueError("sheets_read_retry_jitter_invalid")
                 delay=min(60, getattr(self,"_read_retry_base",1) * (2 ** attempt) + jitter)
-                getattr(self, "_read_sleeper", time.sleep)(delay)
+                timed('retry_wait')(getattr(self, "_read_sleeper", time.sleep))(delay)
         raise RuntimeError("sheets_read_retry_exhausted")
 
     def _sheet_metadata(self):

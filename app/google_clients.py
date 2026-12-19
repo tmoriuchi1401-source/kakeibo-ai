@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .receipt_timing import timed
 import io, json, os
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -49,6 +50,7 @@ def payroll_read_only_drive_service():
         cache_discovery=False,
     )
 
+@timed('drive_read')
 def download_drive_file(file_id:str, service=None) -> bytes:
     svc=service or drive_service(); req=svc.files().get_media(fileId=file_id); buf=io.BytesIO(); dl=MediaIoBaseDownload(buf,req)
     done=False

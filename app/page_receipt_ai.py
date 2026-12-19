@@ -182,7 +182,7 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
 カテゴリ一覧:
 '''+ '\n'.join(a+' / '+b for a,b in categories)
         readings=[];proof=None
-        for _ in range(2):
+        for reading in range(2):
             if sha256(payload).hexdigest()!=fingerprint:raise StateError('page_payload_changed')
             kwargs={'model':self.model,'input':[{'type':'text','text':prompt},
                 {'type':'image','mime_type':'image/png','data':base64.b64encode(payload).decode('ascii')}],
@@ -199,7 +199,9 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
                     if sha256(base64.b64decode(kwargs['input'][1]['data'],validate=True)).hexdigest()!=fingerprint:
                         raise StateError('page_payload_changed')
                     self.calls+=1
-                    response=self.client.interactions.create(**kwargs)
+                    from .gemini_diagnostics import observe
+                    response=observe(lambda:self.client.interactions.create(**kwargs),model=self.model,
+                        mime_type='image/png',input_bytes=len(payload),reading=reading+1)
                     self.responses+=1
                     return response
                 if self.retry_reads:

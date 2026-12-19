@@ -1,5 +1,6 @@
 """Pinned local OCR. Runtime accepts pixels only and never downloads models."""
 from functools import lru_cache
+from .receipt_timing import timed
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -37,6 +38,7 @@ def _engine(directory):
     params.update({kind+'.model_path':str(Path(directory)/name) for kind,(name,_) in MODELS.items()})
     return RapidOCR(params=params)
 
+@timed('local_ocr')
 def read_tokens(image):
     import numpy as np
     from .medical_anonymization import AnonymizationHold

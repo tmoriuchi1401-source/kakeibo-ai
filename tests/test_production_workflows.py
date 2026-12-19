@@ -1,3 +1,4 @@
+from workflow_log_view import business_run
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
@@ -32,7 +33,7 @@ def test_all_existing_production_entries_share_top_level_lock_and_main_guard():
                     'github.sha == inputs.expected_sha'):
                     assert guard in job['if']
                 assert 'inputs.receipt_e2e_phase' in job['if']
-                assert job['steps'][-1]['run']=='python -m app.receipt_hosted_e2e'
+                assert business_run(job['steps'][-1])=='python -m app.receipt_hosted_e2e'
                 assert 'env' not in workflow and 'env' not in job
                 assert job['runs-on']=='ubuntu-latest'
             else:
@@ -68,7 +69,7 @@ def test_bank_diagnostic_branch_is_read_only_and_fixed_to_validated_baseline():
     assert "github.ref == 'refs/heads/fix/bank-pdf-hold-diagnostics'" in job["if"]
     assert "vars.KAKEIBO_VALIDATED_MAIN_SHA == 'ae4c8a4c91e4dd8b591782b72b029b9712925a83'" in job["if"]
     run = job["steps"][-1]
-    assert run["run"] == "python -m app.bank_pdf_diagnostics"
+    assert business_run(run) == "python -m app.bank_pdf_diagnostics"
     assert set(run["env"]) == {"KAKEIBO_VALIDATED_MAIN_SHA", "SPREADSHEET_ID", "GOOGLE_SERVICE_ACCOUNT_JSON",
         "BANK_PDF_RECURRING_AUTHORITY_JSON", "BANK_CONFIRMED_INTERNAL_TRANSFERS_JSON",
         "BANK_CONFIRMED_NON_OWN_CLASSIFICATIONS_JSON", "BANK_CONFIRMED_DOCOMO_SMTB_RULES_JSON",

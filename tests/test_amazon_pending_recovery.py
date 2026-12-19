@@ -1,3 +1,4 @@
+from workflow_log_view import business_run
 """Synthetic memory transports only; production network is denied by conftest."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -421,7 +422,7 @@ def test_workflow_is_manual_main_only_and_has_shared_lock_no_financial_secrets()
     import yaml
     workflow=yaml.safe_load(text)
     steps=workflow['jobs']['reconcile']['steps']
-    state=next(s for s in steps if s.get('run')=='python -B -m app.amazon_pending_recovery')
+    state=next(s for s in steps if business_run(s)=='python -B -m app.amazon_pending_recovery')
     assert 'GOOGLE_GMAIL_TOKEN_JSON' not in state['env']
     assert state['if']=="${{ inputs.mode != 'auth' }}"
     assert 'github.run_attempt == 1' in text and "github.ref == 'refs/heads/main'" in text

@@ -1,5 +1,6 @@
 """Existing Actions receipt intake, with no AI credentials in this process."""
 import json,os,sys
+from .receipt_timing import session, timed, select_from, event
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -34,6 +35,7 @@ def configure_ui(db,validation_only=False):
     db.svc.spreadsheets().batchUpdate(spreadsheetId=db.sid,body={'requests':requests}).execute(num_retries=0)
 
 
+@timed('source_verification')
 def verify_receipt_source(source, original_folder, inbox_folder, processed_folder, read_metadata, read_bytes,*,identity_record=None,identity_pin=None):
     """Bind a review to unchanged bytes in an allowed receipt lifecycle location."""
     sid=source['source_id']
@@ -137,6 +139,7 @@ def sync_review_visibility(review):
     if requests:db.svc.spreadsheets().batchUpdate(spreadsheetId=db.sid,body={'requests':requests}).execute(num_retries=0)
 
 
+@session('preparation')
 def execute(env,apply,diagnostic=lambda _:None):
     from .receipt_execution_diagnostics import mark
     mark('context')
@@ -305,7 +308,11 @@ def execute(env,apply,diagnostic=lambda _:None):
         batch=remaining
     last_scanned=None
     for index,f in enumerate(batch):
+        select_from('source',f,'id')
         if window is not None and not window.can_start('prepare'):
+            for skipped in batch[index:]:
+                select_from('source',skipped,'id')
+                event('preparation',outcome='deferred',reason='admission_blocked')
             counts['deferred']=counts.get('deferred',0)+len(batch)-index
             counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+len(batch)-index
             break
@@ -391,6 +398,7 @@ def execute(env,apply,diagnostic=lambda _:None):
                         if str(error) not in {'pdf_intake_source_changed','pdf_intake_source_structure_invalid'}:raise
                         counts['blocked']+=1;blocked_sources.add(f['id']);continue
                     if len(keys)!=number:
+                        event('preparation',outcome='deferred',reason='preparation_incomplete',level='source')
                         counts['deferred']=counts.get('deferred',0)+1
                         counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+1
                         blocked_sources.add(f['id']);continue
