@@ -90,3 +90,32 @@ def test_existing_workflow_keeps_same_model_API_key_only_and_original_timeout():
     refs=[str(v)for step in job['steps']for v in step.get('env',{}).values()if 'secrets.'in str(v)]
     assert refs==['${{ secrets.GEMINI_API_KEY }}']
     assert 'GOOGLE_SERVICE_ACCOUNT_JSON'not in str(job)and 'RECEIPT_HOSTED_REVIEW_BINDING'not in str(job)
+
+
+def test_ordinary_pdf_control_continues_existing_page_limit_without_replaying_saved_page():
+    from app.gemini_pdf_probe import _bounded_passes
+    state={'pages':{'one':{'analysis':None},'two':{'analysis':None}}}
+    context=SimpleNamespace(store=SimpleNamespace(load=lambda:deepcopy(state)))
+    calls=[]
+    def process(context,settings,plans,*,apply,financial_write):
+        assert apply is financial_write is False
+        key=next(k for k,v in state['pages'].items()if not v['analysis'])
+        calls.append(key);state['pages'][key]['analysis']={'saved':True}
+        return {'written':0,'failure':0}
+    assert _bounded_passes(context,{},process)=={'written':0,'failure':0}
+    assert calls==['one','two']
+
+
+def test_ordinary_pdf_control_stops_on_no_progress_and_rejects_saved_mutation():
+    from app.gemini_pdf_probe import _bounded_passes
+    state={'pages':{'one':{'analysis':None},'two':{'analysis':None}}}
+    context=SimpleNamespace(store=SimpleNamespace(load=lambda:deepcopy(state)))
+    process=Mock(return_value={'written':0,'failure':0})
+    _bounded_passes(context,{},process)
+    assert process.call_count==1
+    state['pages']['one']['analysis']={'saved':True}
+    def corrupt(*args,**kwargs):
+        state['pages']['one']['analysis']={'saved':False}
+        return {'written':0}
+    with pytest.raises(AssertionError,match='synthetic_saved_analysis_changed'):
+        _bounded_passes(context,{},corrupt)

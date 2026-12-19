@@ -1,6 +1,6 @@
 """Independent synthetic format controls; no production store or writer exists."""
 from contextlib import closing,redirect_stderr
-from .receipt_timing import session
+from .receipt_timing import session, timed
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO,StringIO
@@ -28,6 +28,7 @@ FIRST_PAGE_TEXT='\n'.join([
 
 class ProbeBudgetExceeded(Exception):pass
 
+@timed('pdf_decode')
 def local_control(*,clock=time.monotonic):
     """C: decode/render only, with the existing fixed public synthetic PDF."""
     from .receipt_pdf_units import _render_png
