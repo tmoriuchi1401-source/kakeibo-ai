@@ -138,3 +138,13 @@ def session(phase):
             finally:_ACTIVE.reset(token)
         return run
     return decorate
+
+
+def unmeasured(function):
+    """Exclude local mock setup from real diagnostic attempt/time counters."""
+    @wraps(function)
+    def run(*args,**kwargs):
+        token=_ACTIVE.set(None)
+        try:return function(*args,**kwargs)
+        finally:_ACTIVE.reset(token)
+    return run

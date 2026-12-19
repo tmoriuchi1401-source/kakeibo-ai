@@ -27,6 +27,17 @@ def test_C_only_decodes_fixed_PDF_without_network_or_Gemini(monkeypatch):
     for image in value['images']:
         with Image.open(BytesIO(image))as decoded:assert decoded.mode=='RGB'and not decoded.info
 
+
+def test_local_mock_template_is_excluded_from_API_attempt_counters():
+    from app import receipt_timing as timing
+    rows=[];observer=timing.Observer('synthetic',emit=rows.append)
+    token=timing._ACTIVE.set(observer)
+    try:
+        assert probe.template()['model']==probe.MODEL
+        assert observer.gemini_attempts==0 and rows==[]
+        assert timing._ACTIVE.get()is observer
+    finally:timing._ACTIVE.reset(token)
+
 def test_controls_use_fresh_clients_same_model_prompt_schema_and_no_writes(monkeypatch,capsys):
     sample=probe.local_control();captured=probe.template();requests=[];clients=[]
     def factory():

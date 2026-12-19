@@ -80,7 +80,10 @@ Duration, admission decision and actual deferral have distinct event types.
 Count affected entities once per phase/stage/reason; do not sum these events,
 source deferrals, page deferrals and Unit deferrals into one total. Admission
 records distinguish start deadline, remaining completion reserve and Sheets read
-attempts. Gemini attempts are observed wire calls; this adds no global AI budget.
+attempts. Gemini attempts are observed client-call attempts; this adds no global
+AI budget. Synthetic wire calls have a separate authoritative counter, since a
+local admission denial can prevent a client attempt from reaching transport.
+Local mock prompt/schema setup is excluded from the timing/attempt observer.
 Legacy page/Unit limits and circuit holds are separately labelled.
 
 The existing 120/300/840-second boundaries, 600-second analysis reserve,

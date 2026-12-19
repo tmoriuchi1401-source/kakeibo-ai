@@ -1,6 +1,6 @@
 """Independent synthetic format controls; no production store or writer exists."""
 from contextlib import closing,redirect_stderr
-from .receipt_timing import session, timed
+from .receipt_timing import session, timed, unmeasured
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO,StringIO
@@ -41,6 +41,7 @@ def local_control(*,clock=time.monotonic):
             with closing(document[index])as page:images.append(_render_png(page))
     return dict(raw=raw,images=images,text=FIRST_PAGE_TEXT,elapsed_ms=max(0,int((clock()-started)*1000)))
 
+@unmeasured
 def template():
     """Capture the existing prompt/schema using local mock responses, no API."""
     from .gemini_probe import run_normal_page_probe
