@@ -1,6 +1,6 @@
 """Existing Actions receipt intake, with no AI credentials in this process."""
 import json,os,sys
-from .receipt_timing import session, select, event
+from .receipt_timing import session, select_from, event
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -307,10 +307,10 @@ def execute(env,apply,diagnostic=lambda _:None):
         batch=remaining
     last_scanned=None
     for index,f in enumerate(batch):
-        select('source',f['id'])
+        select_from('source',f,'id')
         if window is not None and not window.can_start('prepare'):
             for skipped in batch[index:]:
-                select('source',skipped['id'])
+                select_from('source',skipped,'id')
                 event('preparation',outcome='deferred',reason='admission_blocked')
             counts['deferred']=counts.get('deferred',0)+len(batch)-index
             counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+len(batch)-index

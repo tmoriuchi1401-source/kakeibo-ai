@@ -90,6 +90,25 @@ def select(level,key):
         if observer:observer.select(level,key)
     except Exception:pass
 
+
+def select_from(level,record,field):
+    """Optional metadata must not become a new execution precondition."""
+    try:
+        if _ACTIVE.get()is not None:select(level,record[field])
+    except Exception:pass
+
+
+def select_page(record,*,fallback=None):
+    try:
+        if _ACTIVE.get()is not None:select('page',record.get('page',{}).get('page_number',fallback))
+    except Exception:pass
+
+
+def select_page_at(state,key):
+    try:
+        if _ACTIVE.get()is not None:select_page(state['pages'][key],fallback=key)
+    except Exception:pass
+
 def event(stage,**fields):
     try:
         observer=_ACTIVE.get()

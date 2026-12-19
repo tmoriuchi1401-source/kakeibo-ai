@@ -46,6 +46,31 @@ def test_keyword_calls_keep_the_same_entity_and_do_not_expose_identifier():
         assert 'private-id'not in '\n'.join(rows)
     finally:t._ACTIVE.reset(token)
 
+
+def test_optional_diagnostic_metadata_never_becomes_business_precondition():
+    class Broken:
+        def __getitem__(self,key):raise AssertionError('private data must not escape')
+        def get(self,*args):raise AssertionError('private data must not escape')
+    for observed in (False,True):
+        observer,token,rows=active()
+        if not observed:t._ACTIVE.reset(token)
+        try:
+            t.select_from('source',Broken(),'id')
+            t.select_page(Broken())
+            t.select_page_at(Broken(),'missing')
+        finally:
+            if observed:t._ACTIVE.reset(token)
+
+
+@pytest.mark.parametrize('observed',[False,True])
+def test_existing_unknown_source_isolation_with_and_without_observation(monkeypatch,observed):
+    from test_receipt_scan_pdf_reviews import test_unknown_original_does_not_consume_analysis_slots_or_stop_another_original
+    observer,token,rows=active()
+    if not observed:t._ACTIVE.reset(token)
+    try:test_unknown_original_does_not_consume_analysis_slots_or_stop_another_original(monkeypatch)
+    finally:
+        if observed:t._ACTIVE.reset(token)
+
 @pytest.mark.parametrize('kind,elapsed,attempts',[
     ('prepare',119,0),('prepare',120,0),('analysis',239,0),('analysis',240,0),
     ('work',299,0),('write',300,0),('projection',599,0),('projection',600,0),

@@ -4,7 +4,7 @@ Config is a private Drive reference, not a GitHub binding or session dump.
 Scanner has no AI key. Runner uses separate page and posting capabilities.
 """
 from copy import deepcopy
-from .receipt_timing import timed, select, event
+from .receipt_timing import timed, select, select_from, select_page, select_page_at, event
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -312,8 +312,8 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
         categories=runner.db.categories(),work_kind=work_kind) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
     raw_cache={};last_source=last_page=None
     for source,scheduled_keys in work:
-        select('source',source['source_id'])
-        if scheduled_keys and len(scheduled_keys)==1:select('page',work_state['pages'][scheduled_keys[0]]['page']['page_number'])
+        select_from('source',source,'source_id')
+        if scheduled_keys and len(scheduled_keys)==1:select_page_at(work_state,scheduled_keys[0])
         if monotonic()-started>=PROCESS_BUDGET_SECONDS:
             event('execution',outcome='deferred',reason='time_start')
             counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
@@ -353,7 +353,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             # Already saved results may still use their unchanged Unit validator.
         for key in keys:
             record=context.store.load()['pages'][key]
-            select('page',record['page']['page_number'])
+            select_page(record,fallback=key)
             if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
             if (admission_elapsed:=monotonic()-started)>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('analysis' if new_analysis else 'write'):
