@@ -149,3 +149,25 @@ def test_retry_wait_has_separate_duration_and_finite_attempt_count():
         assert observer.gemini_attempts==3
         assert 'secret'not in '\n'.join(rows)
     finally:t._ACTIVE.reset(token)
+
+
+def test_shared_drive_get_retry_and_wait_are_timed_without_touching_writes(monkeypatch):
+    from app.drive_run_state import DriveStateTransport
+    from googleapiclient.errors import HttpError
+    from httplib2 import Response
+    import time
+    now=[0];observer,token,rows=active(clock=lambda:now[0]);calls=[]
+    response=object();error=HttpError(Response({'status':'503'}),b'{"error":{"message":"private body"}}')
+    def execute(*,num_retries):
+        calls.append(num_retries)
+        if len(calls)<3:raise error
+        return response
+    monkeypatch.setattr(time,'sleep',lambda seconds:now.__setitem__(0,now[0]+seconds))
+    try:
+        assert DriveStateTransport._read_request(SimpleNamespace(execute=execute))is response
+        assert calls==[0,0,0]
+        data=t.records('\n'.join(rows))
+        assert [r['elapsed_ms']for r in data if r['stage']=='retry_wait']==[500,1000]
+        assert [r['elapsed_ms']for r in data if r['stage']=='drive_read']==[1500]
+        assert 'private'not in '\n'.join(rows)
+    finally:t._ACTIVE.reset(token)

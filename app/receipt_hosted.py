@@ -5,6 +5,7 @@ financial activation. All side effects are preceded by a read-back durable
 intent. The existing Actions lock is REQUIRED; this store is not a CAS lock.
 """
 from copy import deepcopy
+from .receipt_timing import timed
 from hashlib import sha256
 import json
 
@@ -247,6 +248,7 @@ class HostedReceiptPipeline:
         return dict(status='needs_review', accounting_readback_complete=False,
                     financial_write_count=0, case_id=entry['case_id'])
 
+    @timed('source_verification')
     def _fresh(self, source):
         if self.verify_source(deepcopy(source)) is not True:
             raise StateError('receipt_hosted_source_changed')

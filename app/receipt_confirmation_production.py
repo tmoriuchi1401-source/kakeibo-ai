@@ -1,6 +1,6 @@
 """Existing Actions receipt intake, with no AI credentials in this process."""
 import json,os,sys
-from .receipt_timing import session, select_from, event
+from .receipt_timing import session, timed, select_from, event
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -35,6 +35,7 @@ def configure_ui(db,validation_only=False):
     db.svc.spreadsheets().batchUpdate(spreadsheetId=db.sid,body={'requests':requests}).execute(num_retries=0)
 
 
+@timed('source_verification')
 def verify_receipt_source(source, original_folder, inbox_folder, processed_folder, read_metadata, read_bytes,*,identity_record=None,identity_pin=None):
     """Bind a review to unchanged bytes in an allowed receipt lifecycle location."""
     sid=source['source_id']

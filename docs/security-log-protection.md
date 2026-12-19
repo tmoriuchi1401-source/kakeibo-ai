@@ -69,6 +69,9 @@ privacy checks, Sheets reads, API calls, retry/pacing waits, accounting validati
 and exact readback. Nested elapsed and exclusive milliseconds must not be added
 to each other. A failed clock or log sink cannot change the original return,
 exception, retry count or effect. Other source paths have no active observer.
+The shared Drive timer wraps only the existing GET helper and its finite waits;
+the writer is unchanged. Whole-file reversal to the reviewed original rejects
+any other transport change, including retry expansion or write replay.
 
 Entities are process-local ordinal numbers with source/page/Unit relationships;
 file IDs, hashes, contents, amounts, names, prompts and exception text are absent.

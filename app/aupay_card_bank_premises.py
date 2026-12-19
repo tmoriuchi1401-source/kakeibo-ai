@@ -22,7 +22,7 @@ REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
     # Security log masks, identical binding Secrets and receipt-only safe
     # telemetry forwarding; exact reversal
     # to main309 plus all bank/card mutation guards remain required.
-    'fe2148e829a3ccb9079ee5de62c37cc822eb464e53f7d911583e9b8b15d33183',
+    '4791947e3ecbb7f035edd7ef3cedaf26e93a17f2c4d62de257d8cd9e7a4abf82',
     # PR307: receipt-only all-inbox admission, shared deadline and count names.
     # Exact reversal to main306 and all existing bank/card mutation checks are
     # enforced by test_review_bank_boundary. No bank/card grant or retry change.

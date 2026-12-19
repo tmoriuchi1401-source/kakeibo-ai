@@ -8,6 +8,7 @@ Transient read failures receive bounded retries. Writes never retry, roll back,
 create folders, or silently initialize state.
 """
 from __future__ import annotations
+from .receipt_timing import timed
 
 import base64
 from contextlib import closing
@@ -253,6 +254,7 @@ class DriveStateTransport:
         self.service, self.binding = service, binding
 
     @staticmethod
+    @timed('drive_read')
     def _read_request(request):
         import http.client
         import ssl
@@ -271,7 +273,7 @@ class DriveStateTransport:
                                              http.client.IncompleteRead,ssl.SSLEOFError)) or quota
                     or isinstance(error,HttpError) and error.resp.status in {429,500,502,503,504})
                 if not transient or attempt==2:raise
-                time.sleep(.5*2**attempt)
+                timed('retry_wait')(time.sleep)(.5*2**attempt)
 
     def _metadata(self):
         meta = self._read_request(self.service.files().get(
