@@ -1,6 +1,7 @@
 """Local fail-closed receipt gate and mandatory external-AI submission boundary."""
 
 from __future__ import annotations
+from .receipt_timing import timed
 
 from collections.abc import Mapping
 from typing import Any, Literal, Self
@@ -163,6 +164,7 @@ class ReceiptPrivacyGateResult(_SafeGateModel):
         return self
 
 
+@timed('privacy')
 def evaluate_receipt_privacy(
     content: bytes | None,
     mime_type: str | None,

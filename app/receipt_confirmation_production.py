@@ -1,5 +1,6 @@
 """Existing Actions receipt intake, with no AI credentials in this process."""
 import json,os,sys
+from .receipt_timing import session, select, event
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
@@ -137,6 +138,7 @@ def sync_review_visibility(review):
     if requests:db.svc.spreadsheets().batchUpdate(spreadsheetId=db.sid,body={'requests':requests}).execute(num_retries=0)
 
 
+@session('preparation')
 def execute(env,apply,diagnostic=lambda _:None):
     from .receipt_execution_diagnostics import mark
     mark('context')
@@ -305,7 +307,11 @@ def execute(env,apply,diagnostic=lambda _:None):
         batch=remaining
     last_scanned=None
     for index,f in enumerate(batch):
+        select('source',f['id'])
         if window is not None and not window.can_start('prepare'):
+            for skipped in batch[index:]:
+                select('source',skipped['id'])
+                event('preparation',outcome='deferred',reason='admission_blocked')
             counts['deferred']=counts.get('deferred',0)+len(batch)-index
             counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+len(batch)-index
             break
@@ -391,6 +397,7 @@ def execute(env,apply,diagnostic=lambda _:None):
                         if str(error) not in {'pdf_intake_source_changed','pdf_intake_source_structure_invalid'}:raise
                         counts['blocked']+=1;blocked_sources.add(f['id']);continue
                     if len(keys)!=number:
+                        event('preparation',outcome='deferred',reason='preparation_incomplete',level='source')
                         counts['deferred']=counts.get('deferred',0)+1
                         counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+1
                         blocked_sources.add(f['id']);continue

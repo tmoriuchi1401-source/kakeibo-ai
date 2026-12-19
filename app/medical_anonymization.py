@@ -6,6 +6,7 @@ OCR absence is not clearance: retained ink must be accounted for by positively
 recognized allowed glyphs and a closed payment cell. Anything else is held.
 """
 from dataclasses import dataclass, field
+from .receipt_timing import timed
 from hashlib import sha256
 from io import BytesIO
 import re
@@ -103,6 +104,7 @@ def render_single_page(payload, mime):
     return image
 
 
+@timed('local_ocr')
 def tokens(image, psm=6):
     import pytesseract
     data=pytesseract.image_to_data(image,lang='jpn+eng',config=f'--psm {psm}',timeout=30,output_type=pytesseract.Output.DICT)

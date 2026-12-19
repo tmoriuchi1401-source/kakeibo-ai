@@ -90,13 +90,14 @@ class GeminiAI:
         for attempt in range(3):
             # The same immutable original is reread, never a guessed repair or
             # an unverified crop. API/transport errors are not replayed here.
-            interaction = self.client.interactions.create(
+            from .gemini_diagnostics import observe
+            interaction = observe(lambda:self.client.interactions.create(
                 model=self.model,
                 input=[{'type':'text','text':prompt+correction},
                        {'type':media_type,'mime_type':mime_type,'data':encoded}],
                 response_format={'type':'text','mime_type':'application/json',
                                  'schema':ReceiptResult.model_json_schema()},
-            )
+            ),model=self.model,mime_type=mime_type,input_bytes=len(image_bytes),reading=attempt+1)
             try:
                 value=json.loads(interaction.output_text)
                 if isinstance(value,dict):value['payment_method']=payment_label(value.get('payment_method'))

@@ -5,6 +5,7 @@ array parser. Posting uses the existing materializer ONLY after a durable intent
 and complete plan/freshness gates. Ambiguous/partial writes are read-back only.
 """
 from copy import deepcopy
+from .receipt_timing import timed
 from datetime import datetime, timezone
 from hashlib import sha256
 from uuid import uuid4
@@ -22,6 +23,7 @@ from .receipt_item_review import prepare, fields, evaluate, card, check_snapshot
 from .receipt_item_review_ui import read_snapshot
 
 
+@timed('preparation',level='source',key_arg=1)
 def observe_source(raw, source_id, store, *, observer=observe_pdf, reuse_complete=False,
                    can_observe=None, source_page_count=None):
     """Observe ALL pages before any allowed page reaches an external parser."""
@@ -100,6 +102,7 @@ def whole_source_ai(store,page,*,reservation=None):
         raise StateError('pdf_intake_whole_source_privacy_held')
 
 
+@timed('accounting_validation')
 def plan(result, unit_id, page, categories, prepared_at):
     from .receipt_pipeline import ReceiptPipeline
     db=PlanningDB(categories)
@@ -132,6 +135,7 @@ def ledger_snapshot(db):
     return [values,formulas]
 
 
+@timed('readback')
 def exact_readback(db, expected, before_digest=None):
     """Not-written/complete/partial; no retries or automatic gap filling."""
     from .sheets import HEADERS
@@ -209,6 +213,7 @@ class PageIntake:
         self.gate().authorize(page.model_dump())
         return self.store.load()['pages'][page_key(page.model_dump())]['authority']['single_page_ai']['state']['grants'][page_key(page.model_dump())]
 
+    @timed('execution')
     def analyze(self,key,*,source_guard=None):
         from .page_receipt_readonly import ReadonlyPageReceipts
         from .page_receipt_ai import authorize_payload
@@ -279,6 +284,7 @@ class PageIntake:
         self.store.save(latest)
         return {'status':'units_observed','units':len(candidates)}
 
+    @timed('execution',level='unit',key_arg=2)
     def post_normal(self,key,uid,*,apply=False,execution_guard=None):
         """Human-unknown posting requires a separately sealed posting decision.
 

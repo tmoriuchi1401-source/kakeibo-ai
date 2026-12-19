@@ -162,6 +162,9 @@ def main():
         return 1
     # A single call is bounded to 90 seconds; the workflow bounds the whole job.
     try:
+        if os.environ.get('PROBE_COMPARE_FORMATS')=='true':
+            from .gemini_format_probe import run
+            return run(lambda:create_probe_client(key))
         client = create_probe_client(key)
         try:
             if os.environ.get('PROBE_NORMAL_PDF')=='true':

@@ -22,14 +22,22 @@ def test_all_workflows_keep_exact_execution_after_mask_only_delta():
     assert baseline['base_git_sha']=='6c216d141e531fba25fceaf6d52d0d9784be64b1'
     files={p.name:p for p in (ROOT/'.github/workflows').glob('*.yml')}
     assert set(files)==set(baseline['files'])
-    jobs=scoped=0
+    jobs=scoped=first_masks=0
     for name,path in files.items():
-        current=yaml.load(path.read_text(encoding='utf8'),Loader=yaml.BaseLoader)
+        source=path.read_text(encoding='utf8')
+        if name=='gemini-availability.yml':
+            probe=json.loads((ROOT/'tests/fixtures/format_probe_workflow_delta.json').read_text())
+            assert source==probe['after']
+            source=probe['before']
+        current=yaml.load(source,Loader=yaml.BaseLoader)
         for job in current['jobs'].values():
             steps=job.get('steps')
             if not steps:continue
             jobs+=1
-            assert steps.pop(0)==dict(name=NAME,shell='bash',run=COMMAND)
+            if any('secrets.'in str(v)for v in job.get('env',{}).values()):
+                assert steps.pop(0)==dict(name=NAME,shell='bash',run=COMMAND)
+                first_masks+=1
+            else:assert steps[0].get('name')!=NAME
             canary=[s for s in steps if s.get('name')=='Verify derived field redaction with synthetic values']
             if canary:
                 assert name=='synthetic-tests.yml'and len(canary)==1
@@ -49,13 +57,13 @@ def test_all_workflows_keep_exact_execution_after_mask_only_delta():
                 job['env']['RECEIPT_HOSTED_REVIEW_BINDING']='${{ vars.RECEIPT_HOSTED_REVIEW_BINDING }}'
         actual=hashlib.sha256(json.dumps(normalized(current),sort_keys=True,separators=(',',':')).encode()).hexdigest()
         assert actual==baseline['files'][name],name
-    assert jobs==37 and scoped==23
+    assert jobs==37 and scoped==23 and first_masks==11
 
 
 def test_nested_secret_masking_escapes_commands_and_preserves_safe_model_labels():
     # The subprocess receives fabricated values only, never the developer's env.
     malicious='part%value\r\n::error::forged-command'
-    value=dict(owner_email='owner@example.invalid',nested=[dict(client_secret='synthetic-secret-value',private_key=malicious)],model='gemini-3.5-flash-lite')
+    value=dict(owner_email='owner@example.invalid',nested=[dict(client_secret='synthetic-secret-value',private_key=malicious)],model='gemini-3.5-flash-lite',source='receipts',state='complete',workflow_ref='public-workflow-label',run_id='50202582876')
     env={k:v for k,v in os.environ.items()if k in ('PATH','SYSTEMROOT','WINDIR','TEMP','TMP')}
     env.update(RECEIPT_HOSTED_REVIEW_BINDING=json.dumps(value),OTHER_QUERY='from:contact@example.invalid',RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS='["synthetic-source-identifier"]')
     result=subprocess.run([sys.executable,'-B',str(ROOT/'.github/scripts/mask_sensitive_env.py')],env=env,capture_output=True,text=True,check=True)
@@ -67,6 +75,7 @@ def test_nested_secret_masking_escapes_commands_and_preserves_safe_model_labels(
     assert '::add-mask::synthetic-source-identifier'in lines
     assert '::add-mask::part%25value%0D%0A::error::forged-command'in lines
     assert all('gemini-3.5-flash-lite'not in x for x in lines)
+    assert all(label not in lines for label in ('::add-mask::receipts','::add-mask::complete','::add-mask::public-workflow-label','::add-mask::50202582876'))
     assert result.stderr==''
 
 

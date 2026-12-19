@@ -1,3 +1,4 @@
+from workflow_log_view import business_run
 """One-time diagnostic boundaries; synthetic data and no live credentials."""
 from copy import deepcopy
 from datetime import datetime
@@ -167,7 +168,7 @@ def test_workflow_is_manual_owner_main_readonly_and_fixed_recipient():
         "github.ref == 'refs/heads/main'",'github.sha == vars.KAKEIBO_VALIDATED_MAIN_SHA',
         'inputs.expected_sha == github.sha','github.run_attempt == 1']:
         assert expected in condition
-    step=next(s for s in job['steps'] if s.get('run')=='python -m app.bank_apply_readonly_inspect')
+    step=next(s for s in job['steps'] if business_run(s)=='python -m app.bank_apply_readonly_inspect')
     assert set(inspect.PINS)<=step['env'].keys()
     assert all(step['env'][key]==value for key,value in inspect.PINS.items())
     assert hashlib.sha256(base64.b64decode(step['env']['KAKEIBO_AUTHORITY_RECIPIENT'])).hexdigest()==inspect.RECIPIENT_SHA256

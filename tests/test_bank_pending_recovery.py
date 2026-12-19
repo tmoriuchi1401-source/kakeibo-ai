@@ -1,3 +1,4 @@
+from workflow_log_view import business_run
 """Synthetic transports only; global conftest blocks live network."""
 import base64
 from copy import deepcopy
@@ -164,7 +165,7 @@ def test_workflow_only_manual_common_lock_and_no_writer_secrets():
     assert 'BANK_FIXED_BACKFILL_APPROVAL_JSON' not in source
     assert 'GEMINI_API_KEY' not in source and 'GOOGLE_GMAIL_TOKEN_JSON' not in source
     assert 'github.actor' in source and 'github.triggering_actor' in source
-    assert [s['run'] for s in workflow['jobs']['reconcile']['steps'] if 'run' in s][-1] == 'python -m app.bank_pending_recovery'
+    assert [business_run(s) for s in workflow['jobs']['reconcile']['steps'] if 'run' in s][-1] == 'python -m app.bank_pending_recovery'
 
 
 def test_failure_output_cannot_publish_exception_or_private_input(monkeypatch, capsys):

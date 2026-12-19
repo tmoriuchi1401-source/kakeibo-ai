@@ -41,8 +41,23 @@ class WorkWindow:
         # plus local completion/readback room. Never shrink an in-flight call.
         reserve = 600 if kind == 'analysis' else 120 if kind in {'write','projection'} else 0
         metrics = getattr(self.db, 'sheet_read_metrics', lambda: {})()
-        return (elapsed < limits[kind] and FINISH_SECONDS-elapsed >= reserve
-                and metrics.get('attempts', 0) < SHEET_READ_LIMIT-20)
+        allowed = (elapsed < limits[kind] and FINISH_SECONDS-elapsed >= reserve
+                   and metrics.get('attempts', 0) < SHEET_READ_LIMIT-20)
+        # Observation only: preserve the exact admission predicate and do not
+        # consult a second clock, consume API budget, or interrupt started work.
+        try:
+            from .receipt_timing import event
+            time_blocked=elapsed >= limits[kind]
+            finish_blocked=FINISH_SECONDS-elapsed < reserve
+            sheets_blocked=metrics.get('attempts',0) >= SHEET_READ_LIMIT-20
+            event('preparation'if kind=='prepare'else'execution',event_type='admission',
+                outcome='allowed'if allowed else'deferred',budget_kind=kind,
+                reason='time_start'if time_blocked else'finish_reserve'if finish_blocked else'sheet_attempts'if sheets_blocked else'none',
+                since_start_ms=max(0,int(elapsed*1000)),start_limit_ms=limits[kind]*1000,reserve_ms=reserve*1000,
+                sheet_attempts=metrics.get('attempts',0),time_start_blocked=int(time_blocked),
+                finish_reserve_blocked=int(finish_blocked),sheet_attempts_blocked=int(sheets_blocked))
+        except Exception:pass
+        return allowed
 
 
 def progress(root):

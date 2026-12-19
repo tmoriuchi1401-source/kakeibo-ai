@@ -29,7 +29,7 @@ RPCはdeployment_idへ送信し、Scriptの自己identityはscript_idで照合�
 
 ## Script配備の停止箇所
 
-既存本番兼用Script project `1Ur5mDufU5h6KHcOZ3bcaKNRSLbQFUfYdmoMdov0GVD7m410Pv6EWbWMu` は、
+既存本番兼用Script project `PRIVATE_SCRIPT_ID` は、
 owner一致・HEAD及びversion5のソースとmanifestをAPIで読取確認。
 5つの実行scopeとAPI access=MYSELFを確認したが、Hosted入口は配備されていない。
 HEAD/固定versionの既存ソースは変更していない。現配備IDを使う読取RPCは成功したが、

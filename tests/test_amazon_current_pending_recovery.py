@@ -1,3 +1,4 @@
+from workflow_log_view import business_run
 """The actual current-case entry, capsule, guards and release APIs in memory."""
 from copy import deepcopy
 from datetime import datetime,timedelta,timezone
@@ -215,7 +216,7 @@ def test_existing_workflow_passes_closed_case_only_to_state_step():
     value=yaml.safe_load((Path(__file__).parents[1]/recovery.WORKFLOW).read_text(encoding='utf-8'))
     inputs=value.get('on',value.get(True))['workflow_dispatch']['inputs']
     assert inputs['case_run']['options']==['46166522669','47197420784'] and inputs['case_run']['default']=='46166522669'
-    state,auth=[next(s for s in value['jobs']['reconcile']['steps'] if s.get('run')=='python -B -m app.'+name) for name in ('amazon_pending_recovery','amazon_auth_diagnostic')]
+    state,auth=[next(s for s in value['jobs']['reconcile']['steps'] if business_run(s)=='python -B -m app.'+name) for name in ('amazon_pending_recovery','amazon_auth_diagnostic')]
     assert state['env']['CASE_RUN']=="${{ inputs.case_run || '46166522669' }}" and 'CASE_RUN' not in auth['env']
     assert 'GOOGLE_GMAIL_TOKEN_JSON' not in state['env'] and 'GOOGLE_SERVICE_ACCOUNT_JSON' not in auth['env']
     assert value['concurrency']['group']=='kakeibo-production' and not value['concurrency']['cancel-in-progress']

@@ -4,6 +4,7 @@ Only fresh RGB pixels can become a payload. Original PDF objects, metadata,
 attachments and extracted text never enter that payload or the local manifest.
 """
 from __future__ import annotations
+from .receipt_timing import timed, select
 
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -125,6 +126,7 @@ class PdfObservations:
         return self._page_renderer(page)
 
 
+@timed('pdf_render')
 def _render_png(page, scale=RENDER_SCALE, pixel_budget=MAX_PAGE_PIXELS) -> bytes:
     """Encode a new image from RGB samples, carrying no source metadata."""
     with closing(page.render(scale=scale)) as bitmap:
@@ -210,6 +212,7 @@ def valid_render_metadata(page):
         all(type(hints[k]) is bool for k in ('has_total', 'continuation')))
 
 
+@timed('privacy',level='page',key_arg=4)
 def _observe_page(page, embedded, source_id, source_hash, number, known, budget, *, retain=False):
     payload = retained = None
     page_hash = _digest([source_hash, number, 'unobserved'])
@@ -280,6 +283,7 @@ def _observe_page(page, embedded, source_id, source_hash, number, known, budget,
                            retained, scale, complete, attempts, hints, clearly_sensitive)
 
 
+@timed('pdf_decode',level='source',key_arg=1)
 def observe_pdf(content: bytes, source_file_id: str, *,
                 known_source_classification: str | None = None,
                 known_page_classifications: dict[int, str] | None = None,
@@ -314,6 +318,7 @@ def observe_pdf(content: bytes, source_file_id: str, *,
         for index in range(count):
             if page_numbers is not None and index+1 not in page_numbers:
                 continue
+            select('page',index+1)
             if can_observe is not None and not can_observe():
                 break  # Metadata only; a partial observation grants no AI.
             failure_status, failure_reason = 'extraction_failed', 'embedded_extraction_failed'

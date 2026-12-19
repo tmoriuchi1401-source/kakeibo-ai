@@ -205,6 +205,18 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
                 external_writes='unknown' if apply else 'not_started',
                 retry_hint='reconcile_before_retry' if apply else 'read_retry_candidate')) from None
         raise StateError('source_command_timed_out') from None
+    if source in {'receipts','receipt_confirmation'}:
+        from .receipt_timing import records as timing_records,line as timing_line
+        try:
+            for diagnostic in timing_records(result.stderr):print(timing_line(diagnostic),file=sys.stderr,flush=True)
+        except Exception:pass
+    if source=='receipts':
+        # Forward only validated value-free receipt API metadata. Captured
+        # response bodies, prompts, errors and all other child output stay private.
+        from .gemini_diagnostics import records as api_records,line as api_line
+        try:
+            for diagnostic in api_records(result.stderr):print(api_line(diagnostic),file=sys.stderr,flush=True)
+        except Exception:pass  # Logging cannot change the completed child's outcome.
     if result.returncode != 0:
         if source == 'amazon':
             from .production_run import SourceFailure

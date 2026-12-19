@@ -1,6 +1,7 @@
 """Only the new live-connection boundary is tested; no network or Google writes."""
 from copy import deepcopy
 import json
+from workflow_log_view import business_run
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,9 +44,9 @@ def test_existing_readonly_job_and_inputs_are_unchanged():
     assert "github.ref == 'refs/heads/codex/issue-207-hosted-receipts'" in job['if']
     assert 'github.sha == inputs.expected_sha' in job['if']
     assert all('GEMINI_API_KEY' not in s.get('env',{}) for s in job['steps'])
-    live = next(s['env'] for s in job['steps'] if s.get('run') == 'python -m app.receipt_hosted_e2e')
+    live = next(s['env'] for s in job['steps'] if business_run(s) == 'python -m app.receipt_hosted_e2e')
     assert live['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'] == '${{ secrets.GOOGLE_RECEIPT_E2E_OWNER_TOKEN_JSON }}'
-    assert 'vars.RECEIPT_HOSTED_E2E_REVIEW_BINDING' in live['RECEIPT_HOSTED_REVIEW_BINDING']
+    assert 'secrets.RECEIPT_HOSTED_E2E_REVIEW_BINDING' in live['RECEIPT_HOSTED_REVIEW_BINDING']
     assert 'secrets.GOOGLE_RECEIPT_OWNER_TOKEN_JSON' not in str(job)
     assert 'vars.RECEIPT_HOSTED_REVIEW_BINDING' not in str(job)
 

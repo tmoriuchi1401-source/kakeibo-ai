@@ -16,6 +16,11 @@ on:
         type: boolean
         default: false
 
+      compare_formats:
+        description: Independent synthetic text, PNG/JPEG, local PDF render, rendered image and ordinary PDF controls; no financial capability
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -34,32 +39,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Mask structured credentials before workflow output
-        shell: bash
-        run: |
-          python3 - <<'KAKEIBO_MASK_PY'
-          """Generated inline in workflows so pinned historical checkouts need no file."""
-          import json,os,re
-
-          def leaves(value,key=''):
-              if isinstance(value,dict):
-                  return [s for k,v in value.items()for s in leaves(v,k)]
-              if isinstance(value,list):return [s for v in value for s in leaves(v,key)]
-              public={'model','mode','status','purpose','schema','mime_type','classification','operation'}
-              return [value]if isinstance(value,str)and key not in public else []
-
-          values=[]
-          for name,raw in os.environ.items():
-              if re.search(r'JSON|BINDING|TOKEN|SECRET|PASSWORD|API_KEY|_IDS$',name):
-                  try:values+=leaves(json.loads(raw))
-                  except (ValueError,TypeError):values.append(raw)
-              values+=re.findall(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',raw)
-          tokens={p for v in values for p in (v,*v.splitlines())if len(p)>=4 and p.strip()}
-          for token in sorted(tokens,key=lambda x:(-len(x),x)):
-              # Escape command data, including multiline keys and forged workflow syntax.
-              safe=token.replace('%','%25').replace('\r','%0D').replace('\n','%0A')
-              print('::add-mask::'+safe,flush=True)
-          KAKEIBO_MASK_PY
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -67,32 +46,43 @@ jobs:
       - name: Install fixed diagnostic dependencies
         run: python -m pip install -r requirements.txt
       - name: Install local PDF privacy OCR without production credentials
-        if: inputs.normal_pdf
+        if: inputs.normal_pdf || inputs.compare_formats
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y tesseract-ocr tesseract-ocr-jpn
+      - name: Prepare existing normal OCR for controlled format comparison
+        if: inputs.compare_formats
+        env:
+          KAKEIBO_OCR_MODEL_DIR: /tmp/kakeibo-ocr-models
+        run: |
+          python -m pip install -r requirements-local-ocr.txt
+          python -m app.receipt_local_ocr prepare
       - name: Compare fixed synthetic text and image requests
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PROBE_NORMAL_PAGE: ${{ inputs.normal_page }}
           PROBE_NORMAL_PDF: ${{ inputs.normal_pdf }}
           PROBE_CONNECTIONS: ${{ inputs.compare_connections }}
+          PROBE_COMPARE_FORMATS: ${{ inputs.compare_formats }}
+          KAKEIBO_LOCAL_OCR_ENABLED: ${{ inputs.compare_formats && 'true' || 'false' }}
+          KAKEIBO_OCR_MODEL_DIR: /tmp/kakeibo-ocr-models
         run: |
           python3 - <<'KAKEIBO_MASK_PY'
           """Generated inline in workflows so pinned historical checkouts need no file."""
           import json,os,re
+          SENSITIVE=re.compile(r'email|token|secret|password|private_?key|client_?id|script_?id|deployment_?id|spreadsheet_?id|folder_?id|source_(?:file_)?id|file_?id|api_?key|audit_?key|binding|authorization|cookie|csrf|session|nonce|(?:^|_)(?:sub|subject)(?:$|_)',re.I)
 
           def leaves(value,key=''):
               if isinstance(value,dict):
                   return [s for k,v in value.items()for s in leaves(v,k)]
               if isinstance(value,list):return [s for v in value for s in leaves(v,key)]
               public={'model','mode','status','purpose','schema','mime_type','classification','operation'}
-              return [value]if isinstance(value,str)and key not in public else []
+              return [value]if isinstance(value,str)and key not in public and SENSITIVE.search(key)else []
 
           values=[]
           for name,raw in os.environ.items():
               if re.search(r'JSON|BINDING|TOKEN|SECRET|PASSWORD|API_KEY|_IDS$',name):
-                  try:values+=leaves(json.loads(raw))
+                  try:values+=leaves(json.loads(raw),name)
                   except (ValueError,TypeError):values.append(raw)
               values+=re.findall(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}',raw)
           tokens={p for v in values for p in (v,*v.splitlines())if len(p)>=4 and p.strip()}

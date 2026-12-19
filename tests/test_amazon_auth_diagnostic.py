@@ -1,3 +1,4 @@
+from workflow_log_view import business_run
 import json
 from copy import deepcopy
 from types import SimpleNamespace
@@ -89,8 +90,8 @@ def test_auth_workflow_injects_only_gmail_and_never_runs_the_state_step():
     import yaml
     value=yaml.safe_load((Path(__file__).parents[1]/diagnostic.WORKFLOW).read_text())
     steps=value['jobs']['reconcile']['steps']
-    auth=next(s for s in steps if s.get('run')=='python -B -m app.amazon_auth_diagnostic')
-    state=next(s for s in steps if s.get('run')=='python -B -m app.amazon_pending_recovery')
+    auth=next(s for s in steps if business_run(s)=='python -B -m app.amazon_auth_diagnostic')
+    state=next(s for s in steps if business_run(s)=='python -B -m app.amazon_pending_recovery')
     assert auth['if']=="${{ inputs.mode == 'auth' }}" and state['if']=="${{ inputs.mode != 'auth' }}"
     secrets=[(key,val) for key,val in auth['env'].items() if 'secrets.' in val]
     assert secrets==[('GOOGLE_GMAIL_TOKEN_JSON','${{ secrets.GOOGLE_GMAIL_TOKEN_JSON }}')]

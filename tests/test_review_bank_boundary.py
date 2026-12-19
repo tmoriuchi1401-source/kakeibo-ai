@@ -40,6 +40,13 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
 def without_all_inbox_delta(path, source):
+    if path=='app/production_flow.py':
+        security=json.loads((ROOT/'tests/fixtures/security_log_shared_delta.json').read_text(encoding='utf8'))
+        if source==security['flow_after']:source=security['flow_before']
+        else:
+            # Historical reversals call this again on older fixed sources.
+            # An altered new telemetry block must never enter those reversals.
+            assert 'from .gemini_diagnostics import records as api_records'not in source,'unreviewed diagnostic execution change'
     if path=='.github/workflows/kakeibo-production.yml':
         security=json.loads((ROOT/'tests/fixtures/security_log_shared_delta.json').read_text(encoding='utf8'))
         assert security['base_git_sha']=='6c216d141e531fba25fceaf6d52d0d9784be64b1'

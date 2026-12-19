@@ -4,6 +4,7 @@ Config is a private Drive reference, not a GitHub binding or session dump.
 Scanner has no AI key. Runner uses separate page and posting capabilities.
 """
 from copy import deepcopy
+from .receipt_timing import timed, select, event
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -29,6 +30,7 @@ PROCESS_BUDGET_SECONDS=300
 PROJECTION_BUDGET_SECONDS=600
 
 
+@timed('pdf_decode')
 def page_count(raw):
     from pypdf import PdfReader
     if type(raw) is not bytes or len(raw)>50*1024*1024:raise StateError('pdf_intake_source_size_limit')
@@ -112,6 +114,7 @@ class Context:
             # adopting the historical Cloud Run authentication dependency.
             self.proof=UnavailableProof()
 
+    @timed('source_verification',level='source',key_arg=1)
     def source(self,sid):
         from .google_clients import download_drive_file,read_only_drive_service
         # OCR/AI can take minutes. Freshness checks use a fresh transport
@@ -305,11 +308,14 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     # page must not indefinitely starve other independently eligible pages.
     offset=(int(time())//10800)%len(pending) if pending else 0
     selected=set(pending if window is not None else (pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
-    work=_fair_work(plans,context.store.load(),unified_runtime.owner.store.value,
+    work=_fair_work(plans,(work_state:=context.store.load()),unified_runtime.owner.store.value,
         categories=runner.db.categories(),work_kind=work_kind) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
     raw_cache={};last_source=last_page=None
     for source,scheduled_keys in work:
+        select('source',source['source_id'])
+        if scheduled_keys and len(scheduled_keys)==1:select('page',work_state['pages'][scheduled_keys[0]]['page']['page_number'])
         if monotonic()-started>=PROCESS_BUDGET_SECONDS:
+            event('execution',outcome='deferred',reason='time_start')
             counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
             counts['deferred']=counts.get('deferred',0)+1;continue
         from .receipt_source_identity import pdf_original
@@ -347,15 +353,18 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             # Already saved results may still use their unchanged Unit validator.
         for key in keys:
             record=context.store.load()['pages'][key]
+            select('page',record['page']['page_number'])
             if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
-            if monotonic()-started>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('analysis' if new_analysis else 'write'):
+            if (admission_elapsed:=monotonic()-started)>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('analysis' if new_analysis else 'write'):
+                event('execution',outcome='deferred',reason='time_start'if admission_elapsed>=PROCESS_BUDGET_SECONDS else'admission_blocked')
                 counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                 counts['deferred']=counts.get('deferred',0)+1;continue
-            if (new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
-                    or new_analysis and key not in selected
-                    or new_analysis and window is None and analyzed>=MAX_NEW_PAGE_ANALYSES
-                    or new_analysis and runner.unit_limit is not None and runner.written>=runner.unit_limit):
+            circuit_denied=new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
+            page_denied=new_analysis and (key not in selected or window is None and analyzed>=MAX_NEW_PAGE_ANALYSES)
+            unit_denied=new_analysis and runner.unit_limit is not None and runner.written>=runner.unit_limit
+            if circuit_denied or page_denied or unit_denied:
+                event('execution',outcome='deferred',reason='circuit_open'if circuit_denied else'page_limit'if page_denied else'unit_limit')
                 counts['deferred']=counts.get('deferred',0)+1;continue
             # Native completion/review already tracks saved work. Only a new
             # AI admission advances its round-robin; a later review or circuit
@@ -383,7 +392,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                 continue
             except Exception:counts['failure']+=1;continue
             for uid in context.store.load()['pages'][key]['units']:
-                if monotonic()-started>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('write'):
+                select('unit',uid)
+                if (admission_elapsed:=monotonic()-started)>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('write'):
+                    event('execution',outcome='deferred',reason='time_start'if admission_elapsed>=PROCESS_BUDGET_SECONDS else'admission_blocked')
                     counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                     counts['deferred']=counts.get('deferred',0)+1;continue
                 counts['found']+=1

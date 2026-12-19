@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from .cli import make_receipt_pipeline
+from .receipt_timing import session, select, event
 from .drive_paypay import DrivePayPayPipeline
 from .drive_receipts import is_supported_receipt_mime, normalize_folder_id, process_inbox
 from .google_clients import download_drive_file, read_only_drive_service, read_only_sheets_service
@@ -61,6 +62,7 @@ def source_error_code(error):
     return safe_source_error(error)
 
 
+@session('execution')
 def receipts(settings, *, apply: bool) -> dict:
     from .receipt_execution_diagnostics import mark,failure as receipt_failure
     mark('context')
@@ -221,6 +223,7 @@ def receipts(settings, *, apply: bool) -> dict:
                 work=rotate(approved+multipage,intake_progress(pipeline.owner.store.value)['pdf'],
                             key=lambda s:s['source_id'])
                 for selected in work:
+                    select('source',selected['source_id'])
                     if not pipeline.work_window.can_start('work'):
                         counts['deferred']=counts.get('deferred',0)+1
                         counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+1
