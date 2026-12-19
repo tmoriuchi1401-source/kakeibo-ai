@@ -18,6 +18,7 @@ from .aupay_card_incremental_recovery import (
     CATCHUP_NO_WRITE_RUN, CATCHUP_NO_WRITE_CHECKPOINT, CATCHUP_NO_WRITE_EXECUTION, verify_catchup_no_write_state,
 )
 from . import aupay_card_scheduled_no_write as scheduled_no_write
+from . import aupay_card_december_no_write as december_no_write
 from .aupay_card_reconciliation_diagnostics import exception_summary
 
 WORKFLOW = "aupay-card-incremental-apply.yml"
@@ -88,6 +89,7 @@ def controls(env, head, github, *, expected_checkpoint=None, reconciliation_stat
     require(all(env.get(k) == v for k, v in FLAGS.items()), "production_flags_mismatch")
     require(github.get("git/ref/heads/main")["object"]["sha"] == head, "main_changed")
     current = int(env["GITHUB_RUN_ID"])
+    require(current not in december_no_write.RECORDS, "previous_dispatch_no_retry")
     require(current not in {CATCHUP_NO_WRITE_RUN, scheduled_no_write.RUN,scheduled_no_write.GUARD_RUN,scheduled_no_write.PRE_CREDENTIAL_RUN,
         scheduled_no_write.CORE_EXPENSE_GUARD_RUN}, "previous_dispatch_no_retry")
     run = github.get(f"actions/runs/{current}")
@@ -116,6 +118,7 @@ def history_controls(github, head, *, checkpoint_value, current=None,
     This function grants no reservation, capability or write authority.
     """
     cp = datetime.fromisoformat(checkpoint_value) if checkpoint_value is not None else None
+    require(current not in december_no_write.RECORDS, "previous_dispatch_no_retry")
     # All revisions and all pages. A dispatch after the approved checkpoint
     # consumes that checkpoint even if it failed before credential injection.
     # Completed successes older than a newer checkpoint allow daily reuse. The
@@ -126,6 +129,8 @@ def history_controls(github, head, *, checkpoint_value, current=None,
     catchup_no_write_failure = False
     scheduled_no_write_failure = False
     guard_no_write_failure = False
+    december_failures = set()
+    december_state_verified = False
     proofs = {}
     coverage = {}
     if reconciliation_state is not None:
@@ -173,6 +178,16 @@ def history_controls(github, head, *, checkpoint_value, current=None,
             seen.add(prior["id"])
             if prior["id"] == current:
                 require(prior["head_sha"] == head and prior["run_attempt"] == 1, "run_identity_mismatch")
+                continue
+            if prior['id'] in december_no_write.RECORDS:
+                require(all(prior.get(k) == v for k, v in december_no_write.execution(prior['id']).items()),
+                    'no_write_run_unproven')
+                december_no_write.verify_run(github, prior['id'])
+                require(defer_reconciliation or reconciliation_state is not None, 'no_write_state_required')
+                if reconciliation_state is not None and not december_state_verified:
+                    december_no_write.verify_state(*reconciliation_state, checkpoint_value, github=github, coverage=coverage)
+                    december_state_verified = True
+                december_failures.add(prior['id'])
                 continue
             if prior['id']==scheduled_no_write.CORE_EXPENSE_GUARD_RUN:
                 require(all(prior.get(k)==v for k,v in scheduled_no_write.CORE_EXPENSE_GUARD_EXECUTION.items()),'no_write_run_unproven')
@@ -264,6 +279,8 @@ def history_controls(github, head, *, checkpoint_value, current=None,
             break
         page += 1
     require(current is None or current in seen, "run_inventory_incomplete")
+    if cp is not None and cp >= datetime.fromisoformat(december_no_write.CHECKPOINT):
+        require(december_failures == set(december_no_write.RECORDS), 'no_write_history_missing')
     if scheduled or (cp is not None and cp >= datetime.fromisoformat(RECOVERED_CHECKPOINT)):
         require(recovered_failure, "reconciled_history_missing")
     if cp is not None and cp >= datetime.fromisoformat(NO_WRITE_CHECKPOINT):
