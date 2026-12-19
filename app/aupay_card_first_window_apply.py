@@ -435,6 +435,10 @@ def execute_fixed(*, prepared, db, writer, readback_writer, policy, key_provider
 
 
 def run(env, head, github, *, incremental=False, diagnostics=None):
+    if incremental:
+        from .aupay_card_history_reads import HistoryProofReads
+        if not isinstance(github, HistoryProofReads):
+            github = HistoryProofReads(github)
     started_at = datetime.now(JST).replace(microsecond=0)
     scheduled = incremental and env.get("GITHUB_EVENT_NAME") == "schedule"
     boundary = controls

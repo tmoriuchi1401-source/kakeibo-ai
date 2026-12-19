@@ -117,6 +117,10 @@ def history_controls(github, head, *, checkpoint_value, current=None,
     exclude. Apply always supplies its current identity after live controls.
     This function grants no reservation, capability or write authority.
     """
+    from .aupay_card_history_reads import HistoryProofReads
+    if isinstance(github, HistoryProofReads):
+        github.begin_history_epoch()
+        github.prime_history()
     cp = datetime.fromisoformat(checkpoint_value) if checkpoint_value is not None else None
     require(current not in december_no_write.RECORDS, "previous_dispatch_no_retry")
     # All revisions and all pages. A dispatch after the approved checkpoint
