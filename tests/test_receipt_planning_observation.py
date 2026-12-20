@@ -1,6 +1,7 @@
 """One planning observation is not authority; effect boundaries stay fresh."""
 from copy import deepcopy
 from unittest.mock import Mock
+import pytest
 
 from app import pdf_intake_production as production
 from app.pdf_intake_runner import PageIntake
@@ -52,3 +53,27 @@ def test_unknown_added_after_selection_blocks_ai_and_preserves_other_originals(m
     assert context.store.load()['pages'][other]==injected[0]
     assert context.store.load()['pages'][key]['analysis']=={}
     runner.analyzer_factory.assert_not_called()
+
+
+@pytest.mark.parametrize('elapsed',[100,241])
+def test_retry_becoming_due_after_planning_cannot_use_write_reserve_or_unselected_slot(monkeypatch,elapsed):
+    from app import pdf_analysis_outcomes as outcomes
+    from app.receipt_work_window import WorkWindow
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,first_kind='normal')
+    key,_=units[0]
+    state=context.store.load();state['pages'][key].update(status='observed',analysis={},units={})
+    state['generation']+=1;context.store.save(state)
+    now=[0];due=[False]
+    context.work_window=WorkWindow({'RECEIPT_WORK_WINDOW_START':'0'},clock=lambda:now[0])
+    monkeypatch.setattr(production,'monotonic',lambda:now[0])
+    monkeypatch.setattr(outcomes,'due',lambda *_:due[0])
+    fair=production._fair_work
+    def selection(*args,**kwargs):
+        # Due/cooldown changes between the pending list and the fair selector.
+        due[0]=True;now[0]=elapsed
+        return fair(*args,**kwargs)
+    monkeypatch.setattr(production,'_fair_work',selection)
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert result['written']==2 and len(db.writes)==6
+    assert context.store.load()['pages'][key]['analysis']=={}
+    runner.analyze.assert_not_called()

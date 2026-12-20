@@ -374,15 +374,19 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             record=context.store.load()['pages'][key]
             select_page(record,fallback=key)
             if unknown and (not record['analysis'] or not record['units']):continue
+            # A retry can become due after planning. Fresh unanalysed work must
+            # never inherit the shorter write reserve or an unselected AI slot.
             new_analysis=key in pending
-            if (window is not None and not window.can_start('analysis' if new_analysis else 'write')
+            requires_analysis=new_analysis or (window is not None and not(record['analysis']or record['units'])
+                and (record['page']['automatic_classification']=='normal' or record['authority'].get('single_page_ai')))
+            if (window is not None and not window.can_start('analysis' if requires_analysis else 'write')
                     or window is None and monotonic()-started>=PROCESS_BUDGET_SECONDS):
                 event('execution',outcome='deferred',reason='admission_blocked'if window is not None else'time_start')
                 counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                 counts['deferred']=counts.get('deferred',0)+1;continue
-            circuit_denied=new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
-            page_denied=new_analysis and (key not in selected or window is None and analyzed>=MAX_NEW_PAGE_ANALYSES)
-            unit_denied=new_analysis and runner.unit_limit is not None and runner.written>=runner.unit_limit
+            circuit_denied=requires_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
+            page_denied=requires_analysis and (key not in selected or window is None and analyzed>=MAX_NEW_PAGE_ANALYSES)
+            unit_denied=requires_analysis and runner.unit_limit is not None and runner.written>=runner.unit_limit
             if circuit_denied or page_denied or unit_denied:
                 event('execution',outcome='deferred',reason='circuit_open'if circuit_denied else'page_limit'if page_denied else'unit_limit')
                 counts['deferred']=counts.get('deferred',0)+1;continue

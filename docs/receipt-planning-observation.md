@@ -8,6 +8,10 @@ call. It grants no authority and is not a persistent or cross-request cache.
 Keep the fresh source/page reads, all-source privacy and UNKNOWN checks,
 per-wire permission, durable claims, conditional registry writes, accounting
 validation and exact readback. Candidate ownership and fair cursors are unchanged.
+In the normal all-inbox path, choose the AI/write reserve from the fresh page's
+saved analysis/Units, not its membership in an older pending list. A retry that becomes due after planning
+cannot borrow the shorter write reserve or bypass the selected AI slots; it
+waits for a fresh ordinary selection.
 The tests inject a new UNKNOWN after selection: the actual analyzer must refuse
 that original before creating an AI client, while independent normal originals
 still finish posting and exact readback. A failed financial response still stops
