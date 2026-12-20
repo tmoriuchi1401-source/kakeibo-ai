@@ -256,7 +256,7 @@ def _run_from_environment(env,*,apply):
     """Receipt-confirmation operator branch; no source rerun or financial client."""
     selected=configuration(env)
     from . import receipt_pdf_analysis_recovery as pdf_analysis
-    if type(selected) is dict and selected.get('schema')in {pdf_analysis.SCHEMA,pdf_analysis.ZERO}:
+    if type(selected) is dict and selected.get('schema')in {pdf_analysis.SCHEMA,pdf_analysis.ZERO,pdf_analysis.METADATA_PROGRESS}:
         return pdf_analysis.run_from_environment(env,apply=apply)
     from . import receipt_posted_completion as posted_completion
     if type(selected) is dict and selected.get('schema')in {posted_completion.SCHEMA,posted_completion.DELIVERED,posted_completion.ORDINARY}:
