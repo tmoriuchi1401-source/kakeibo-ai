@@ -7,7 +7,7 @@ from .drive_run_state import StateError
 from .page_receipt_model import PageUnit,PageReceiptExtraction,stable_page
 from dataclasses import dataclass
 from .receipt_plan.authority import eligible,validate_grant
-from .receipt_text_extraction import _extract_receipt_text
+from .receipt_text_extraction import _extract_receipt_text, _one_permission_text
 from .medical_receipt_privacy import classify_receipt_text
 from .receipt_privacy_gate import evaluate_receipt_privacy,require_receipt_ai_permission,ReceiptPrivacyBlocked
 from .receipt_pdf_units import MAX_PAGE_PIXELS,is_pdf
@@ -98,6 +98,7 @@ def fresh_render_proof(page,source_bytes,rendered_number,rendered_count,payload)
     return FreshRenderProof(page.source.source_file_id,page.source.source_content_hash,rendered_count,
         rendered_number,stable_page(page.source,rendered_number),sha256(payload).hexdigest())
 
+@_one_permission_text
 def authorize_payload(page,payload,*,current_page,load_source,load_grant):
     """No caller allow flag. Reload protected authority/source immediately.
 

@@ -74,6 +74,34 @@ def test_unknown_financial_response_stops_before_the_next_original(monkeypatch):
     assert last['intent']is None
 
 
+@pytest.mark.parametrize('elapsed,expected', [(400,2),(660,2),(660.001,0)])
+def test_late_saved_posting_uses_completion_reserve_not_blanket_300_seconds(monkeypatch,elapsed,expected):
+    context,runtime,runner,db,plans,units,_=many(monkeypatch)
+    monkeypatch.setattr(production,'monotonic',lambda:elapsed)
+    context.work_window=WorkWindow({'RECEIPT_WORK_WINDOW_START':'0'},clock=lambda:elapsed)
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert result['written']==expected and len(db.writes)==3*expected
+    assert all(context.store.load()['pages'][k]['units'][u]['readback']for k,u in units[1:])is bool(expected)
+    runner.analyze.assert_not_called()
+
+
+def test_started_late_write_completes_readback_before_deferring_next_original(monkeypatch):
+    context,runtime,runner,db,plans,units,_=many(monkeypatch)
+    now=[659]
+    monkeypatch.setattr(production,'monotonic',lambda:now[0])
+    context.work_window=WorkWindow({'RECEIPT_WORK_WINDOW_START':'0'},clock=lambda:now[0])
+    append=db.append_raw
+    def slow(title,rows):
+        append(title,rows)
+        now[0]=841  # Admission is not cancellation or permission to abandon intent.
+    db.append_raw=slow
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    assert result['written']==1 and len(db.writes)==3
+    first=context.store.load()['pages'][units[1][0]]['units'][units[1][1]]
+    assert first['intent']['status']=='complete' and first['readback']
+    assert context.store.load()['pages'][units[2][0]]['units'][units[2][1]]['intent']is None
+
+
 def test_all_originals_finish_accounting_before_any_exception_projection(monkeypatch):
     from app.receipt_hosted import HostedReceiptPipeline
     context,runtime,runner,db,plans,units,projection=many(monkeypatch)
@@ -198,7 +226,7 @@ def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(m
     ai_writes_seen=[]
     def unavailable(*_a,**_k):
         ai_writes_seen.append(len(db.writes))
-        now[0]=400 if exhausted else 100
+        now[0]=661 if exhausted else 100
         return dict(status='analysis_failed',units=0,hold_counts=dict(pdf_api_503=1))
     runner.analyze=Mock(side_effect=unavailable)
     runtime.process_pending=Mock(return_value=0)
@@ -208,7 +236,7 @@ def test_regular_source_posts_saved_originals_before_new_ai_can_consume_budget(m
     native=[dict(source_id='aaa-new-image',mime_type='image/png')] if native_first else []
     def process_native(*_a,**_kw):
         ai_writes_seen.append(len(db.writes))
-        now[0]=400 if exhausted else 100
+        now[0]=661 if exhausted else 100
     monkeypatch.setattr(source,'process_inbox',process_native)
     monkeypatch.setattr(source,'SheetsDB',lambda *_a,**_kw:db)
     monkeypatch.setattr(source,'make_receipt_pipeline',lambda *_a:SimpleNamespace())

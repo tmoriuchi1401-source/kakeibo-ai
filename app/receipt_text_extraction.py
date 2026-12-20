@@ -7,13 +7,18 @@ import math
 import threading
 from collections.abc import Mapping
 from contextlib import contextmanager, redirect_stderr
+from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import wraps
+from hashlib import sha256
 from io import BytesIO, StringIO
 from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from .medical_receipt_privacy import _StructuredOcrToken
+from .receipt_timing import timed
 
 
 ExtractionStatus = Literal[
@@ -34,6 +39,25 @@ _IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/jpg", "image/he
 _PYPDF_EXTRACTION_LOCK = threading.Lock()
 _MAX_PDF_OCR_PAGES = 3
 _PDF_OCR_RENDER_SCALE = 3
+_PERMISSION_TEXT = ContextVar('receipt_permission_text', default=None)
+
+
+def _one_permission_text(function):
+    """Reuse complete local PNG extraction only inside one wire permission.
+
+    Every permission (including an independent reading or retry) starts fresh.
+    This carries no classification, authority, source proof or persistent data.
+    """
+    @wraps(function)
+    def run(*args, **kwargs):
+        cache = {}
+        token = _PERMISSION_TEXT.set(cache)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            cache.clear()
+            _PERMISSION_TEXT.reset(token)
+    return run
 
 
 class _PdfRenderFailed(Exception):
@@ -256,12 +280,14 @@ def _extract_pdf_ocr_text(content: bytes) -> str:
         _close_if_possible(document)
 
 
+@timed('local_ocr')
 def _run_image_ocr(image) -> str:
     import pytesseract
 
     return pytesseract.image_to_string(image, lang="jpn+eng", config="--psm 6")
 
 
+@timed('local_ocr')
 def _run_image_ocr_tokens(image, page: int) -> tuple[_StructuredOcrToken, ...]:
     """Return transient local OCR geometry without exposing it from this module."""
     import pytesseract
@@ -330,6 +356,26 @@ def _normalized_image(content: bytes, mime_type: str | None = None):
 
 
 def _extract_receipt_text(content: bytes | None, mime_type: str | None) -> _ReceiptTextExtraction:
+    cache = _PERMISSION_TEXT.get()
+    # Exact immutable bytes and MIME only. Never cache failure/incomplete OCR,
+    # other media, or anything beyond this one immediate permission boundary.
+    if cache is None or type(content) is not bytes or (mime_type or '').strip().lower() != 'image/png':
+        return _extract_receipt_text_uncached(content, mime_type)
+    key = (sha256(content).digest(), 'image/png')
+    if key in cache:
+        return deepcopy(cache[key])
+    result = _extract_receipt_text_uncached(content, mime_type)
+    cache.clear()  # At most one page's bounded private observation.
+    if (type(result) is _ReceiptTextExtraction and result.status == 'extracted'
+            and result.method == 'image_ocr' and result.observation_complete
+            and result.text_present and result.structured_tokens):
+        # Remove the mutable _OcrText subtype; frozen tokens are copied too.
+        cache[key] = _ReceiptTextExtraction(result.status, result.method, str(result.text),
+                                             deepcopy(result.structured_tokens), True)
+    return result
+
+
+def _extract_receipt_text_uncached(content: bytes | None, mime_type: str | None) -> _ReceiptTextExtraction:
     """Extract only for immediate in-process classification; never log document data."""
 
     if not content:

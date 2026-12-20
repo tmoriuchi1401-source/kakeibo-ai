@@ -88,6 +88,7 @@ def open_ownership_registry(env,settings):
 class Context:
     def __init__(self,env,settings,db,*,writable,remote_proof=True):
         self.process_started=monotonic()
+        self._source_observation=None
         self.env=env
         self.work_window=None
         if env.get('RECEIPT_INTAKE_LIMIT')=='all':
@@ -121,14 +122,23 @@ class Context:
         # rather than a connection left idle during local processing.
         reader=read_only_drive_service()
         fields='id,mimeType,parents,version,trashed,size'
+        cached=getattr(self,'_source_observation',None)
+        self._source_observation=None
         before=reader.files().get(fileId=sid,fields=fields).execute(num_retries=0)
         if (before.get('id')!=sid or before.get('mimeType')!='application/pdf' or before.get('trashed')
                 or before.get('parents') not in ([self.config['registry']['inbox_id']],[self.config['registry']['processed_id']])):
             raise StateError('pdf_intake_source_location_changed')
         if not 0<int(before.get('size',0))<=50*1024*1024:raise StateError('pdf_intake_source_size_limit')
-        raw=download_drive_file(sid,reader)
-        if len(raw)>50*1024*1024 or reader.files().get(fileId=sid,fields=fields).execute(num_retries=0)!=before:
+        # Drive's monotonic version reflects every server-side change. Reuse
+        # only one immutable original at an exact version/metadata identity;
+        # both fresh metadata reads remain mandatory on every permission/retry.
+        version=before.get('version')
+        reusable=type(version)is str and version.isascii() and version.isdecimal() and int(version)>0
+        raw=cached[1]if reusable and cached is not None and cached[0]==before else download_drive_file(sid,reader)
+        if (type(raw)is not bytes or len(raw)!=int(before['size']) or len(raw)>50*1024*1024
+                or reader.files().get(fileId=sid,fields=fields).execute(num_retries=0)!=before):
             raise StateError('pdf_intake_source_changed')
+        if reusable:self._source_observation=(deepcopy(before),raw)
         return raw
 
     def runner(self,settings):
@@ -233,6 +243,10 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         # No AI, registry, financial or review write was reached. Native state
         # stays resumable; ordinary completion releases only this parent attempt.
         return dict(deferred=len(plans),pdf_drive_read_deferred=1)
+    finally:
+        # Deferred projections may retain Context until the end of the run;
+        # they must not retain one PDF per original alongside those handles.
+        context._source_observation=None
 
 
 def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
@@ -314,8 +328,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     for source,scheduled_keys in work:
         select_from('source',source,'source_id')
         if scheduled_keys and len(scheduled_keys)==1:select_page_at(work_state,scheduled_keys[0])
-        if monotonic()-started>=PROCESS_BUDGET_SECONDS:
-            event('execution',outcome='deferred',reason='time_start')
+        if (window is not None and not window.can_start('work')
+                or window is None and monotonic()-started>=PROCESS_BUDGET_SECONDS):
+            event('execution',outcome='deferred',reason='admission_blocked'if window is not None else'time_start')
             counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
             counts['deferred']=counts.get('deferred',0)+1;continue
         from .receipt_source_identity import pdf_original
@@ -356,8 +371,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             select_page(record,fallback=key)
             if unknown and (not record['analysis'] or not record['units']):continue
             new_analysis=key in pending
-            if (admission_elapsed:=monotonic()-started)>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('analysis' if new_analysis else 'write'):
-                event('execution',outcome='deferred',reason='time_start'if admission_elapsed>=PROCESS_BUDGET_SECONDS else'admission_blocked')
+            if (window is not None and not window.can_start('analysis' if new_analysis else 'write')
+                    or window is None and monotonic()-started>=PROCESS_BUDGET_SECONDS):
+                event('execution',outcome='deferred',reason='admission_blocked'if window is not None else'time_start')
                 counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                 counts['deferred']=counts.get('deferred',0)+1;continue
             circuit_denied=new_analysis and circuit_open(context.store.load()['pages'].values(),int(time()))
@@ -393,8 +409,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             except Exception:counts['failure']+=1;continue
             for uid in context.store.load()['pages'][key]['units']:
                 select('unit',uid)
-                if (admission_elapsed:=monotonic()-started)>=PROCESS_BUDGET_SECONDS or window is not None and not window.can_start('write'):
-                    event('execution',outcome='deferred',reason='time_start'if admission_elapsed>=PROCESS_BUDGET_SECONDS else'admission_blocked')
+                if (window is not None and not window.can_start('write')
+                        or window is None and monotonic()-started>=PROCESS_BUDGET_SECONDS):
+                    event('execution',outcome='deferred',reason='admission_blocked'if window is not None else'time_start')
                     counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                     counts['deferred']=counts.get('deferred',0)+1;continue
                 counts['found']+=1

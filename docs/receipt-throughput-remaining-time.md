@@ -1,0 +1,47 @@
+# Receipt admission and short-lived observation reuse
+
+Normal all-inbox runs retain the existing 900/930-second child/source limits,
+shared production lock, saved cursor, privacy gates and durable intents. Admission
+uses the shared start time, an 840-second completion boundary and the existing
+Sheets attempt ceiling. Preparation still stops starting at 120 seconds. New AI
+keeps its 600-second reserve for the existing independent readings/retries;
+saved posting/work needs 180 seconds, and exception projection needs 120 seconds.
+The legacy one-to-three-file path keeps its 300-second processing boundary.
+An admitted operation always completes its existing intent/readback protocol;
+admission is never cancellation, write authority or UNKNOWN recovery.
+
+Each page AI wire permission creates a private, one-entry PNG text-extraction
+scope. Its complete successful extraction can serve repeated local gates for
+the exact immutable bytes/MIME within that permission only. Classification,
+provenance, source, current page and grants are still checked. Independent AI
+readings and retries create fresh scopes. Failed/incomplete extraction is never
+cached; exception exit clears all private observations. No OCR text enters logs.
+The ordinary Tesseract text/token calls now emit value-free `local_ocr` timings,
+covering calls that previously lacked that instrumentation.
+
+The PDF Context retains at most one original during its processing call. Fresh
+metadata reads bracket every source observation. Downloaded immutable bytes can
+be reused only when a positive Drive version and all selected metadata match;
+missing/changed version, metadata, location or a failed observation invalidates
+the cache. Processing exit clears it even if a deferred projection retains the
+Context. Drive documents version as monotonic for every server-side change:
+https://developers.google.com/workspace/drive/api/reference/rest/v3/files
+Registry/Root state, ACL, authority, accounting and financial readbacks are not
+cached by this change.
+
+The pre-change ordinary run at the PR312 main took 348.581 source seconds,
+saved one page analysis and three new page observations, and posted/linked zero
+transactions; independent seven-table reconstruction accepted zero accounting
+delta and no new AI UNKNOWN. It recorded 388 logical `drive_read` downloads,
+15 logical `sheets_read` calls and two Gemini wire attempts. There were three
+PDF time deferrals and 13 receipt-budget deferrals (overlapping counters).
+Existing Tesseract OCR was not instrumented, so its baseline count is unknown.
+Download/logical-read counts are not a total wire-API count. Comparisons must
+retain those distinctions and account for different originals/workloads.
+
+Regression coverage includes late saved posting and reserve exhaustion,
+in-flight exact readback, financial UNKNOWN stopping later originals, replay
+zero writes, fair successors, privacy failure/medical/payroll/provenance,
+permission-scope resets and source version/race/cache-lifetime checks. Fixture
+permission tests reduce three complete extraction requests to one per permission
+while each independent reading still reloads source and current authority.

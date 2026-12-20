@@ -73,9 +73,10 @@ def test_existing_unknown_source_isolation_with_and_without_observation(monkeypa
 
 @pytest.mark.parametrize('kind,elapsed,attempts',[
     ('prepare',119,0),('prepare',120,0),('analysis',239,0),('analysis',240,0),
-    ('work',299,0),('write',300,0),('projection',599,0),('projection',600,0),
+    ('work',299,0),('write',300,0),('write',660,0),('write',661,0),
+    ('projection',720,0),('projection',721,0),
     ('analysis',10,219),('analysis',10,220),('analysis',300,220)])
-def test_admission_observation_preserves_exact_existing_predicate(kind,elapsed,attempts):
+def test_admission_observation_preserves_stage_remaining_time_predicate(kind,elapsed,attempts):
     reads=[]
     db=SimpleNamespace(sheet_read_metrics=lambda:reads.append(1)or{'attempts':attempts})
     observer,token,rows=active()
@@ -83,8 +84,8 @@ def test_admission_observation_preserves_exact_existing_predicate(kind,elapsed,a
     clock=lambda:calls.append(1)or elapsed
     window=WorkWindow({'RECEIPT_WORK_WINDOW_START':'0'},clock=clock,db=db)
     try:
-        limit={'prepare':120,'analysis':300,'work':300,'write':300,'projection':600}[kind]
-        reserve=600 if kind=='analysis'else 120 if kind in ('write','projection')else 0
+        limit=120 if kind=='prepare'else 840
+        reserve={'prepare':0,'analysis':600,'work':180,'write':180,'projection':120}[kind]
         expected=elapsed<limit and 840-elapsed>=reserve and attempts<220
         assert window.can_start(kind)is expected
         assert len(calls)==2 and len(reads)==1
