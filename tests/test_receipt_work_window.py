@@ -47,7 +47,14 @@ def test_time_and_api_admission_leave_started_operations_to_existing_readback():
     metrics['attempts']=220
     assert not window.can_start('write')
     metrics['attempts']=0;now[0]=301
-    assert not window.can_start('write') and window.can_start('projection')
+    assert window.can_start('write') and window.can_start('projection')
+    now[0]=660
+    assert window.can_start('write')
+    now[0]=660.001
+    assert not window.can_start('write') and not window.can_start('work')
+    assert window.can_start('projection')
+    now[0]=720.001
+    assert not window.can_start('projection')
     assert not hasattr(window,'write') and not hasattr(window,'cancel')
 
 

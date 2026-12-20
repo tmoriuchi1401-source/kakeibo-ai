@@ -13,9 +13,10 @@ from .drive_run_state import StateError
 START_ENV = 'RECEIPT_WORK_WINDOW_START'
 PROGRESS = 'receipt_intake_progress_v1'
 PREPARE_SECONDS = 120
-WORK_SECONDS = 300
 FINISH_SECONDS = 840  # Inside the existing 900/930-second child/source limits.
 SHEET_READ_LIMIT = 240
+STAGE_RESERVE_SECONDS = {'prepare': 0, 'work': 180, 'analysis': 600,
+                         'write': 180, 'projection': 120}
 
 
 class WorkWindow:
@@ -32,28 +33,26 @@ class WorkWindow:
 
     def can_start(self, kind='work'):
         elapsed = self.clock()-self.started
-        limits = {'prepare': PREPARE_SECONDS, 'work': WORK_SECONDS,
-                  'analysis': WORK_SECONDS, 'write': WORK_SECONDS,
-                  'projection': 600}
-        if kind not in limits:
+        if kind not in STAGE_RESERVE_SECONDS:
             raise ValueError('receipt_work_kind_invalid')
         # Two independent reads, each with the existing finite 3x90s retry,
         # plus local completion/readback room. Never shrink an in-flight call.
-        reserve = 600 if kind == 'analysis' else 120 if kind in {'write','projection'} else 0
+        reserve = STAGE_RESERVE_SECONDS[kind]
+        start_limit = PREPARE_SECONDS if kind == 'prepare' else FINISH_SECONDS
         metrics = getattr(self.db, 'sheet_read_metrics', lambda: {})()
-        allowed = (elapsed < limits[kind] and FINISH_SECONDS-elapsed >= reserve
+        allowed = (elapsed < start_limit and FINISH_SECONDS-elapsed >= reserve
                    and metrics.get('attempts', 0) < SHEET_READ_LIMIT-20)
         # Observation only: preserve the exact admission predicate and do not
         # consult a second clock, consume API budget, or interrupt started work.
         try:
             from .receipt_timing import event
-            time_blocked=elapsed >= limits[kind]
+            time_blocked=elapsed >= start_limit
             finish_blocked=FINISH_SECONDS-elapsed < reserve
             sheets_blocked=metrics.get('attempts',0) >= SHEET_READ_LIMIT-20
             event('preparation'if kind=='prepare'else'execution',event_type='admission',
                 outcome='allowed'if allowed else'deferred',budget_kind=kind,
                 reason='time_start'if time_blocked else'finish_reserve'if finish_blocked else'sheet_attempts'if sheets_blocked else'none',
-                since_start_ms=max(0,int(elapsed*1000)),start_limit_ms=limits[kind]*1000,reserve_ms=reserve*1000,
+                since_start_ms=max(0,int(elapsed*1000)),start_limit_ms=start_limit*1000,reserve_ms=reserve*1000,
                 sheet_attempts=metrics.get('attempts',0),time_start_blocked=int(time_blocked),
                 finish_reserve_blocked=int(finish_blocked),sheet_attempts_blocked=int(sheets_blocked))
         except Exception:pass
