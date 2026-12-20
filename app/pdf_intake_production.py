@@ -332,7 +332,15 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     for source,scheduled_keys in work:
         select_from('source',source,'source_id')
         if scheduled_keys and len(scheduled_keys)==1:select_page_at(work_state,scheduled_keys[0])
-        if (window is not None and not window.can_start('work')
+        # Selection may defer without source/registry IO. It grants no work:
+        # execution below still rereads the page and checks its actual budget.
+        admission_kind='work'
+        if window is not None and scheduled_keys and len(scheduled_keys)==1:
+            planned=work_state['pages'][scheduled_keys[0]]
+            if planned['analysis']or planned['units']:admission_kind='write'
+            elif planned['page']['automatic_classification']=='normal' or planned['authority'].get('single_page_ai'):
+                admission_kind='analysis'
+        if (window is not None and not window.can_start(admission_kind)
                 or window is None and monotonic()-started>=PROCESS_BUDGET_SECONDS):
             event('execution',outcome='deferred',reason='admission_blocked'if window is not None else'time_start')
             counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1

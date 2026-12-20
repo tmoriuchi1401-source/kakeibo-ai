@@ -77,3 +77,21 @@ def test_retry_becoming_due_after_planning_cannot_use_write_reserve_or_unselecte
     assert result['written']==2 and len(db.writes)==6
     assert context.store.load()['pages'][key]['analysis']=={}
     runner.analyze.assert_not_called()
+
+
+def test_expired_ai_admission_defers_before_original_or_repeated_registry_reads(monkeypatch):
+    from app.receipt_work_window import WorkWindow
+    context,runtime,runner,db,plans,units,_=many(monkeypatch,first_kind='normal')
+    key,_=units[0];state=context.store.load()
+    state['pages'][key].update(status='observed',analysis={},units={})
+    state['generation']+=1;context.store.save(state)
+    before=deepcopy(context.store.load())
+    reads=Mock(wraps=context.store.io.read_versioned);context.store.io.read_versioned=reads
+    context.source=Mock(side_effect=AssertionError('No IO for time-deferred fresh work'))
+    context.work_window=WorkWindow({'RECEIPT_WORK_WINDOW_START':'0'},clock=lambda:241)
+    monkeypatch.setattr(production,'monotonic',lambda:241)
+    result=production.process(context,None,plans[:1],apply=True,financial_write=True,unified_runtime=runtime)
+    assert result['deferred']==result['pdf_budget_deferred']==1
+    assert reads.call_count==1
+    context.source.assert_not_called();runner.analyze.assert_not_called()
+    assert context.store.load()==before and not db.writes
