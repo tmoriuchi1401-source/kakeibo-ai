@@ -32,11 +32,12 @@ cached by this change.
 The pre-change ordinary run at the PR312 main took 348.581 source seconds,
 saved one page analysis and three new page observations, and posted/linked zero
 transactions; independent seven-table reconstruction accepted zero accounting
-delta and no new AI UNKNOWN. It recorded 388 logical `drive_read` downloads,
+delta and no new AI UNKNOWN. It recorded 388 `drive_read` observations,
 15 logical `sheets_read` calls and two Gemini wire attempts. There were three
 PDF time deferrals and 13 receipt-budget deferrals (overlapping counters).
 Existing Tesseract OCR was not instrumented, so its baseline count is unknown.
-Download/logical-read counts are not a total wire-API count. Comparisons must
+`drive_read` includes metadata/media/registry GET wrappers and original download
+calls. It is not a download count or a total wire-API count. Comparisons must
 retain those distinctions and account for different originals/workloads.
 
 Regression coverage includes late saved posting and reserve exhaustion,
