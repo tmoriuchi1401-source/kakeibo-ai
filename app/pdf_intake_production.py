@@ -284,6 +284,21 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     return work
 
 
+def _unchanged_saved_hold(context,runner,key,uid,unit):
+    """A current validation can defer work; it never grants posting authority."""
+    candidate=unit['candidate']
+    if (unit['intent']is not None or unit['readback']is not None or unit['posting_authority']is not None
+            or candidate.get('ui_projected')or candidate.get('posting')or candidate.get('confirmation_journal')):
+        return None
+    from .receipt_item_review import evaluate,fields
+    validation=evaluate(candidate['record'],fields(candidate['record']),runner.db.categories())
+    if validation['status'] not in {'needs_review','needs_human_completion'}:return None
+    # Do not turn a planning observation into an effect or miss a new intent.
+    # A changed Unit falls through to the unchanged fresh financial safeguards.
+    if context.store.load()['pages'][key]['units'][uid]!=unit:return None
+    return dict(status=validation['status'],write=0)
+
+
 def _process(context,settings,plans,*,apply,financial_write,unified_runtime,before_effect,work_kind='all'):
     started=getattr(context,'process_started',monotonic())
     window=getattr(context,'work_window',None)
@@ -448,6 +463,13 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         if outcome.get('status')=='posting_authority_required' and apply and financial_write:
                             prepared=runner.prepare_manual(key,uid,snapshot)
                             if prepared['status']=='awaiting_authenticated_confirmation':projection.confirmation_link(key,uid)
+                    elif (window is not None and unified_runtime is not None and financial_write
+                            and record['page']['automatic_classification']=='normal'
+                            and (hold:=_unchanged_saved_hold(context,runner,key,uid,unit))is not None):
+                        # Neither existing-purchase linking nor normal posting
+                        # can accept this unchanged incomplete candidate. Keep
+                        # the existing fresh exception projection below.
+                        outcome=hold
                     else:
                         if unified_runtime is not None and financial_write:
                             def execution_guard():
