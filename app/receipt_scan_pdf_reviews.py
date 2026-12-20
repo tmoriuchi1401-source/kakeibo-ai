@@ -12,7 +12,7 @@ def require(value):
 
 
 class UnifiedPDFProjection:
-    def __init__(self,runtime,context,plans,*,case_pacer=None,deadline=float('inf'),clock=monotonic,before_stage=None):
+    def __init__(self,runtime,context,plans,*,case_pacer=None,deadline=float('inf'),clock=monotonic,before_stage=None,admit=None):
         from .receipt_hosted import HostedReceiptPipeline
         from .receipt_hosted_writer import NativeReceiptWriter,ProductionReceiptAuthority
         from .receipt_purpose_owner import NativePurposeServices
@@ -34,12 +34,20 @@ class UnifiedPDFProjection:
             and service.config['owner_digest']==digest(runtime.owner.store.value['manifest']['owner_email']))
         require(type(plans) is list and len(plans)>=1 and (getattr(context,'work_window',None) is not None or len(plans)<=3)
             and len({s['source_id'] for s in plans})==len(plans))
+        require(admit is None or callable(admit))
         self.runtime,self.context,self.service,self.plans=runtime,context,service,plans
         self.targets=set();self.case_pacer=case_pacer;self.deferred=0;self.legacy_held=0
         self.deadline=deadline
         self.clock=clock
         self.budget_deferred=0
         self.before_stage=before_stage
+        self.admit=admit
+
+    def _can_start(self):
+        # Admission only defers new work. A started native intake must retain
+        # its existing claim/finish/readback even if time or quota runs out.
+        return (self.clock()+120<self.deadline
+                and (self.admit is None or self.admit() is True))
 
     def pending(self,key):
         from .pdf_intake_registry import TERMINAL
@@ -63,7 +71,7 @@ class UnifiedPDFProjection:
         require(native==self.context.store.load())
         seen=set();targets=sorted(self.targets);self.budget_deferred=0
         for index,(kind,key) in enumerate(targets):
-            if self.clock()+120>=self.deadline:
+            if not self._can_start():
                 self.budget_deferred+=len(targets)-index;break
             if getattr(self,'skip_owned',False) and any(r.get('kind')==kind
                     and r.get('native_ref',{}).get('namespace')=='pdf_registry'
@@ -111,10 +119,10 @@ class UnifiedPDFProjection:
         for index,entry in enumerate(entries[:STAGE_LIMIT]):
             # Leave room for the current intake and exact readback. Do not
             # begin a new request merely to meet this run's projection count.
-            if self.clock()+120>=self.deadline:
+            if not self._can_start():
                 self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
             if index and self.case_pacer is not None:self.case_pacer()
-            if self.clock()+120>=self.deadline:
+            if not self._can_start():
                 self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
             if self.before_stage is not None:self.before_stage()
             stage(runtime,entry,ordinary_question=True)

@@ -314,8 +314,11 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             raise StateError('receipt_scan_pdf_review_changed')
         from .receipt_scan_pdf_reviews import UnifiedPDFProjection
         from .sheets import SheetsReadPacer
+        from .receipt_work_window import FINISH_SECONDS
         projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61),
-                                        deadline=started+PROJECTION_BUDGET_SECONDS,clock=monotonic,before_stage=before_effect)
+                                        deadline=window.started+FINISH_SECONDS if window is not None else started+PROJECTION_BUDGET_SECONDS,
+                                        clock=monotonic,before_stage=before_effect,
+                                        admit=(lambda:window.can_start('projection')) if window is not None else None)
         projection.skip_owned=window is not None
     else:projection=Projection(context)
     runner=context.runner(settings)
