@@ -106,3 +106,16 @@ def test_no_resealed_packet_hides_unrelated_changes_or_privacy_and_unknown_fence
     # Root/UI/registry evidence. These are not permission to edit the data.
     record['native_logical_sha256']=digest(root)
     with pytest.raises((StateError,KeyError,ValueError)):verify(k,fault=='groups')
+
+
+@pytest.mark.parametrize('owner',['native_records','manifest','hosted_history'])
+def test_existing_whole_original_history_cannot_be_adopted_as_a_new_PDF_intake(monkeypatch,owner):
+    k=fixture(monkeypatch);root=k['root'];entry=k['entry'];source=entry['source'];sid=source['source_id']
+    if owner=='native_records':root['records'][sid]=dict(synthetic='already owned')
+    if owner=='manifest':root['manifest']['sources'].append(dict(source=deepcopy(source)))
+    if owner=='hosted_history':root['receipt_hosted_v1']['records']['synthetic-existing-owner']=dict(source=deepcopy(source))
+    # Model a real preexisting owner, rather than relying on an unrelated Root
+    # digest mismatch. Normal intake and the operator must both reject it.
+    original=deepcopy(root);original['receipt_hosted_v1']['requests'].pop(entry['request_id'])
+    k['record'].update(native_logical_sha256=digest(root),before_native_logical_sha256=digest(original))
+    with pytest.raises(StateError):verify(k,False)

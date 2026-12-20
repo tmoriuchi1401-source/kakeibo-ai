@@ -102,6 +102,10 @@ def verify(root,registry,book,grid,catalog,record,*,delivered):
         source=observed['source']if entry['kind']=='pdf_structure'else observed['page']['source']
         require(source['source_file_id']==entry['source']['source_id'] and source['source_content_hash']==entry['source']['sha256']
             and identity.lookup(root,entry['source'])is not None)
+        historical=[v.get('source',v)for v in root['manifest'].get('sources',[])]
+        historical += [v.get('source',{})for v in root['receipt_hosted_v1']['records'].values()]
+        require(source['source_file_id']not in root.get('records',{})and not any(
+            old.get('source_id')==source['source_file_id']or old.get('sha256')==source['source_content_hash']for old in historical))
         sources.add(source['source_file_id'])
         if entry['kind']=='pdf_accounting':
             unit=registry['pages'][observed['page_key']]['units'][observed['unit_id']]

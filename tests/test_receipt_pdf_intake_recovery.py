@@ -161,6 +161,21 @@ def test_new_operator_diagnostic_keeps_only_allowlisted_site_and_class():
     assert set(diagnostic)=={'phase','exception_class','site'}
 
 
+def test_existing_kind_and_inbox_answers_are_passive_and_preserved():
+    from app.receipt_intake_application import KEY as KIND,SCHEMA as KIND_SCHEMA
+    from app.receipt_inbox_confirmation import KEY as INBOX,SCHEMA as INBOX_SCHEMA
+    info={KIND:dict(schema=KIND_SCHEMA,approval_reference='Synthetic existing owner answer'),
+        INBOX:dict(schema=INBOX_SCHEMA,reference='Synthetic prior frozen inbox',folder_id='synthetic-inbox-0123',
+            sources={'synthetic-source-0123':dict(version='1',sha256='a'*64,size=1,mime_type='application/pdf',page_hashes=['b'*64],intake=None)}),
+        'review_shared_sources':dict(synthetic='existing pointer')}
+    before=deepcopy(info);r.passive_configuration(info);assert info==before
+
+
+@pytest.mark.parametrize('mode',['review_only_plan','review_pdf_posting','review_manual_posting','review_column_cutover','review_source_binding_installation'])
+def test_competing_operator_configuration_is_never_a_permission(mode):
+    with pytest.raises(StateError):r.passive_configuration({mode:{}})
+
+
 @pytest.mark.parametrize('fault',['guard','observation'])
 def test_late_denial_keeps_started_request_and_parent_without_UI_delivery(monkeypatch,fault):
     k,_,_=fixture(monkeypatch);native=k['native'];transport=native.transport;raw=k['parent'].read();nw=transport.writes

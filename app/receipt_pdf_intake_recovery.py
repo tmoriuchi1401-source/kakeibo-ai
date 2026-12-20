@@ -27,6 +27,14 @@ def require(value):
     if not value:raise StateError('receipt_pdf_intake_reconciliation_changed')
 
 
+def passive_configuration(info):
+    from .receipt_intake_application import KEY as KIND,checked_config
+    from .receipt_inbox_confirmation import KEY as INBOX,checked as checked_inbox
+    require(type(info)is dict and not any(k.startswith('review_')and k not in {'review_shared_sources',KIND,INBOX}for k in info))
+    if KIND in info:checked_config(info[KIND])
+    if INBOX in info:checked_inbox(info[INBOX])
+
+
 def checked(record):
     hashes={'parent_sha256','native_sha256','native_logical_sha256','before_native_logical_sha256',
         'manifest_digest','before_registry_sha256','before_ui_sha256','failure_evidence_sha256','evidence_reference',*OBS}
@@ -203,7 +211,7 @@ def run_from_environment(env,*,apply):
     record=checked(configuration(env))
     require(env.get('MANUAL_SCOPE')=='receipt_confirmation'and env.get('MANUAL_MODE')==('apply'if apply else'preview'))
     info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])
-    require(not any(k.startswith('review_')and k!='review_shared_sources'for k in info))
+    passive_configuration(info)
     completion=info.get('receipt_parent_reconciliation_completion')
     github=GitHub(env);guard=lambda:execution_guard(env,record,github,failed_event=record['failed_event']);guard()
     settings,native,_,_=open_context(env,False)
