@@ -308,9 +308,13 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     analyzed=0
     if window is None and len(plans)>MAX_FILES:raise StateError('pdf_intake_file_limit')
     sources={p['source_id'] for p in plans}
-    held_sources={r['page']['source']['source_file_id'] for r in context.store.load()['pages'].values()if r['status']=='analysis_started'}
+    # One observation for selection only. Every actual page admission, durable
+    # claim, wire permission, posting and readback still reloads its native state.
+    # A selection snapshot cannot authorize work or reset an UNKNOWN fence.
+    work_state=context.store.load()
+    held_sources={r['page']['source']['source_file_id'] for r in work_state['pages'].values()if r['status']=='analysis_started'}
     from .pdf_analysis_outcomes import due,circuit_open
-    pending=[key for key,r in context.store.load()['pages'].items()
+    pending=[key for key,r in work_state['pages'].items()
              if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
              and (window is None or not r['units'])
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
@@ -322,7 +326,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     # page must not indefinitely starve other independently eligible pages.
     offset=(int(time())//10800)%len(pending) if pending else 0
     selected=set(pending if window is not None else (pending[offset:]+pending[:offset])[:MAX_NEW_PAGE_ANALYSES])
-    work=_fair_work(plans,(work_state:=context.store.load()),unified_runtime.owner.store.value,
+    work=_fair_work(plans,work_state,unified_runtime.owner.store.value,
         categories=runner.db.categories(),work_kind=work_kind) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
     raw_cache={};last_source=last_page=None
     for source,scheduled_keys in work:
