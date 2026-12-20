@@ -125,6 +125,7 @@ class UnifiedPDFProjection:
             if not self._can_start():
                 self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
             if self.before_stage is not None:self.before_stage()
-            stage(runtime,entry,ordinary_question=True)
+            if stage(runtime,entry,ordinary_question=True,admit=self._can_start) is None:
+                self.budget_deferred+=len(entries[:STAGE_LIMIT])-written;break
             written+=1;self.deferred-=1
         return written

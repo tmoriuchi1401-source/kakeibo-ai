@@ -18,6 +18,7 @@ from . import receipt_existing_parent_recovery as existing
 from . import receipt_pdf_intake_proof as proof
 
 SCHEMA='receipt-normal-pdf-intake-reconciliation-v1'
+OBSERVED='receipt-normal-pdf-intake-observed-v1'
 DELIVERED='receipt-normal-pdf-intake-delivered-v1'
 HISTORY='receipt_pdf_intake_reconciliation_history'
 OBS=existing.FENCED_OBSERVATIONS
@@ -40,7 +41,7 @@ def checked(record):
         'manifest_digest','before_registry_sha256','before_ui_sha256','failure_evidence_sha256','evidence_reference',*OBS}
     fields={'schema','failed_run','failed_sha','failed_event','parent_attempt','initial_parent_exact_b64',
         'native_file_id','case_count','history_present','new_request_ids','entry','baseline','grouping_before'}
-    require(type(record)is dict and set(record)==hashes|fields and record['schema']==SCHEMA
+    require(type(record)is dict and set(record)==hashes|fields and record['schema']in {SCHEMA,OBSERVED}
         and type(record['failed_run'])is int and record['failed_run']>0
         and record['failed_event']in {'workflow_dispatch','schedule'}
         and type(record['failed_sha'])is str and re.fullmatch('[a-f0-9]{40}',record['failed_sha'])
@@ -102,8 +103,9 @@ def preflight(native,record):
     history=root.get(HISTORY,{})
     require(type(history)is dict and len(history)<=1000)
     for archived in history.values():
-        require(type(archived)is dict and archived.get('schema')==SCHEMA and archived.get('delivery_phase')in {'started','complete'})
+        require(type(archived)is dict and archived.get('schema')in {SCHEMA,OBSERVED} and archived.get('delivery_phase')in {'started','complete'})
         prior=checked(unpack_archive(archived['record_packed']))
+        require(prior['schema']==archived['schema'])
         # A new evidence hash/record must not rearm a previously attempted UUID.
         # Proved delivery can use only the explicit no-intake completion below.
         require(prior['entry']['request_id']!=rid)
@@ -131,7 +133,7 @@ def started_archive(native,record,completion):
     key=record['evidence_reference'];archive=native.value.get(HISTORY,{}).get(key)
     require(type(archive)is dict and set(archive)=={'schema','record_packed','original_parent_exact_b64',
         'expected_parent_after_sha256','operator','delivery_phase','financial_write_reached','automatic_resume'}
-        and archive['schema']==SCHEMA and unpack_archive(archive['record_packed'])==record
+        and archive['schema']==record['schema'] and unpack_archive(archive['record_packed'])==record
         and archive['delivery_phase']=='started'and archive['operator']==completion['delivery_operator']
         and archive['financial_write_reached']is False and archive['automatic_resume']is False)
     wire=json.loads(native.payload);wire[HISTORY].pop(key)
@@ -149,6 +151,11 @@ def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator
     from .production_ledger import ProductionLedger
     from .receipt_hosted import ReceiptOwner
     mark('native');checked(record);guard();key=record['evidence_reference'];rid=record['entry']['request_id']
+    # A failed ORDINARY intake can already be fully delivered without any
+    # operator archive. This separately approved mode proves that literal UI
+    # first, and has no delivery capability, even in preview or continuation.
+    observed=record['schema']==OBSERVED
+    if observed:require(deliver is None)
     if completion is None:
         preflight(native,record);archive=None
     else:_,archive=started_archive(native,record,completion)
@@ -157,28 +164,30 @@ def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator
         and archive['expected_parent_after_sha256']==sha256(proposed).hexdigest())
     expected={k:record[k]for k in OBS}
     if completion is not None:expected['ui_sha256']=completion['ui_sha256']
-    require(verify(completion is not None)==record['entry']and observe()==expected)
+    delivered=observed or completion is not None
+    require(verify(delivered)==record['entry']and observe()==expected)
     guard();require(parent.read()==raw and native.transport.read()==native.payload
-        and verify(completion is not None)==record['entry']and observe()==expected)
+        and verify(delivered)==record['entry']and observe()==expected)
     if not apply:return dict(success=True,mode='preview',parent_write_requests=0,native_archive_write_requests=0,
         intake_requests=0,financial_write_requests=0,registry_write_requests=0)
     original_transport=native.transport
     if completion is None:
-        require(callable(deliver))
-        archive=dict(schema=SCHEMA,record_packed=pack_archive(record),original_parent_exact_b64=base64.b64encode(raw).decode(),
+        require(observed or callable(deliver))
+        archive=dict(schema=record['schema'],record_packed=pack_archive(record),original_parent_exact_b64=base64.b64encode(raw).decode(),
             expected_parent_after_sha256=sha256(proposed).hexdigest(),operator=deepcopy(operator),delivery_phase='started',
             financial_write_reached=False,automatic_resume=False)
         value=deepcopy(native.value);value.setdefault(HISTORY,{})[key]=archive
         wire=metadata_wire(value,native.payload)
         mark('state_install');native.transport=ReleaseOnlyTransport(original_transport,sha256(wire).hexdigest());native.save(value,preserve_hosted=True)
         guard();require(native.transport.read()==wire and native.value==value and parent.read()==raw
-            and verify(False)==record['entry']and observe()==expected)
-        mark('intake');deliver(record['entry'])  # Existing ScriptLock intake only; never registration.
-        mark('readback')
-        require(verify(True)==record['entry']);after=observe()
-        require(set(after)==set(expected)and {k:v for k,v in after.items()if k!='ui_sha256'}
-            =={k:v for k,v in expected.items()if k!='ui_sha256'})
-        expected=after
+            and verify(delivered)==record['entry']and observe()==expected)
+        if not observed:
+            mark('intake');deliver(record['entry'])  # Existing ScriptLock intake only; never registration.
+            mark('readback')
+            require(verify(True)==record['entry']);after=observe()
+            require(set(after)==set(expected)and {k:v for k,v in after.items()if k!='ui_sha256'}
+                =={k:v for k,v in expected.items()if k!='ui_sha256'})
+            expected=after
     guard();require(parent.read()==raw and native.transport.read()==native.payload
         and verify(True)==record['entry']and observe()==expected)
     value=deepcopy(native.value);value['receipt_hosted_v1']['requests'][rid]['state']='draft'
@@ -195,7 +204,7 @@ def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator
     guard();require(parent.read()==proposed and native.transport.read()==wire
         and verify(True)==record['entry']and observe()==expected)
     return dict(success=True,mode='reconciled_stop',parent_write_requests=1,native_archive_write_requests=2 if completion is None else 1,
-        intake_requests=int(completion is None),financial_write_requests=0,registry_write_requests=0,
+        intake_requests=int(completion is None and not observed),financial_write_requests=0,registry_write_requests=0,
         original_UUID_preserved=True,automatic_resume=False)
 
 
@@ -239,4 +248,4 @@ def run_from_environment(env,*,apply):
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
     return reconcile(record=record,native=native,parent=parent,binding=binding,observe=observe,verify=verify,guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1),
-        deliver=(lambda entry:existing.deliver_fenced(owner,port,entry)),completion=completion)
+        deliver=None if record['schema']==OBSERVED else (lambda entry:existing.deliver_fenced(owner,port,entry)),completion=completion)

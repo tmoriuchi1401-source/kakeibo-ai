@@ -198,9 +198,13 @@ def test_scope_denial_precedes_credentials_owner_and_writer_construction(monkeyp
 
 
 @pytest.mark.parametrize('apply',[False,True])
-@pytest.mark.parametrize('delivered',[False,True])
-def test_environment_factory_uses_existing_context_common_guard_and_nonfinancial_port(monkeypatch,apply,delivered):
+@pytest.mark.parametrize('mode',['absent','operator_delivered','ordinary_delivered'])
+def test_environment_factory_uses_existing_context_common_guard_and_nonfinancial_port(monkeypatch,apply,mode):
+    delivered=mode=='operator_delivered'
     k,ai,db=(delivered_fixture if delivered else fixture)(monkeypatch);native=k['native']
+    if mode=='ordinary_delivered':
+        k['record']['schema']=r.OBSERVED
+        k['record']['evidence_reference']=digest({key:value for key,value in k['record'].items()if key!='evidence_reference'})
     info=dict(receipt_parent_reconciliation=k['record'])
     if delivered:info['receipt_parent_reconciliation_completion']=k['completion']
     env=dict(MANUAL_SCOPE='receipt_confirmation',MANUAL_MODE='apply'if apply else'preview',
@@ -230,6 +234,6 @@ def test_environment_factory_uses_existing_context_common_guard_and_nonfinancial
     monkeypatch.setattr(r.existing,'observe_fenced',lambda *_:k['observe']())
     monkeypatch.setattr(r.existing,'deliver_fenced',lambda actual_owner,actual_port,entry:k['deliver'](entry)if actual_owner is owner and actual_port is port else pytest.fail('wrong port'))
     result=r.run_from_environment(env,apply=apply)
-    assert result['financial_write_requests']==0 and k['deliver'].call_count==int(apply and not delivered)
+    assert result['financial_write_requests']==0 and k['deliver'].call_count==int(apply and mode=='absent')
     assert guard.call_count>=1 and all(call.kwargs==dict(failed_event='workflow_dispatch')for call in guard.call_args_list)
     assert ai.analyze_receipt.call_count==db.calls==0

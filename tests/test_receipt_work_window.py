@@ -58,7 +58,7 @@ def test_time_and_api_admission_leave_started_operations_to_existing_readback():
     assert not hasattr(window,'write') and not hasattr(window,'cancel')
 
 
-@pytest.mark.parametrize('start',['nan','inf','bad','20','-1000'])
+@pytest.mark.parametrize('start',['nan','inf','bad','20','-2000'])
 def test_untrusted_timer_cannot_extend_the_window(start):
     with pytest.raises(StateError,match='work_window_invalid'):
         WorkWindow({START_ENV:start},clock=lambda:10)
@@ -106,7 +106,7 @@ def test_another_original_does_not_reset_a_failed_pages_fair_successor():
     assert _fair_work(plans,state,root)[0][1]==['b'*64]
 
 
-def test_scan_and_worker_share_the_existing_timeout_instead_of_extending_it(monkeypatch,tmp_path):
+def test_scan_and_worker_share_bounded_completion_time_without_new_work_admission(monkeypatch,tmp_path):
     import json
     from app import production_flow as flow
     now=[10];calls=[]
@@ -125,6 +125,6 @@ def test_scan_and_worker_share_the_existing_timeout_instead_of_extending_it(monk
     monkeypatch.setattr(flow.subprocess,'run',child)
     result=flow.invoke('receipts',apply=True,env=dict(RECEIPT_CONFIRMATION_BINDING='synthetic',
                       RECEIPT_INTAKE_LIMIT='all',RUNNER_TEMP=str(tmp_path)))
-    assert len(calls)==2 and [kwargs['timeout']for _,kwargs in calls]==[900,820]
+    assert len(calls)==2 and [kwargs['timeout']for _,kwargs in calls]==[1800,1720]
     assert calls[0][1]['env'][START_ENV]==calls[1][1]['env'][START_ENV]=='10'
     assert result['inbox_evaluated']==200 and result['written']==2 and result['receipt_budget_deferred']==3

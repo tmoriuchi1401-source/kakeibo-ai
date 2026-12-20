@@ -127,3 +127,37 @@ def test_late_admission_never_substitutes_for_fresh_whole_original_ownership(mon
     with pytest.raises(StateError):runtime.flush_pdf_projections()
     assert runtime.owner.store.value==old and 'intake'not in port.calls
     assert (service.store.load(),db.data,parent.value)==before and not db.writes
+
+
+@pytest.mark.parametrize('exhaust',['time','read_budget'])
+def test_slow_preflight_defers_before_started_native_request(monkeypatch,exhaust):
+    runtime,port,ai,accounting,service,db,parent,_,now,before=pending(monkeypatch)
+    projection=runtime.pending_pdf_projections[0]
+    original=deepcopy(runtime.owner.store.value)
+    metrics={'attempts':0};db.sheet_read_metrics=lambda:metrics
+    status=port.status
+    def slow():
+        result=status()
+        if exhaust=='time':now[0]=721
+        else:metrics['attempts']=220
+        return result
+    port.status=slow;now[0]=500
+    assert projection.flush()==0 and projection.budget_deferred==1 and projection.deferred==1
+    assert runtime.owner.store.value==original and 'intake'not in port.calls
+    assert (service.store.load(),db.data,parent.value)==before and not db.writes
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+
+
+def test_admitted_intake_commits_past_old_child_timeout_without_starting_next(monkeypatch):
+    runtime,port,ai,accounting,service,db,parent,_,now,before=pending(monkeypatch)
+    projection=runtime.pending_pdf_projections[0];second_target(projection,service)
+    before=deepcopy((service.store.load(),db.data,parent.value))
+    intake=port.intake
+    def slow(*args,**kwargs):
+        result=intake(*args,**kwargs);now[0]=1100;return result
+    port.intake=slow;now[0]=700
+    assert projection.flush()==1 and projection.deferred==1
+    assert port.calls.count('intake')==1
+    assert all(r['state']=='draft'for r in runtime.owner.store.value['receipt_hosted_v1']['requests'].values())
+    assert (service.store.load(),db.data,parent.value)==before and not db.writes
+    assert accounting.calls==ai.analyze_receipt.call_count==0

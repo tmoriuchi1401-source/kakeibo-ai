@@ -15,6 +15,7 @@ import re
 from .drive_run_state import StateError
 from .page_receipt_model import digest
 from . import receipt_review_purposes as p
+from .receipt_timing import timed
 
 SCHEMA = 'receipt-native-review-request-v1'
 FIELDS = {'schema','state','phase','kind','purpose','case_id','native_ref','entry_digest','snapshot_digest'}
@@ -438,7 +439,8 @@ def open_services(settings, store, verify, env, *, read_pacer=None,financial_db=
     return NativePurposeServices(factories=factories)
 
 
-def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,selected_money=False):
+@timed('execution')
+def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,selected_money=False,admit=None):
     from .receipt_hosted_writer import NativeReceiptWriter
     if (any(type(flag) is not bool for flag in (ordinary_question,selected_correction,selected_money))
             or sum((ordinary_question,selected_correction,selected_money))>1
@@ -449,6 +451,8 @@ def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,s
             or runtime.review is None):
         raise StateError('review_purpose_migration_disabled')
     p.check_case(entry)
+    if admit is not None and (not ordinary_question or not callable(admit)):
+        raise StateError('review_purpose_migration_disabled')
     state=runtime.owner.read()
     if selected_correction or selected_money:
         from .receipt_hosted_writer import ProductionReceiptAuthority
@@ -491,6 +495,9 @@ def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,s
     bound=runtime.purpose_services._source_bindings(entry)
     if bound is not None and any(status.get(k)!=v for k,v in bound.receiver_binding().items()):
         raise StateError('review_shared_source_receiver_upgrade_required')
+    # Status/provenance reads can consume the window after an outer check.
+    # Deferral is legal only before any durable intake has started.
+    if admit is not None and admit() is not True:return None
     if ordinary_question and entry['source'] and runtime.identity_observer is not None:
         from . import receipt_source_identity as identity
         store=runtime.owner.store
@@ -498,6 +505,7 @@ def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,s
             baseline=runtime.identity_observer(entry['source'])
             runtime.writer.authority.check();runtime.purpose_services.observe(entry)
             store.save(identity.add_baseline(store.value,baseline))
+    if admit is not None and admit() is not True:return None
     request=dict(schema=SCHEMA,state='started',phase='intake',kind=entry['kind'],purpose=entry['purpose'],
         case_id=entry['case_id'],native_ref=deepcopy(entry['native_ref']),entry_digest=digest(entry),snapshot_digest=entry['baseline_digest'])
     state['requests'][rid]=request
