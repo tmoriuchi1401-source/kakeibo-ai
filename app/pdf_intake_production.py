@@ -249,6 +249,14 @@ def process(context,settings,plans,*,apply,financial_write=True,unified_runtime=
         context._source_observation=None
 
 
+def _saved_review_projection(record,now):
+    from .pdf_analysis_outcomes import due
+    page=record['page']
+    return (record['status']=='analysis_review' and not record['analysis'] and not record['units']
+            and bool(record.get('analysis_outcomes')) and page['automatic_classification']=='normal'
+            and page['observation_complete'] and not page['clearly_sensitive'] and not due(record,now))
+
+
 def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     """Saved actionable Units first; one page per source in each round."""
     from .receipt_work_window import rotate,progress
@@ -257,11 +265,15 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     ordered=rotate(plans,cursor['pdf'],key=lambda s:s['source_id'])
     reviewed={r.get('native_ref',{}).get('key') for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()}
     if work_kind not in {'all','saved','remaining'}:raise StateError('pdf_intake_work_kind_invalid')
-    groups={'saved':[],'fresh':[],'review':[]}
+    structure_reviewed={r.get('native_ref',{}).get('key')
+        for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()
+        if r.get('kind')=='pdf_structure'and r.get('native_ref',{}).get('namespace')=='pdf_registry'}
+    groups={'saved':[],'projection':[],'fresh':[],'review':[]}
+    now=int(time())
     for source in ordered:
         pages=[(k,r) for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
         unknown=any(r['status']=='analysis_started' for _,r in pages)
-        saved=[];fresh=[];review=[]
+        saved=[];projection=[];fresh=[];review=[]
         for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
             if r['analysis'] or r['units']:
                 units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and uid not in reviewed
@@ -273,9 +285,13 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
                     (saved if ready else review).append(key)
             elif not unknown and r['status'] not in TERMINAL and r['status']!='privacy_observation_changed' and due(r,int(time())):
                 fresh.append(key)
-        groups['saved'].append((source,saved));groups['fresh'].append((source,fresh));groups['review'].append((source,review))
+            elif (not unknown and source['source_id']not in structure_reviewed and not projection
+                    and _saved_review_projection(r,now)):
+                projection.append(key)  # One whole-source case, not one per rejected page.
+        groups['saved'].append((source,saved));groups['projection'].append((source,projection))
+        groups['fresh'].append((source,fresh));groups['review'].append((source,review))
     work=[]
-    phases=('saved',) if work_kind=='saved' else ('fresh','review') if work_kind=='remaining' else tuple(groups)
+    phases=('saved',) if work_kind=='saved' else ('projection','fresh','review') if work_kind=='remaining' else tuple(groups)
     for phase in phases:
         queues=groups[phase]
         while any(keys for _,keys in queues):
@@ -314,8 +330,11 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             raise StateError('receipt_scan_pdf_review_changed')
         from .receipt_scan_pdf_reviews import UnifiedPDFProjection
         from .sheets import SheetsReadPacer
+        from .receipt_work_window import FINISH_SECONDS
         projection=UnifiedPDFProjection(unified_runtime,context,plans,case_pacer=SheetsReadPacer(interval=61),
-                                        deadline=started+PROJECTION_BUDGET_SECONDS,clock=monotonic,before_stage=before_effect)
+                                        deadline=window.started+FINISH_SECONDS if window is not None else started+PROJECTION_BUDGET_SECONDS,
+                                        clock=monotonic,before_stage=before_effect,
+                                        admit=(lambda:window.can_start('projection')) if window is not None else None)
         projection.skip_owned=window is not None
     else:projection=Projection(context)
     runner=context.runner(settings)
@@ -345,6 +364,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
         categories=runner.db.categories(),work_kind=work_kind) if window is not None and unified_runtime is not None else [(s,None) for s in plans]
     raw_cache={};last_source=last_page=None
     for source,scheduled_keys in work:
+        projection_only=False
         select_from('source',source,'source_id')
         if scheduled_keys and len(scheduled_keys)==1:select_page_at(work_state,scheduled_keys[0])
         # Selection may defer without source/registry IO. It grants no work:
@@ -352,7 +372,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
         admission_kind='work'
         if window is not None and scheduled_keys and len(scheduled_keys)==1:
             planned=work_state['pages'][scheduled_keys[0]]
-            if planned['analysis']or planned['units']:admission_kind='write'
+            projection_only=_saved_review_projection(planned,int(time()))
+            if projection_only:admission_kind='projection'
+            elif planned['analysis']or planned['units']:admission_kind='write'
             elif planned['page']['automatic_classification']=='normal' or planned['authority'].get('single_page_ai'):
                 admission_kind='analysis'
         if (window is not None and not window.can_start(admission_kind)
@@ -360,6 +382,21 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             event('execution',outcome='deferred',reason='admission_blocked'if window is not None else'time_start')
             counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
             counts['deferred']=counts.get('deferred',0)+1;continue
+        if projection_only:
+            # A saved, definitively returned rejection only needs the existing
+            # native review path. Never reopen its AI reservation or analysis
+            # cursor. Actual intake still performs all fresh source/owner checks.
+            state=context.store.load();key=scheduled_keys[0]
+            records=[r for r in state['pages'].values()if r['page']['source']['source_file_id']==source['source_id']]
+            from .receipt_inbox_confirmation import complete_pdf_privacy
+            if (state['pages'].get(key)!=planned or not _saved_review_projection(state['pages'][key],int(time()))
+                    or not complete_pdf_privacy(source,records)
+                    or any(r['status']=='analysis_started'or any(u.get('intent')is not None
+                        and u['intent'].get('status')!='complete'for u in r['units'].values())for r in records)):
+                counts['deferred']=counts.get('deferred',0)+1;continue
+            counts['needs_review']+=1
+            if apply:projection.pending(key)
+            continue
         from .receipt_source_identity import pdf_original
         original=pdf_original(unified_runtime.owner.store.value,source)if unified_runtime is not None else None
         def source_guard(page):
