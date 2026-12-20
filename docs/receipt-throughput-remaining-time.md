@@ -68,3 +68,14 @@ budget exhaustion between cases defers the next one. Clock/quota exhaustion
 after the first intake does not abandon its native finish/readback. These are
 synthetic boundary results, not claims of live handoff throughput or iPhone
 device acceptance.
+
+A definitively returned, non-retryable `analysis_review` can also resume its
+missing whole-source structure case in the ordinary remaining-work pass. The
+selector deduplicates one target per source and preserves any existing structure
+case, including an old frozen reference. A fresh registry read must retain the
+saved rejection and complete normal privacy; any unknown AI page or incomplete
+financial intent holds the source. The ordinary native intake still verifies
+the current original and whole-source ownership. This handoff does not reopen
+AI, repeat the Context PDF download, modify the registry/history or advance the
+AI page cursor. An existing due spatial-policy evaluation and 503 retry/pause
+keep their original routes and reserves.
