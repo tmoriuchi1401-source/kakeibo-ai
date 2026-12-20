@@ -32,10 +32,12 @@ def original_root(root, record):
 
 
 def grouping(view):
+    from .receipt_review_layout import foldable_ranges
     sheet_id=view['sheet']['properties']['sheetId']
     book=next(s for s in view['book']['sheets']if s['properties']['sheetId']==sheet_id)
+    affected={i for start,end in foldable_ranges()for i in range(start,end)}
     return dict(sheet=deepcopy(view['sheet'].get('rowGroups',[])),book=deepcopy(book.get('rowGroups',[])),
-        hidden=[[i,v.get('hiddenByUser')]for i,v in view['row_metadata']])
+        hidden=[[i,v['hiddenByUser']]for i,v in view['row_metadata']if i in affected and 'hiddenByUser'in v])
 
 
 def previous_grouping(prior,current,before):
