@@ -195,6 +195,15 @@ def check_intent(intent,request,rid):
 
 
 def complete(runtime,runner,rid,*,apply=False,admit=None):
+    try:return _complete(runtime,runner,rid,apply=apply,admit=admit)
+    except Exception:
+        request=runtime.owner.store.value.get('receipt_hosted_v1',{}).get('requests',{}).get(rid,{})
+        if request.get('automatic',{}).get('phase','complete')!='complete':
+            raise StateError('pdf_registered_reconciliation_required') from None
+        raise
+
+
+def _complete(runtime,runner,rid,*,apply=False,admit=None):
     """Untouched normal candidate -> same durable native writer and readback.
 
     Exceptions and lost deliveries retain the original owner fence. This entry

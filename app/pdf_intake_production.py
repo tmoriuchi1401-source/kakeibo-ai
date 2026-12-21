@@ -505,6 +505,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                             if answer.get('state')=='記帳済み':
                                 saved=unified_runtime.owner.store.value['receipt_hosted_v1']['requests'][automatic_id]['automatic']['native_plan']
                                 outcome=dict(status='imported',write=1,items=saved['item_count'],total=saved['total'])
+                                if 'purchase_link' in saved:outcome.update(linked_existing=True,spending_delta=0)
                             else:outcome=dict(status=answer['status'],write=0)
                         else:outcome={'status':'posting_authority_required','write':0}
                     elif unit['candidate'].get('ui_projected'):
@@ -549,6 +550,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         counts['unchanged']+=1
                         if apply and context.store.load()['pages'][key]['units'][uid]['status'] in TERMINAL:projection.hide(key,uid)
                     elif status=='unit_limit':counts['unchanged']+=1
+                    elif status=='deferred':
+                        counts['deferred']=counts.get('deferred',0)+1
+                        counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                     elif unified_runtime is not None and status=='ready_to_write':
                         # Financial OFF is not a human review requirement.
                         counts['unchanged']+=1

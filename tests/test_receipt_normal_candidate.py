@@ -165,10 +165,10 @@ def test_lost_claim_response_keeps_one_request_and_never_rearms_uuid(monkeypatch
     assert len(port.state['requests'])==2 and not db.writes
 
 
-def execution_rig(monkeypatch):
+def execution_rig(monkeypatch,capacity=None):
     from test_receipt_normal_pdf_posting import setup
     from app import receipt_pdf_posting as posting
-    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,register=False)
+    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,register=False,capacity=capacity)
     from test_pdf_intake_authority import page as normal_page
     registry=service.store.load()
     for record in registry['pages'].values():
@@ -206,8 +206,9 @@ def test_snapshot_capacity_failure_precedes_durable_claim_and_never_truncates(mo
     assert not db.writes and bridge.calls.count('claim_candidate')==0
 
 
-def test_untouched_candidate_finishes_existing_writer_and_same_uuid_without_human_approval(monkeypatch):
-    runtime,bridge,entry,service,db,accounting,ai,parent,runner=execution_rig(monkeypatch)
+@pytest.mark.parametrize('capacity',[layout.PRIOR_ITEMS,layout.MAX_ITEMS])
+def test_untouched_candidate_finishes_existing_writer_and_same_uuid_without_human_approval(monkeypatch,capacity):
+    runtime,bridge,entry,service,db,accounting,ai,parent,runner=execution_rig(monkeypatch,capacity)
     registry=service.store.load();uid=entry['native_ref']['key']
     old=next(r['units'][uid] for r in registry['pages'].values() if uid in r['units'])
     result=candidate.complete(runtime,runner,entry['request_id'],apply=True)
@@ -224,6 +225,21 @@ def test_untouched_candidate_finishes_existing_writer_and_same_uuid_without_huma
     before=deepcopy((runtime.owner.store.value,db.data,service.store.load(),bridge.state))
     with pytest.raises(StateError):candidate.complete(runtime,runner,entry['request_id'],apply=True)
     assert (runtime.owner.store.value,db.data,service.store.load(),bridge.state)==before
+
+
+def test_frozen_forty_slot_automatic_evidence_stays_valid_under_hundred_slot_reader(monkeypatch):
+    from app.receipt_purpose_owner import check_request
+    runtime,bridge,entry,service,db,_,_,_,runner=execution_rig(monkeypatch,layout.PRIOR_ITEMS)
+    candidate.complete(runtime,runner,entry['request_id'],apply=True)
+    frozen=deepcopy(bridge.read(entry['request_id']))
+    assert len(json.loads(frozen['row'][5])['inputs']['cells'])==layout.PRIOR_WIDTH-3
+    request=deepcopy(runtime.owner.read()['requests'][entry['request_id']]);check_request(request,entry['request_id'])
+    new=ColumnScriptReview(layout.MAX_ITEMS)
+    for key in ('cases','requests','config'):new.state[key]=deepcopy(bridge.state[key])
+    new.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']
+    assert new.read(entry['request_id'])==frozen
+    check_request(request,entry['request_id'])
+    assert request==runtime.owner.read()['requests'][entry['request_id']] and len(db.writes)==3
 
 
 @pytest.mark.parametrize('after',[1,2])
@@ -320,3 +336,39 @@ def test_matching_amount_or_payment_label_cannot_resolve_missing_purchase_identi
     with pytest.raises(StateError):candidate.complete(runtime,runner,entry['request_id'],apply=True)
     assert (runtime.owner.store.value,bridge.state,service.store.load(),db.data)==before
     assert not db.writes and ai.analyze_receipt.call_count==0
+
+
+def process_rig(monkeypatch):
+    from types import SimpleNamespace
+    from app import pdf_intake_production as production
+    from app.receipt_work_window import WorkWindow
+    args=execution_rig(monkeypatch);runtime,_,entry,service,_,_,_,_,runner=args
+    monkeypatch.setattr(production,'monotonic',lambda:0)
+    monkeypatch.setattr(production,'page_count',lambda _raw:3)
+    context=SimpleNamespace(store=service.store,config=dict(registry=service.config),runner=lambda _settings:runner,
+        source=lambda _sid:PDF_RAW,process_started=0,work_window=WorkWindow({},clock=lambda:0))
+    plan=dict(entry['source'],page_count=3)
+    return args,context,[plan]
+
+
+def test_real_saved_queue_and_native_owner_route_finish_without_registration_or_ai(monkeypatch):
+    from app import pdf_intake_production as production
+    args,context,plans=process_rig(monkeypatch);runtime,bridge,entry,service,db,_,ai,_,_=args
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime,work_kind='saved')
+    assert result['written']==1 and len(db.writes)==3 and ai.analyze_receipt.call_count==0
+    assert runtime.owner.read()['requests'][entry['request_id']]['automatic']['phase']=='complete'
+    assert bridge.calls.count('claim_candidate')==1 and bridge.calls.count('claim')==0
+    before=deepcopy((runtime.owner.store.value,service.store.load(),db.data,bridge.state))
+    again=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime,work_kind='saved')
+    assert again['written']==0 and (runtime.owner.store.value,service.store.load(),db.data,bridge.state)==before
+
+
+def test_real_saved_queue_keeps_edited_case_and_does_not_create_an_automatic_intent(monkeypatch):
+    from app import pdf_intake_production as production
+    args,context,plans=process_rig(monkeypatch);runtime,bridge,entry,service,db,_,ai,_,_=args
+    col=bridge.state['column_grid'][0].index(entry['case_id'])
+    at=next(i for i,(_,key) in enumerate(layout.fields()) if key==7)
+    bridge.state['column_grid'][at][col]='Owner unsent input';before=deepcopy((runtime.owner.store.value,service.store.load(),db.data,bridge.state))
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime,work_kind='saved')
+    assert result['written']==0 and (runtime.owner.store.value,service.store.load(),db.data,bridge.state)==before
+    assert not db.writes and ai.analyze_receipt.call_count==0 and bridge.calls.count('claim_candidate')==0
