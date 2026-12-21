@@ -61,3 +61,23 @@ temporary owner configuration exactly before considering a new normal run.
 Preserve the original failed conclusion and saved continuation; never relabel
 the failed run as successful or replay it. Further processing uses a fresh normal
 run only after this reconciliation. This document grants no production approval.
+
+## Completed intake with unchanged analysis
+
+The same operator also accepts the separate
+`receipt-pdf-completed-intake-parent-reconciliation-v1` record. This describes
+1–3 already completed normal intake drafts when a later read fails, with the
+entire registry unchanged and no new analysis. The earlier Root and complete
+review view must reconstruct by removing only those exact new drafts and the
+allowed continuation difference. Every old input, UUID, history and UNKNOWN
+stays exact. Current source/privacy, literal cases, references, financial
+tables, manifest, execution and common-parent checks remain mandatory.
+
+It cannot enter the metadata-analysis schema or disguise changed analysis as
+intake-only progress. Preview writes zero. Apply adds one audit archive and
+releases only the exact receipt parent once. It does not deliver cases, change
+drafts, reparse AI, write registry/originals, register or touch finance. A prior
+archive with an unreleased parent stops; only an already delivered release can
+be read back without another write. A separately approved fixed record and
+independent readback/restoration are still required. No automatic recovery or
+new owner authority is created.

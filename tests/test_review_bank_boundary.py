@@ -41,6 +41,17 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 def without_all_inbox_delta(path, source):
     if path=='app/production_flow.py':
+        admission=json.loads((ROOT/'tests/fixtures/receipt_worker_admission_shared_delta.json').read_text(encoding='utf8'))
+        assert admission['base_git_sha']=='4c2443584aeb633c19cc6b9b03de57981a69f2f0'
+        assert admission['base_sha256']=='57d9254d520aed2a9ae96d16dd8970c95afc5b3f5eb06aee4593e797db39a478'
+        assert admission['after_sha256']=='e181f4f400a252533319c1348233207cd80c3c602b3ffc93074f3e0a6f950fc1'
+        assert len(admission['blocks'])==2
+        if 'A fresh worker' in source:
+            assert sha(source)==admission['after_sha256'],'unreviewed receipt worker admission'
+            for block in admission['blocks']:
+                assert source.count(block['after'])==1
+                source=source.replace(block['after'],block['before'],1)
+            assert sha(source)==admission['base_sha256'],'worker admission changed nonreceipt execution'
         completion=json.loads((ROOT/'tests/fixtures/receipt_completion_shared_delta.json').read_text(encoding='utf8'))
         assert completion['base_git_sha']=='c5b7ef3b7c2dbb9b75d23763986a8b84633e6424'
         assert completion['base_sha256']=='45463adb9a69568ced78619cd89d3bf85581ec750f559ea444994b0602957bb4'

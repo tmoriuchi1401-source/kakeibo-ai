@@ -49,6 +49,22 @@ def test_failed_json_diagnostic_is_allowlisted_even_with_private_stdout_noise(mo
     assert 'PRIVATE' not in json.dumps(report) and 'SECRET' not in json.dumps(report)
 
 
+@pytest.mark.parametrize('phase',[False,True])
+def test_safe_error_json_without_stage_keeps_receipt_diagnostic_in_parent(monkeypatch,tmp_path,phase):
+    body=json.dumps(dict(failure=1,error='state_drive_read_failed'))
+    stderr=('KAKEIBO_RECEIPT_PHASE:readback\n'if phase else'')+'StateError: PRIVATE_INPUT_AND_TOKEN'
+    monkeypatch.setattr(flow.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=1,stdout=body,stderr=stderr))
+    binding=StateBinding('production_run','synthetic-sheet','synthetic-folder','synthetic-parent')
+    ledger=ProductionLedger(MemoryTransport(initial_ledger(binding)),binding)
+    runners=flow.assemble({},tmp_path,apply=True,bank_apply=False,ledger=ledger)
+    result=execute_serial(runners,selected_sources=frozenset({'receipts'}))
+    outcome=result['sources']['receipts']
+    assert outcome['status']=='failed'and outcome['error']=='state_drive_read_failed'
+    assert outcome['stage']=='receipt_preflight'
+    assert outcome['receipt_diagnostic']==dict(phase='readback'if phase else'context',exception_class='StateError')
+    assert 'PRIVATE'not in json.dumps(result)and 'TOKEN'not in json.dumps(result)
+
+
 @pytest.mark.parametrize('value',[None,[],{},dict(phase=[],exception_class={},site='private.py:5'),
     dict(phase='patient',exception_class='SYNTHETIC',site='/private/sheets.py:3')])
 def test_untrusted_failure_fields_never_become_diagnostic_text(value):assert safe(value)=={}

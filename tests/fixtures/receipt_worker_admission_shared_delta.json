@@ -1,0 +1,15 @@
+{
+  "base_git_sha": "4c2443584aeb633c19cc6b9b03de57981a69f2f0",
+  "base_sha256": "57d9254d520aed2a9ae96d16dd8970c95afc5b3f5eb06aee4593e797db39a478",
+  "after_sha256": "e181f4f400a252533319c1348233207cd80c3c602b3ffc93074f3e0a6f950fc1",
+  "blocks": [
+    {
+      "before": "            result=invoke('receipts',apply=apply,env=prepared)\n",
+      "after": "            from .receipt_work_window import START_ENV, WorkWindow\n            if (prepared.get('RECEIPT_INTAKE_LIMIT')=='all' and 'inbox_evaluated'in scan\n                    and START_ENV in prepared and not WorkWindow(prepared).can_start('work')):\n                # The inbox child has finished its durable work. A fresh worker\n                # would reopen clients before its own admission check, although\n                # no new work can start. Preserve completed intake and defer that\n                # unopened stage; never interrupt a child already in flight.\n                result=dict(written=0,failure=0,receipt_budget_deferred=1)\n            else:result=invoke('receipts',apply=apply,env=prepared)\n"
+    },
+    {
+      "before": "                raise SourceFailure(code, failure.get('stage', ''), failure,\n",
+      "after": "                stage=failure.get('stage','')\n                if receipt_diagnostic and not stage:\n                    stage='confirmation_context'if source=='receipt_confirmation'else'receipt_preflight'\n                raise SourceFailure(code, stage, failure,\n"
+    }
+  ]
+}

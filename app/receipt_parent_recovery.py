@@ -259,7 +259,7 @@ def _run_from_environment(env,*,apply):
     if type(selected) is dict and selected.get('schema')in {pdf_intake.SCHEMA,pdf_intake.OBSERVED}:
         return pdf_intake.run_from_environment(env,apply=apply)
     from . import receipt_pdf_analysis_recovery as pdf_analysis
-    if type(selected) is dict and selected.get('schema')in {pdf_analysis.SCHEMA,pdf_analysis.ZERO,pdf_analysis.METADATA_PROGRESS}:
+    if type(selected) is dict and selected.get('schema')in {pdf_analysis.SCHEMA,pdf_analysis.ZERO,pdf_analysis.METADATA_PROGRESS,pdf_analysis.INTAKE_PROGRESS}:
         return pdf_analysis.run_from_environment(env,apply=apply)
     from . import receipt_posted_completion as posted_completion
     if type(selected) is dict and selected.get('schema')in {posted_completion.SCHEMA,posted_completion.DELIVERED,posted_completion.ORDINARY}:

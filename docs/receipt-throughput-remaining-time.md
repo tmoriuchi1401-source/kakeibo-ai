@@ -22,6 +22,17 @@ room. A hard timeout still fails closed with pending/UNKNOWN; it never resends
 or claims that an uncertain write did not occur. This finite allowance cannot
 guarantee success under arbitrarily slow services.
 
+After a normal all-inbox child completes, the unopened ordinary worker now
+rechecks the same work reserve before opening clients or another child. If
+there is insufficient room, its new work is deferred with zero financial/AI
+calls. The completed inbox result and its saved continuation are retained.
+This does not cancel in-flight intake or reset the shared clock. Fixed operator
+scans, the legacy limited path and other sources keep their existing routes.
+
+Allowlisted receipt error JSON without a stage now retains its fixed child
+phase/class/site diagnostic in the parent report. It does not publish exception
+messages, SDK bodies, original identities or inputs, and grants no retry.
+
 PDF intake admission is rechecked after slow status/provenance preflight and
 immediately before persisting started metadata. Exhaustion before that point
 defers the case; after started, the existing single intake and exact native
@@ -35,6 +46,10 @@ main318 before all historical bank/card boundary tests; mutations to bank scope,
 global timeout, raw output, workflow, state transport or authority still fail.
 The bank/card business branches, timeouts, grants, records, state and settings
 are unchanged; no bank or card run is dispatched by this change.
+
+The additional unopened-worker block reverses byte-for-byte to reviewed
+main320 before the existing whole-file reversals and bank/card mutation tests.
+Only that exact receipt block is recognized; it adds no bank/card execution.
 
 Each page AI wire permission creates a private, one-entry PNG text-extraction
 scope. Its complete successful extraction can serve repeated local gates for

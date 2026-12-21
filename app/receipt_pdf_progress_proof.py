@@ -10,6 +10,7 @@ from .drive_run_state import StateError
 from .page_receipt_model import digest
 
 SCHEMA = 'receipt-pdf-metadata-progress-parent-reconciliation-v1'
+INTAKE = 'receipt-pdf-completed-intake-parent-reconciliation-v1'
 
 
 def require(value):
@@ -172,6 +173,12 @@ def registry_before(registry, record):
     require(digest(registry) == record['registry_after_sha256'])
     before = deepcopy(registry)
     previous = record['previous_pages']
+    if record['schema']==INTAKE:
+        require(previous=={} and record['registry_before_sha256']==record['registry_after_sha256']
+                and 1<=len(record['new_request_ids'])<=3
+                and all(u.get('intent')is None or u['intent'].get('status')=='complete'
+                    for page in registry['pages'].values()for u in page['units'].values()))
+        return before  # No analysis, status, UNKNOWN or registry byte is changed.
     require(type(previous) is dict and 1 <= len(previous) <= 3)
     for key,old in previous.items():
         require(key in registry['pages'])
