@@ -198,4 +198,5 @@ class ReadonlyPageReceipts:
         finally:
             report['gemini_calls']=self.analyzer.calls-before
             report['gemini_responses']=getattr(self.analyzer,'responses',0)-before_responses
+            report['gemini_cached_responses']=getattr(self.analyzer,'cached_responses',0)
             report['analysis_diagnostic']=self.analyzer.last_diagnostic

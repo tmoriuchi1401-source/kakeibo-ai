@@ -17,7 +17,7 @@ from test_receipt_pdf_review import PDF_RAW
 from test_receipt_pdf_posting import financial
 
 
-def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None,blank_quantities=False,native_unprinted_quantities=False):
+def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None,blank_quantities=False,native_unprinted_quantities=False,register=True,capacity=None):
     if shared:
         runtime,_,ai,old,accounting,_,parent,service,_,db,_,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     else:
@@ -37,7 +37,8 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=No
         unit['candidate']['view']=card(unit['candidate']['record'],categories=db.categories())
         registry['generation']+=1;service.store.save(registry)
     entry=make_pdf_case(service,'pdf_accounting',uid)
-    bridge=ColumnScriptReview();bridge.state['config']=old.state['config'];bridge.bootstrap_transport=runtime.owner.store.transport;bridge.flags=flags
+    bridge=ColumnScriptReview() if capacity is None else ColumnScriptReview(capacity)
+    bridge.state['config']=old.state['config'];bridge.bootstrap_transport=runtime.owner.store.transport;bridge.flags=flags
     config=json.loads(bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config.update(old.state['config'])
     bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
     if shared:bridge.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']=old.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON']
@@ -54,7 +55,7 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=No
         cells=project(uid,unit)['cells']
         items={i:cells[i*9:i*9+9] for i in range(count)}
         for row in items.values():row[1]=''
-    bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100,**(inputs or {})),items)
+    if register:bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100,**(inputs or {})),items)
     from app import receipt_review_layout as layout
     col=bridge.state['column_grid'][0].index(entry['case_id'])
     for logical,value in ((4,count*100),(5,0)):

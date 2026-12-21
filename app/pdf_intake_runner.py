@@ -122,14 +122,24 @@ def plan(result, unit_id, page, categories, prepared_at):
 def ledger_snapshot(db):
     from .sheets import HEADERS
     values={};formulas={}
-    for title,width in [('レシート','I'),('支出明細','M'),('取込データ','L')]:
+    tables=[('レシート','I'),('支出明細','M'),('取込データ','L')]
+    batched=callable(getattr(db,'get_raw_ranges',None)) and callable(getattr(db,'get_formula_ranges',None))
+    if batched:
+        ranges=[f"'{title}'!A1:{width}10000" for title,width in tables]
+        literal=db.get_raw_ranges(ranges);formula=db.get_formula_ranges(ranges)
+        if len(literal)!=len(tables) or len(formula)!=len(tables):raise StateError('pdf_intake_ledger_extent_or_schema_changed')
+    for index,(title,width) in enumerate(tables):
         region=f"'{title}'!A1:{width}10000"
-        values[title]=db.get_raw(region)
-        if hasattr(db,'get_formula'):formulas[title]=db.get_formula(region)
+        if batched:
+            values[title]=literal[index];formulas[title]=formula[index]
         else:
-            formulas[title]=db._execute_sheet_read(lambda:db.svc.spreadsheets().values().get(
-                spreadsheetId=db.sid,range=region,valueRenderOption='FORMULA',dateTimeRenderOption='SERIAL_NUMBER')).get('values',[])
+            values[title]=db.get_raw(region)
+            if hasattr(db,'get_formula'):formulas[title]=db.get_formula(region)
+            else:
+                formulas[title]=db._execute_sheet_read(lambda:db.svc.spreadsheets().values().get(
+                    spreadsheetId=db.sid,range=region,valueRenderOption='FORMULA',dateTimeRenderOption='SERIAL_NUMBER')).get('values',[])
         if (not values[title] or values[title][0]!=HEADERS[title]
+                or not formulas[title] or formulas[title][0]!=HEADERS[title]
                 or len(values[title])>=10000 or len(formulas[title])>=10000):
             raise StateError('pdf_intake_ledger_extent_or_schema_changed')
     return [values,formulas]
@@ -236,7 +246,7 @@ class PageIntake:
         # Reserve only after rendering and exact-payload local gates succeed.
         # Local OCR/render failures before the first send cannot create an
         # unknown external request. The CAS fence still precedes every wire call.
-        reserved=False
+        reserved=False;checkpoint=None
         def permission(p,png):
             nonlocal reserved
             # Our own durable AI reservation is expected now. Every OTHER
@@ -248,7 +258,7 @@ class PageIntake:
             self.gate().authorize(p.model_dump())
             proof=authorize_payload(p,png,current_page=lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),
                                     load_source=self.source,load_grant=self.grant)
-            if not reserved:
+            if not reserved and checkpoint is None:
                 latest=self.store.load()
                 if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_before_analysis')
                 record['status']='analysis_started'
@@ -256,6 +266,10 @@ class PageIntake:
                 reserved=True
             return proof
         analyzer=self.analyzer_factory(permission)
+        from .page_receipt_ai import GeminiPageReceipts
+        if type(analyzer)is GeminiPageReceipts:
+            from .pdf_analysis_checkpoint import Checkpoint
+            checkpoint=Checkpoint(self.store,key,record);analyzer.checkpoint=checkpoint
         runner=ReadonlyPageReceipts(lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),self.source,
                                    self.grant,analyzer,self.db.categories(),completion_drafts=True)
         report=runner.run(page['source']['source_file_id'],page['page_number'])
@@ -263,12 +277,16 @@ class PageIntake:
             from .receipt_execution_diagnostics import pdf_hold_counts
             completed=finish(record,report,self.analysis_clock())
             if completed is not None:
+                from .pdf_analysis_checkpoint import close_known_failure
+                completed=close_known_failure(completed)
                 latest=self.store.load()
                 if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
                 latest['pages'][key]=completed;latest['generation']+=1;self.store.save(latest)
             return {'status':report['status'],'units':0,'hold_counts':pdf_hold_counts(report)}
         latest=self.store.load()
-        if not reserved:raise StateError('pdf_intake_missing_analysis_reservation')
+        if not reserved and (checkpoint is None or len(record.get('analysis_checkpoint',{}).get('readings',[]))!=2
+                or record['analysis_checkpoint']['pending']is not None):
+            raise StateError('pdf_intake_missing_analysis_reservation')
         if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
         candidates={}
         for draft,item_record in zip(report['completion_drafts'],report['item_records']):
@@ -281,6 +299,9 @@ class PageIntake:
         latest['pages'][key]['analysis']={'manifest':report['manifest'],'payload_hash':report['payload_sha256'],
                                         'analyzed_at':self.clock()}
         latest['pages'][key]['status']='units_observed';latest['generation']+=1
+        # Final Units retain the validated evidence. Do not duplicate large
+        # transient readings forever once the existing reusable result is safe.
+        latest['pages'][key].pop('analysis_checkpoint',None)
         self.store.save(latest)
         return {'status':'units_observed','units':len(candidates)}
 
@@ -303,46 +324,51 @@ class PageIntake:
         if record['status']=='privacy_observation_changed':return {'status':'privacy_held','write':0}
         self.gate().authorize(page)
         if unit['candidate'].get('ui_projected'):return {'status':'posting_authority_required','write':0}
-        candidate=unit['candidate'];current=fields(candidate['record']);categories=self.db.categories()
-        validation=evaluate(candidate['record'],current,categories)
+        from .receipt_saved_item_evidence import evaluate as evaluate_saved
+        candidate=unit['candidate'];categories=self.db.categories()
+        validation=evaluate_saved(candidate['record'],categories)
         if validation['status']!='ready_to_confirm':return {'status':validation['status'],'write':0}
         expected=plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])
         if plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])!=expected:
             raise StateError('pdf_intake_plan_replay_changed')
         return self._post(key,uid,record,validation,categories,expected,apply=apply,execution_guard=execution_guard)
 
-    def _post(self,key,uid,record,validation,categories,expected,*,apply,authorized=None,registered=None,execution_guard=None):
+    def _post(self,key,uid,record,validation,categories,expected,*,apply,authorized=None,registered=None,automatic=None,execution_guard=None):
         page=record['page'];unit=record['units'][uid];candidate=unit['candidate']
+        if registered is not None and automatic is not None:raise StateError('pdf_registered_execution_required')
+        executor=registered if registered is not None else automatic
         check_duplicates(self.db,ledger_source_id(uid),ReceiptResult.model_validate(validation['parsed']))
         if not apply:return {'status':'ready_to_write','write':0,'plan':expected}
         if execution_guard is not None:execution_guard()
         if self.unit_limit is not None and self.written>=self.unit_limit:return {'status':'unit_limit','write':0}
         # Fresh page, source, master and ledger after plan; claim exact plan once.
-        if registered is None:
+        if executor is None:
             self.gate().authorize(page)
             if authorized is not None:self.gate().authorize(page,'receipt_posting',**authorized)
         else:
             from .receipt_pdf_posting import RegisteredPDFExecution
-            if type(registered) is not RegisteredPDFExecution or authorized is not None:
+            from .receipt_normal_candidate import AutomaticPDFExecution
+            expected_type=RegisteredPDFExecution if registered is not None else AutomaticPDFExecution
+            if type(executor) is not expected_type or authorized is not None:
                 raise StateError('pdf_registered_execution_required')
-            registered.authorize(self,key,uid,record,expected)
+            executor.authorize(self,key,uid,record,expected)
         latest=self.store.load()
         if latest['pages'][key]!=record:raise StateError('pdf_intake_candidate_stale')
         if self.db.categories()!=categories:raise StateError('pdf_intake_category_master_changed')
         check_duplicates(self.db,ledger_source_id(uid),ReceiptResult.model_validate(validation['parsed']))
         before_digest=digest(ledger_snapshot(self.db))
-        intent={'request_id':registered.request_id if registered is not None else str(uuid4()),'plan':expected,'candidate_digest':candidate['record']['digest'],
+        intent={'request_id':executor.request_id if executor is not None else str(uuid4()),'plan':expected,'candidate_digest':candidate['record']['digest'],
                 'source_hash':page['source']['source_content_hash'],'status':'claimed','claimed_at':self.clock(),
                 'posting_binding':authorized}
         intent['before_ledger_digest']=before_digest
-        if registered is not None:
-            intent.update(registered.claim_fields());registered.before_claim(self,latest,before_digest,intent)
+        if executor is not None:
+            intent.update(executor.claim_fields());executor.before_claim(self,latest,before_digest,intent)
         latest['pages'][key]['units'][uid]['intent']=intent;latest['generation']+=1
         self.store.save(latest);self.written+=1
-        if registered is not None:registered.after_claim(self,latest)
+        if executor is not None:executor.after_claim(self,latest)
         from .receipt_pipeline import ReceiptPipeline
         try:
-            guard=execution_guard if registered is None else lambda:registered.authorize(self,key,uid,record,expected)
+            guard=execution_guard if executor is None else lambda:executor.authorize(self,key,uid,record,expected)
             scoped=ScopedWriter(self.db,categories,expected,before_digest,guard=guard)
             ReceiptPipeline(scoped,None,clock=lambda:candidate['prepared_at'])._materialize_result(
                 ReceiptResult.model_validate(validation['parsed']),ledger_source_id(uid),
@@ -353,15 +379,51 @@ class PageIntake:
         actual=exact_readback(self.db,expected,before_digest)
         if actual!='complete':return {'status':actual,'write_outcome':'unknown','retry_allowed':False}
         if execution_guard is not None:execution_guard()
-        if registered is not None:registered.authorize(self,key,uid,record,expected)
+        if executor is not None:executor.authorize(self,key,uid,record,expected)
         latest=self.store.load();saved=latest['pages'][key]['units'][uid]
         if saved['intent']!=intent:raise StateError('pdf_intake_posting_intent_changed')
         saved['status']='imported';saved['intent']['status']='complete'
         saved['readback']={'plan_digest':expected['digest'],'receipt_id':'R-'+ledger_source_id(uid),
                            'import_id':'receipt:'+ledger_source_id(uid),'verified_at':self.clock()}
         latest['generation']+=1;self.store.save(latest)
-        if registered is not None:registered.after_native_complete(self,latest)
+        if executor is not None:executor.after_native_complete(self,latest)
         return {'status':'imported','write':1,'items':expected['item_count'],'total':expected['total']}
+
+    def post_automatic_candidate(self,execution,*,apply=False):
+        """Same native writer; an exact automatic owner intent owns this Unit."""
+        from .receipt_normal_candidate import AutomaticPDFExecution
+        if type(execution) is not AutomaticPDFExecution:raise StateError('pdf_registered_execution_required')
+        intent=execution.intent;key,uid=intent['page_key'],intent['unit_id']
+        record=self.store.load()['pages'][key];unit=record['units'][uid]
+        if unit['intent'] is not None or unit['status'] in TERMINAL:raise StateError('pdf_registered_reconciliation_required')
+        from .receipt_saved_item_evidence import evaluate as evaluate_saved
+        categories=self.db.categories();validation=evaluate_saved(unit['candidate']['record'],categories)
+        if validation['status']!='ready_to_confirm' or validation['parsed']!=intent['parsed']:
+            raise StateError('pdf_intake_candidate_stale')
+        expected=plan(validation['parsed'],uid,record['page'],categories,unit['candidate']['prepared_at'])
+        if expected!=intent['native_plan']:raise StateError('pdf_intake_plan_replay_changed')
+        execution.authorize(self,key,uid,record,expected)
+        return self._post(key,uid,record,validation,categories,expected,apply=apply,automatic=execution)
+
+    def reconcile_automatic_candidate(self,execution):
+        """Close only an exactly completed write; never resend an append."""
+        from .receipt_normal_candidate import AutomaticPDFExecution
+        if type(execution) is not AutomaticPDFExecution:raise StateError('pdf_registered_execution_required')
+        intent=execution.intent;key,uid=intent['page_key'],intent['unit_id'];expected=intent['native_plan']
+        record=self.store.load()['pages'][key];saved=record['units'][uid];claim=saved['intent']
+        if (type(claim) is not dict or claim.get('posting_origin')!='automatic_owner_pdf_v1'
+                or claim['request_id']!=execution.request_id or claim['plan']!=expected or claim['status']!='claimed'):
+            raise StateError('pdf_registered_reconciliation_required')
+        execution.authorize(self,key,uid,record,expected);execution.verify_complete_financial()
+        if exact_readback(self.db,expected,intent['context']['before_ledger_digest'])!='complete':
+            raise StateError('pdf_registered_reconciliation_required')
+        latest=self.store.load()
+        if latest['pages'][key]!=record:raise StateError('pdf_intake_recovery_state_changed')
+        unit=latest['pages'][key]['units'][uid];unit['status']='imported';unit['intent']['status']='complete'
+        unit['readback']=dict(plan_digest=expected['digest'],receipt_id='R-'+ledger_source_id(uid),
+            import_id='receipt:'+ledger_source_id(uid),verified_at=self.clock())
+        latest['generation']+=1;self.store.save(latest);execution.after_native_complete(self,latest)
+        return dict(status='imported',write=1,items=expected['item_count'],total=expected['total'])
 
     def prepare_manual(self,key,uid,snapshot):
         """Request input only. A simulated shape proof never enables posting."""
@@ -459,7 +521,7 @@ class PageIntake:
             # This typed plan belongs to the native writer. The old page-only
             # readback cannot close or replay its financial attempt.
             raise StateError('pdf_registered_reconciliation_required')
-        if apply and intent.get('posting_origin')=='registered_owner_pdf_v1' and intent['status']!='complete':
+        if apply and intent.get('posting_origin') in {'registered_owner_pdf_v1','automatic_owner_pdf_v1'} and intent['status']!='complete':
             # Its owner result and financial parent may also be UNKNOWN. Old
             # automatic/manual recovery cannot independently close that fence.
             raise StateError('pdf_registered_reconciliation_required')

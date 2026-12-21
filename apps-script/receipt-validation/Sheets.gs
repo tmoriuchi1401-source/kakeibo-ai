@@ -28,7 +28,7 @@ function receiptSheetsCheckRow_(r,hash,allowSinglePagePdf=false) {
      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r[9]))
     throw Error('receipt_sheets_row_invalid');
   const s=JSON.parse(r[5]);
-  if(s.schema!=='receipt-review-purpose-v1')receiptSheetsSource_(s.source,allowSinglePagePdf);
+  if(!['receipt-review-purpose-v1','receipt-review-automatic-v1'].includes(s.schema))receiptSheetsSource_(s.source,allowSinglePagePdf);
   const source=s.source || {source_id:'',version:'',sha256:''};
   if(receiptCanonical_(s)!==r[5] || hash(r[5])!==r[6] || s.case_id!==r[1] ||
      source.source_id!==r[2] || (source.version || "")!==r[3] || source.sha256!==r[4] ||

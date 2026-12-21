@@ -217,14 +217,13 @@ def test_unknown_review_only_units_do_not_monopolize_normal_slot_but_ready_resul
                 units={'unit-id':dict(status='needs_review',intent=None,candidate=dict(record={'saved':True}))}))
     root=dict(receipt_hosted_v1=dict(requests={'structure-UUID':dict(kind='pdf_structure',native_ref=dict(namespace='pdf_registry',key=SID))}))
     before=deepcopy((records,root))
-    monkeypatch.setattr('app.receipt_item_review.fields',lambda _: {})
-    monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'needs_review'})
+    monkeypatch.setattr('app.receipt_saved_item_evidence.evaluate',lambda *a:{'status':'needs_review'})
     assert not c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
-    monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'ready_to_confirm'})
+    monkeypatch.setattr('app.receipt_saved_item_evidence.evaluate',lambda *a:{'status':'ready_to_confirm'})
     assert c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
     assert (records,root)==before
     records['p1'].update(status='units_observed',analysis={'saved':True})
-    monkeypatch.setattr('app.receipt_item_review.evaluate',lambda *a:{'status':'needs_human_completion'})
+    monkeypatch.setattr('app.receipt_saved_item_evidence.evaluate',lambda *a:{'status':'needs_human_completion'})
     assert c.resumable_pdf(config(),SOURCE,dict(pages=records),root,normal_automation=True,categories=[('食費','食料品')])
 
 

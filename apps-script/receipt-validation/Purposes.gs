@@ -138,6 +138,7 @@ function purposeCaseConflict_(a,b) {
   return !native || native.purpose==='ACCOUNTING_POST';
 }
 function purposeSnapshotBinding_(s,e) {
+  if(s?.schema==='receipt-review-automatic-v1')return receiptAutomaticSnapshotBinding_(s,e);
   const manual=['legacy_manual','pdf_accounting'].includes(e.kind);
   if(!purposeKeys_(s,['schema','case_id','source','purpose','native_ref','baseline_digest','input_version','inputs']) ||
      ['schema','case_id','source','purpose','native_ref','baseline_digest'].some(k=>receiptCanonical_(s[k])!==receiptCanonical_(e[k])) ||
@@ -147,6 +148,19 @@ function purposeSnapshotBinding_(s,e) {
        s.inputs.items.some((v,n)=>!purposeLiteral_(v) && !(n%9===8 && typeof v==='boolean'))) ||
      s.input_version!==receiptSheetsHash_(receiptCanonical_(s.inputs)) || e.hold_reason)
     throw Error('review_purpose_snapshot_invalid');
+}
+function receiptCandidateLayout_() {
+  return typeof receiptColumnLayout_==='function'?receiptColumnLayout_():REVIEW_COLUMN_LAYOUT;
+}
+function receiptAutomaticSnapshotBinding_(s,e) {
+  const m=receiptCandidateLayout_(),width=s?.inputs?.cells?.length+3,
+    allowed=[m.width,...(typeof REVIEW_COLUMN_LAYOUT_V1==='object'?[REVIEW_COLUMN_LAYOUT_V1.width]:[])],
+    expected=receiptColumnExpand_(purposeReviewRow_(e),e).slice(0,width),cells=expected.filter((_,i)=>![4,5,6].includes(i));
+  if(e.kind!=='pdf_accounting' || e.purpose!=='ACCOUNTING_POST' || e.hold_reason ||
+     !purposeKeys_(s,['schema','case_id','source','baseline_digest','input_version','inputs']) ||
+     ['case_id','source','baseline_digest'].some(k=>receiptCanonical_(s[k])!==receiptCanonical_(e[k])) ||
+     !allowed.includes(width) || !purposeKeys_(s.inputs,['cells']) || receiptCanonical_(s.inputs.cells)!==receiptCanonical_(cells) ||
+     s.input_version!==receiptSheetsHash_(receiptCanonical_(s.inputs)))throw Error('normal_candidate_snapshot_invalid');
 }
 function purposeResultBinding_(r,e) {
   if(r.purpose!==e.purpose || !['ACCOUNTING_POST','TRANSACTION_CORRECTION'].includes(e.purpose) &&

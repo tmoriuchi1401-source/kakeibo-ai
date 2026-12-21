@@ -34,7 +34,7 @@ def completed_failure(report):
     if (report.get('status')=='analysis_failed' and diagnostic.get('failure_kind')in {'response_schema','response_processing','adapter_contract'}
             and diagnostic.get('failure_stage')=='response_schema' and report.get('gemini_responses',0)>=1):
         return 'response_schema'
-    if report.get('status')=='receipt_segmentation_review' and report.get('gemini_responses')==2:
+    if report.get('status')=='receipt_segmentation_review' and report.get('gemini_responses',0)+report.get('gemini_cached_responses',0)==2:
         return 'segmentation_review'
     return None
 
@@ -115,7 +115,10 @@ def finish(record,report,now,*,provenance=None):
 
 def finish_known(record,cause,now,*,calls=None,responses=None,provenance=None):
     if cause not in CAUSES:raise StateError('pdf_analysis_outcome_changed')
-    if (record['status']!='analysis_started' or record['analysis'] or record['units']
+    cached=record.get('analysis_checkpoint',{})
+    checkpointed=(record['status']=='analysis_checkpointed' and cached.get('pending')is None and len(cached.get('readings',[]))==2)
+    if checkpointed and cause!='segmentation_review':raise StateError('pdf_analysis_outcome_changed')
+    if (record['status']!='analysis_started' and not checkpointed or record['analysis'] or record['units']
             or type(now)is not int or now<=0):raise StateError('pdf_analysis_outcome_changed')
     previous=deepcopy(record.get(KEY,[]))
     reserved={k:deepcopy(v)for k,v in record.items()if k!=KEY}
@@ -151,7 +154,11 @@ def validate(record):
                 or type(e['retry_after'])is not int or e['retry_after']!=(e['finished_at']+RETRY_DELAY if e['cause']=='api_503'else 0)
                 or not (e['calls']is None and e['responses']is None and 'provenance'in e
                     or type(e['calls'])is int and 1<=e['calls']<=6
-                    and type(e['responses'])is int and 0<=e['responses']<=e['calls'])):raise ValueError()
+                    and type(e['responses'])is int and 0<=e['responses']<=e['calls']
+                    or e['cause']=='segmentation_review' and type(e['calls'])is int and type(e['responses'])is int
+                    and e['calls']==e['responses']==0
+                    and e['reservation'].get('status')=='analysis_checkpointed'
+                    and len(e['reservation'].get('analysis_checkpoint',{}).get('readings',[]))==2)):raise ValueError()
         if 'provenance'in e:
             import re
             p=e['provenance']
@@ -171,9 +178,13 @@ def validate(record):
                     or type(issue['path'])is not list or len(issue['path'])>16
                     or any(not(type(p)is int and 0<=p<=300 or type(p)is str and p in FIELDS)for p in issue['path'])):raise ValueError()
         reserved=e['reservation']
-        if (type(reserved)is not dict or set(reserved)-{RETRY_KEY}!={'page','status','authority','units','analysis'}
+        if (type(reserved)is not dict or set(reserved)-{RETRY_KEY,'analysis_checkpoint'}!={'page','status','authority','units','analysis'}
                 or any(reserved['page'][k]!=record['page'][k]for k in ('source','page_number','stable_page_identity'))
-                or reserved['status']!='analysis_started' or reserved['units']or reserved['analysis']):raise ValueError()
+                or reserved['status']not in {'analysis_started','analysis_checkpointed'} or reserved['units']or reserved['analysis']):raise ValueError()
+        if reserved['status']=='analysis_checkpointed':
+            from .pdf_analysis_checkpoint import validate as validate_checkpoint
+            validate_checkpoint(reserved.get('analysis_checkpoint'))
+            if reserved['analysis_checkpoint']['pending']is not None or len(reserved['analysis_checkpoint']['readings'])!=2:raise ValueError()
         reconstruct=deepcopy(reserved)
         if previous:reconstruct[KEY]=deepcopy(previous)
         if digest(reconstruct)!=e['reservation_digest']or digest(previous)!=e['previous_history_digest']:raise ValueError()
