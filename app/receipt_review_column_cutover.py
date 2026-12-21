@@ -143,6 +143,12 @@ def selected_configuration(env):
     return config if env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE') in {'preview','apply'} else None
 
 
+def selected_capacity_configuration(env):
+    from .receipt_review_capacity_cutover import SCHEMA as capacity_schema
+    config=selected_configuration(env)
+    return config if config is not None and config['schema']==capacity_schema else None
+
+
 def restoration_configuration(env,config):
     info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
     restore=info.get('review_column_restore') if type(info) is dict else None
@@ -479,7 +485,12 @@ def run_from_environment(settings,env,*,apply):
     elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restore:restoration_preflight(native,config)
     else:preflight(native,config)
-    require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
+    installed=native.value['receipt_hosted_v1'].get('review_only_plan')
+    require(review_only_configuration(env)==installed)
+    # A normal-scope Root has already retired its old two-case legacy plan.
+    # Capacity maintenance is independently bound to the complete pinned UI
+    # backup and remains financial-OFF; never reinstall that historical plan.
+    require(config['schema']==capacity.SCHEMA or installed is not None)
     folder=review_source_folder(settings,native,env);manifest=native.value['manifest']
     observer=open_registration_observer(env,manifest,settings.spreadsheet_id,folder)
     port,binding=_open_port(env,manifest,settings.spreadsheet_id,folder)
@@ -488,7 +499,7 @@ def run_from_environment(settings,env,*,apply):
     catalog=observer.catalog();require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
     entries=[json.loads(row[4]) for row in catalog['valueRanges'][0].get('values',[])[1:]]
     sources={e['source']['source_id']:e['source'] for e in entries if e.get('source')}
-    fixed_sources={e['source']['source_id']:e['source'] for e in native.value['receipt_hosted_v1']['review_only_plan']['entries'] if e.get('source')}
+    fixed_sources={e['source']['source_id']:e['source'] for e in (installed or {}).get('entries',[]) if e.get('source')}
     require(all(sources.get(sid)==source for sid,source in fixed_sources.items()))
     def observe():
         # No original download/reanalysis. UI cutover may not change even metadata.

@@ -426,7 +426,7 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         if amazon_catchup and source == "amazon":extra["amazon_catchup"]=True
         return run_durable_source(store, local, lambda _path: invoke(source, apply=effective_apply, env=prepared, **extra), apply=effective_apply)
     def run(source):
-        from .receipt_review_column_cutover import selected_configuration as column_configuration
+        from .receipt_review_column_cutover import selected_configuration as column_configuration,selected_capacity_configuration
         column_preview=source=='receipts' and not apply and column_configuration(env) is not None
         from .receipt_source_operation import selected_configuration as source_configuration
         source_preview=source=='receipts' and not apply and source_configuration(env) is not None
@@ -456,7 +456,8 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
                 manual_preflight(native, posting_plan)  # GET-only before the financial parent reservation.
             source_operation = source_configuration(env)
             if posting_plan is None and pdf_plan is None and (review_only_configuration(env) is not None
-                    or source_operation is not None and source_operation['mode'] == 'restore'):
+                    or source_operation is not None and source_operation['mode'] == 'restore'
+                    or selected_capacity_configuration(env) is not None):
                 from hashlib import sha256
                 from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
                 prepared=dict(env,RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())

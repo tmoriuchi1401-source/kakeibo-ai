@@ -92,12 +92,20 @@ class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
         self._execution_boundary()
         metadata=review_only_configuration(self.env)
         if metadata is None:
+            # An explicit whole-UI capacity plan is a separate metadata target.
+            # It must not reinstall the retired two-source legacy plan. The
+            # native/Script preflights still require financial-OFF, a pinned
+            # backup, exact owner/bindings and quiescence; this authority cannot
+            # apply any financial plan or claim the READY parent.
+            from .receipt_review_column_cutover import selected_capacity_configuration,execution_request as column_execution
+            capacity=selected_capacity_configuration(self.env)
             # A typed financial target may be observed without resurrecting
             # the retired legacy plan. This remains PREVIEW/GET only; the
             # native writer still rejects this exact read-only authority.
             from .receipt_source_operation import selected_configuration,execution_request as source_execution
             source=selected_configuration(self.env)
-            if source is not None and source['mode']=='restore':source_execution(self.env)
+            if capacity is not None:column_execution(self.env,capacity)
+            elif source is not None and source['mode']=='restore':source_execution(self.env)
             else:
                 from .receipt_pdf_posting import configuration,execution_request
                 preview=configuration(self.env)

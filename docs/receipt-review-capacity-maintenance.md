@@ -49,6 +49,13 @@ typed schema; it does not intercept scheduled normal receipt processing. Preview
 and apply still use the existing manual scope, review-only parent and owner.
 The existing `review_column_restore` selection permits only an explicit apply
 of a completed cutover with independently retained full postimage evidence.
+After normal-inbox activation the Root no longer contains the retired two-case
+legacy review plan. An explicitly typed capacity configuration selects the same
+metadata-only authority and READY-parent path without reinstalling that plan.
+The financial parent is never reserved, completed or released by maintenance.
+The native and Script gates still require financial-OFF and the pinned complete
+UI preimage; no other maintenance schema obtains this admission. Historical
+row-to-column operations retain their original legacy-plan requirements.
 
 Restoration compares the entire writable postimage, including newly inserted
 cells and formatting. New drafts, registrations, products, notes, formulas or
