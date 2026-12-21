@@ -13,15 +13,25 @@ from .receipt_privacy_gate import evaluate_receipt_privacy,require_receipt_ai_pe
 from .receipt_pdf_units import MAX_PAGE_PIXELS,is_pdf
 from pydantic import BaseModel,ConfigDict,Field,model_validator
 from typing import Annotated
-from .receipt_plan.models import ReceiptResult
+from .receipt_plan.models import ReceiptResult,ReceiptItem
 
 Coordinate=Annotated[int,Field(strict=True,ge=0,le=1000)]
+
+
+class WireReceiptItem(ReceiptItem):
+    # External omission is not evidence of one purchased unit. Keep historical
+    # persisted ReceiptItem defaults and frozen snapshots unchanged.
+    quantity:float|None=None
+
+
+class WireReceiptResult(ReceiptResult):
+    items:list[WireReceiptItem]
 
 class WireLocatedReceipt(BaseModel):
     """Gemini's documented page-relative [ymin,xmin,ymax,xmax] geometry."""
     model_config=ConfigDict(extra='forbid',hide_input_in_errors=True)
     bbox:list[Coordinate]=Field(min_length=4,max_length=4)
-    receipt:ReceiptResult
+    receipt:WireReceiptResult
     item_boxes:list[list[Coordinate]]=Field(default_factory=list,max_length=300)
     @model_validator(mode='after')
     def strict_geometry(self):
@@ -173,6 +183,8 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
 支払日YYYY-MM-DD、原本の正のtotal、明細とtotal整合、既存カテゴリだけを使用。新カテゴリ禁止。
 商品/数量/税/値引きを原本から読み、架空の調整額禁止。transaction_kindはpurchase/buyback/unknown。
 商品ごとに税込の明細金額を抽出。数量が読めれば数量も。数量×単価と明細金額を区別する。
+数量は明示された個数・重量だけを読む。明記がない/読めない場合はquantity=null。1個と推定しない。
+商品行の先頭の部門コード・税区分番号は数量ではない。商品名に品番以外の部門コード・税区分を混入しない。
 特定商品に対応する値引きはその商品のamountへ反映。全体値引き・クーポンは印字金額を負の明細とし、二重値引き禁止。
 税抜商品が並ぶ場合は、印字された外税を独立明細にしてよい。税率別外税をすべて読む。内税・小計・税対象額を加算しない。
 全商品・値引き・外税を上から下まで読む。差額を埋める架空の調整額は禁止。totalを明細合計で置き換えない。
