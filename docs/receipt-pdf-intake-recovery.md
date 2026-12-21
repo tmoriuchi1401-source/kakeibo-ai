@@ -63,3 +63,39 @@ out of Git/CI artifacts. Restore the exact prior owner configuration after the
 bounded operator and independently read back all affected state before normal
 continuation. Synthetic tests or a green workflow do not prove production
 posting, scheduled acceptance or new iPhone device acceptance.
+
+## Completed independent bank progress
+
+The fixed approved business record and original UUID remain immutable when a
+normal bank schedule completes while receipt reconciliation is pending. The
+default exact-parent comparison still rejects changed parent bytes. An optional
+`receipt-parent-bank-noop-observation-v1` is observation, never new authority.
+It is supported only for the already-delivered, zero-UI mode.
+
+Its authenticated GET-only collector independently checks three contiguous
+Drive revisions of both parent and bank state. The first parent bytes must be
+the approved record's exact pending parent; only bank begin/complete may follow.
+Every other source, including the stopped receipt, stays exact. The bank native
+state must be ready/pending/ready, preserving every file except its normal
+recurring history/checkpoint database. Its schema and all old history stay
+exact; exactly one safe no-op row is added, every financial count is zero, and
+the checkpoint is unchanged or advances normally to that row's window end.
+No financial journal, lease, UNKNOWN, file set or unrelated state may change.
+
+The actual run/job must be successful, attempt-one, main, event=schedule and the
+existing bank cron, on the same code SHA as the fixed failed receipt run. Exact
+job times, the current saved parent counts, reviewed bank execution contract,
+zero-write/zero-UI log fields, full revision suffix and current bytes/metadata
+must agree. Source-report duration includes parent persistence; saved child
+duration is preserved separately and both must fit the actual job interval.
+Missing history, extra revisions, other-source changes, financial effects,
+failed/unknown jobs or changed business data stop before any native write.
+
+The original record is not rebased, replaced or reminted. The audit stores the
+compact observation and proof digest, not bank database bytes or raw logs.
+Release compares the independently proved CURRENT parent and changes only the
+receipt stop plus its normal generation increment, preserving the completed
+bank progress. Native writes remain at most two, parent release one, and UI,
+finance, AI, bank, registry and original writes zero. Existing common concurrency
+and every original native/UI/financial/identity guard remain mandatory. This
+observer adds no schedule, workflow, authentication, resource or financial path.
