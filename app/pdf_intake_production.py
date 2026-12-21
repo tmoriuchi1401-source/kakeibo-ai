@@ -265,6 +265,7 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     ordered=rotate(plans,cursor['pdf'],key=lambda s:s['source_id'])
     reviewed={r.get('native_ref',{}).get('key') for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()}
     from .receipt_normal_candidate import request_hint
+    from .receipt_saved_unit_source import eligible as saved_unit_eligible
     if work_kind not in {'all','saved','remaining'}:raise StateError('pdf_intake_work_kind_invalid')
     structure_reviewed={r.get('native_ref',{}).get('key')
         for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()
@@ -278,7 +279,7 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
         for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
             if r['analysis'] or r['units']:
                 units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and (uid not in reviewed
-                    or not unknown and categories is not None and request_hint(root,uid) is not None)
+                    or categories is not None and request_hint(root,uid) is not None and (not unknown or saved_unit_eligible(state,uid)))
                        and not u.get('candidate',{}).get('ui_projected')]
                 if units:
                     from .receipt_item_review import evaluate,fields
@@ -499,7 +500,8 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         from .receipt_normal_candidate import request_hint,complete as complete_candidate
                         from .receipt_saved_item_evidence import evaluate as evaluate_saved
                         automatic_id=request_hint(unified_runtime.owner.store.value,uid)
-                        if (financial_write and not unknown and not unit['candidate'].get('ui_projected') and automatic_id is not None
+                        from .receipt_saved_unit_source import eligible as saved_unit_eligible
+                        if (financial_write and (not unknown or saved_unit_eligible(context.store.load(),uid)) and not unit['candidate'].get('ui_projected') and automatic_id is not None
                                 and evaluate_saved(unit['candidate']['record'],runner.db.categories())['status']=='ready_to_confirm'):
                             before_effect()
                             answer=complete_candidate(unified_runtime,runner,automatic_id,apply=apply and financial_write,

@@ -341,7 +341,8 @@ def make_pdf_case(store,kind,key):
     if kind=='pdf_structure' and [p['page_number'] for p in pages]!=list(range(1,source['page_count']+1)):
         reason='native_pdf_complete_page_inventory_required'
     if not reason and any(r['page']['source']==source and r['status']=='analysis_started' for r in store.load()['pages'].values()):
-        reason='native_pending_unknown_no_retry'
+        from .receipt_saved_unit_source import eligible as saved_unit_eligible
+        if kind!='pdf_accounting' or not saved_unit_eligible(store.load(),key):reason='native_pending_unknown_no_retry'
     draft={};categories=[]
     if kind=='pdf_accounting' and observed['items_view'] and not reason:
         fields=observed['items_view']['fields'];draft={k:fields[k] for k in ('date','merchant','amount','payment')};draft['note']=fields['memo']

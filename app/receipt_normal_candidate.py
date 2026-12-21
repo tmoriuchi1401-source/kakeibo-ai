@@ -231,7 +231,8 @@ def _complete(runtime,runner,rid,*,apply=False,admit=None):
     for name,item in native.value.get('confirmation_items',{}).items():
         if item['source']['source_id']==source['source_id'] or item['source']['sha256']==source['sha256']:
             require(closed_intake_metadata(name,item,source,exact_source=True) or metadata_history(name,item,source,runtime.inbox_confirmation))
-    whole_source_ai(runner.store,record['page']);categories=runner.db.categories()
+    from .receipt_saved_unit_source import authorize as authorize_saved_source
+    authorize_saved_source(runner.store,record['page'],uid);categories=runner.db.categories()
     observation=runtime.review.observe_candidate(rid)
     intent=prepare_intent(entry,request,observation,record['units'][uid],record['page'],categories,page_key=key)
     from .receipt_purchase_link import existing_purchase
@@ -327,7 +328,9 @@ class AutomaticPDFExecution:
             and list(map(tuple,runner.db.categories()))==list(map(tuple,context['categories'])))
         current=runner.store.load()
         require(digest(current)==(self.current_digest or context['before_registry_digest']))
-        whole_source_ai(runner.store,record['page'])
+        from .receipt_saved_unit_source import authorize as authorize_saved_source
+        allowed=self.expected_claim['pages'][key]['units'][uid]['intent'] if self.expected_claim is not None else None
+        authorize_saved_source(runner.store,record['page'],uid,allowed_intent=allowed)
 
     def claim_fields(self):
         return dict(posting_origin='automatic_owner_pdf_v1',owner_plan_digest=digest(self.intent['native_plan']))
