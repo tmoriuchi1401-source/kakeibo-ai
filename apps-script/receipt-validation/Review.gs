@@ -475,13 +475,21 @@ function receiptReviewSharedSource_(e,c,observeOnly) {
       request.result?.request_id===e.request_id && request.result.purpose===e.purpose &&
       request.result.posting_authority===false && request.result.financial_write_count===0 &&
       request.result.snapshot_digest===request.snapshot_digest && /^[a-f0-9]{64}$/.test(request.snapshot_digest);
+    const automatic=observeOnly==='automatic' && e.kind==='pdf_accounting' && !e.hold_reason &&
+      request?.state==='started' && request.phase==='automatic' &&
+      request.automatic?.schema==='receipt-normal-candidate-intent-v1' && request.automatic.phase==='claim_started' &&
+      same(request.automatic.entry,e) && request.automatic.before_request?.state==='draft' &&
+      request.automatic.before_request.phase==='intake' && request.automatic.before_request.entry_digest===request.entry_digest &&
+      same(request.automatic.before_request.native_ref,e.native_ref) && request.automatic.before_request.snapshot_digest===e.baseline_digest &&
+      request.snapshot_digest===receiptSheetsHash_(receiptCanonical_(request.automatic.snapshot));
+    if(automatic)receiptAutomaticSnapshotBinding_(request.automatic.snapshot,e);
     if(!binding || !same(binding,b) || !Array.isArray(binding.native_refs) || !binding.native_refs.some(r=>
        r.namespace===e.native_ref.namespace && r.key===e.native_ref.key && r.snapshot_digest===e.native_ref.snapshot_digest &&
        r.source_digest===receiptSheetsHash_(receiptCanonical_(native))) ||
-       !request || request.schema!=='receipt-native-review-request-v1' || !(complete ||
+       !request || request.schema!=='receipt-native-review-request-v1' || !(complete || automatic ||
          ['started','draft'].includes(request.state) && request.phase==='intake') ||
        request.case_id!==e.case_id || !same(request.native_ref,e.native_ref) ||
-       request.entry_digest!==receiptSheetsHash_(receiptCanonical_(e)) || !complete && request.snapshot_digest!==e.baseline_digest ||
+       request.entry_digest!==receiptSheetsHash_(receiptCanonical_(e)) || !complete && !automatic && request.snapshot_digest!==e.baseline_digest ||
        (own?b.metadata.owners[0].emailAddress!==c.owner_email:b.metadata.owners[0].emailAddress===c.owner_email) ||
        ![[c.owner_email,own?'owner':'writer'],[current.plan.service_account_email,'writer']].every(([mail,role])=>b.metadata.permissions.some(p=>p.emailAddress===mail && p.role===role)) ||
        e.kind==='medical' && (!own || snapshot.kind!=='medical' || source.classification!=='medical') ||

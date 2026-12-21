@@ -32,7 +32,7 @@ class OwnerReviewPort:
         self.deployment_id = deployment_id
 
     def rpc(self, action, **data):
-        if action not in {'lookup', 'lookup_case', 'pending', 'read', 'intake', 'claim', 'writing', 'finish', 'rearm', 'status'}:
+        if action not in {'lookup', 'lookup_case', 'pending', 'read', 'intake', 'claim', 'writing', 'finish', 'rearm', 'status','observe_candidate','claim_candidate'}:
             raise StateError('receipt_review_command_forbidden')
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
@@ -99,6 +99,8 @@ class OwnerReviewPort:
     def pending(self): return self.rpc('pending')
     def status(self): return self.rpc('status')
     def read(self, rid): return self.rpc('read', request_id=rid)
+    def observe_candidate(self,rid):return self.rpc('observe_candidate',request_id=rid)
+    def claim_candidate(self,rid,file_id,payload_sha256):return self.rpc('claim_candidate',request_id=rid,file_id=file_id,payload_sha256=payload_sha256)
     def intake(self, entry, row): return self.rpc('intake', entry=entry, row=row)
     def claim(self, rid, before): return self.rpc('claim', request_id=rid, before=before)
     def writing(self, rid, before, result): return self.rpc('writing', request_id=rid, before=before, result=result)

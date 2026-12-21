@@ -18,7 +18,7 @@ from .drive_run_state import StateError
 from .pdf_intake_authority import digest, page_key, eligible_for_hga
 from .pdf_intake_registry import DriveRegistryIO, RegistryStore, TERMINAL, DriveReadDeferred
 from .pdf_intake_runner import PageIntake, observe_source
-from .receipt_item_review import card
+from .receipt_item_review import card,evaluate,fields
 from .receipt_item_review_ui import SCHEMA, encoded_rows, requests, read_snapshot, cell_range
 from .pdf_review_fields import SHEET_ID, original_uri
 
@@ -264,6 +264,7 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     cursor=progress(root)
     ordered=rotate(plans,cursor['pdf'],key=lambda s:s['source_id'])
     reviewed={r.get('native_ref',{}).get('key') for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()}
+    from .receipt_normal_candidate import request_hint
     if work_kind not in {'all','saved','remaining'}:raise StateError('pdf_intake_work_kind_invalid')
     structure_reviewed={r.get('native_ref',{}).get('key')
         for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()
@@ -276,7 +277,8 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
         saved=[];projection=[];fresh=[];review=[]
         for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
             if r['analysis'] or r['units']:
-                units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and uid not in reviewed
+                units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and (uid not in reviewed
+                    or not unknown and categories is not None and request_hint(root,uid) is not None)
                        and not u.get('candidate',{}).get('ui_projected')]
                 if units:
                     from .receipt_item_review import evaluate,fields
@@ -490,9 +492,21 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         # or a reason to replay the old projection's inputs.
                         outcome={'status':'terminal','write':0}
                     elif unified_runtime is not None and (unit['candidate'].get('ui_projected')or has_unit_review(unified_runtime,uid)):
-                        # Legacy input/confirmation belongs to its native owner.
-                        # Display its native hold; never read/adopt old UI cells.
-                        outcome={'status':'posting_authority_required','write':0}
+                        # Only a native draft with independently ready evidence
+                        # may enter the exact default-input automatic lane.
+                        # Changed drafts and legacy confirmations stay owned.
+                        from .receipt_normal_candidate import request_hint,complete as complete_candidate
+                        automatic_id=request_hint(unified_runtime.owner.store.value,uid)
+                        if (financial_write and not unknown and not unit['candidate'].get('ui_projected') and automatic_id is not None
+                                and evaluate(unit['candidate']['record'],fields(unit['candidate']['record']),runner.db.categories())['status']=='ready_to_confirm'):
+                            before_effect()
+                            answer=complete_candidate(unified_runtime,runner,automatic_id,apply=apply and financial_write,
+                                admit=lambda:window.can_start('write') if window is not None else monotonic()-started<PROCESS_BUDGET_SECONDS)
+                            if answer.get('state')=='記帳済み':
+                                saved=unified_runtime.owner.store.value['receipt_hosted_v1']['requests'][automatic_id]['automatic']['native_plan']
+                                outcome=dict(status='imported',write=1,items=saved['item_count'],total=saved['total'])
+                            else:outcome=dict(status=answer['status'],write=0)
+                        else:outcome={'status':'posting_authority_required','write':0}
                     elif unit['candidate'].get('ui_projected'):
                         snapshot=projection.snapshot(key,uid)
                         before_effect()

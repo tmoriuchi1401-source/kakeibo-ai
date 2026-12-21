@@ -106,6 +106,10 @@ def stage_review_only_plan(runtime):
 
 
 def check_request(value, rid=None):
+    if type(value) is dict and 'automatic' in value:
+        from .receipt_normal_candidate import check_intent
+        check_intent(value['automatic'],value,rid)
+        return
     application=value.get('application') if type(value) is dict else None
     if application is not None:
         from .receipt_intake_application import check_intent as check_application

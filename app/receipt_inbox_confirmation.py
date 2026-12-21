@@ -120,9 +120,11 @@ def resumable_pdf(config,source,registry,root=None,*,normal_automation=False,cat
     structure_reviewed=any(r.get('kind')=='pdf_structure'and r.get('native_ref',{}).get('namespace')=='pdf_registry'
                            and r['native_ref'].get('key')==source['source_id']
                            for r in (root or {}).get('receipt_hosted_v1',{}).get('requests',{}).values()if r)
+    from .receipt_normal_candidate import request_hint
     return (not unknown and any(r['status'] not in TERMINAL and not r['analysis'] and not r['units'] and due(r,int(time())) for r in records)
         or not unknown and not structure_reviewed and any(r['status']=='analysis_review'for r in records)
-        or any(u['status'] not in TERMINAL and u.get('intent') is None and uid not in reviewed
+        or any(u['status'] not in TERMINAL and u.get('intent') is None and (uid not in reviewed
+                   or normal_automation and not unknown and request_hint(root or {},uid) is not None)
                and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')and ready(u)
                for r in records for uid,u in r['units'].items()))
 
