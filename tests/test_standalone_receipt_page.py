@@ -50,7 +50,7 @@ def test_ambiguity_still_requires_segmentation_review(flag):
     assert segmentation_issues(*pair)
 
 
-@pytest.mark.parametrize('change',['date','merchant','total','items','invalid_date','kind','empty_merchant'])
+@pytest.mark.parametrize('change',['date','merchant','total','invalid_date','kind','empty_merchant'])
 def test_incomplete_or_uncorroborated_transaction_keeps_original_geometry(change):
     pair=readings();r=pair[1].receipts[0].receipt
     if change=='date':r.date='2026-10-08'
@@ -58,10 +58,19 @@ def test_incomplete_or_uncorroborated_transaction_keeps_original_geometry(change
         for reading in pair:reading.receipts[0].receipt.date='not-a-date'
     elif change=='merchant':r.merchant='Another synthetic store'
     elif change=='total':r.total=731
-    elif change=='items':r.items[0].amount=729
     elif change=='kind':r.transaction_kind='unknown'
     elif change=='empty_merchant':r.merchant=''
     assert standalone_page_readings(pair,CATEGORIES) is pair
+
+
+def test_single_receipt_arithmetic_disagreement_is_still_held_after_spatial_normalization():
+    pair=readings();pair[1].receipts[0].receipt.items[0].amount=729
+    normalized=standalone_page_readings(pair,CATEGORIES)
+    assert normalized is not pair and segmentation_issues(*normalized)==[]
+    _,record=candidate(normalized)
+    result=evaluate(record,fields(record),CATEGORIES)
+    assert result['status']!='ready_to_confirm' and 'amount' in result['missing_required']
+    assert 'reread_item_structure_changed' in result['issues']
 
 
 def test_multiple_receipts_and_existing_manifest_never_reassign_identity():

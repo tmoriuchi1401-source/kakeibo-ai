@@ -30,7 +30,10 @@ def annotated(record, readings, categories, *, adjustment_targets=None):
         # Voucher classification is a posting gate, not a reason to erase a
         # separately corroborated product category. The gate itself remains.
         safe=not set(record['legacy']['hard_issues'])-(RESOLVABLE|{'settlement_classification_required'})
-        item['category']='｜'.join(next(iter(pairs))) if stable and safe and item['kind']=='product' else ''
+        # Independently corroborated adjustments retain their category too.
+        # The native evaluator still rejects ambiguous mixed-category global
+        # allocation and conflicts with a product target/category.
+        item['category']='｜'.join(next(iter(pairs))) if stable and safe else ''
         evidence.append({'item_id':item['item_id'],'mapped':mapped,'shape_agrees':same_shape,
             'category_agrees':stable,'category':item['category'],
             'readings':[{'name':s.name,'quantity':s.quantity,'amount':s.amount,
