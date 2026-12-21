@@ -117,7 +117,7 @@ function receiptReviewCase_(e) {
      e.schema!=='receipt-review-b1' || e.case_id!=='receipt:'+e.source.source_id ||
      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(e.request_id) ||
      !Array.isArray(e.slots) || e.slots.length!==8 || new Set(e.slots).size!==8 ||
-     !Array.isArray(e.candidate_rows) || !e.candidate_rows.length || e.candidate_rows.length>100 ||
+     !Array.isArray(e.candidate_rows) || !e.candidate_rows.length || e.candidate_rows.length>300 ||
      !Array.isArray(e.categories) || !e.categories.length ||
      e.categories.some(x=>!Array.isArray(x) || x.length!==2 || x.some(v=>typeof v!=='string' || !v)) ||
      !Array.isArray(e.rules) || e.rules.some(x=>!Array.isArray(x) || x.length!==18) ||
@@ -149,7 +149,7 @@ function receiptReviewOriginals_(e) {
 function receiptReviewSnapshot_(row,e) {
   receiptReviewCase_(e);
   if(e.schema==='receipt-review-purpose-v1')return purposeReviewSnapshot_(row,e);
-  const expanded=row.length===REVIEW_COLUMN_LAYOUT.width,capacity=expanded?REVIEW_COLUMN_LAYOUT.max_items:REVIEW_LIMIT;
+  const expanded=row.length===receiptColumnLayout_().width,capacity=expanded?receiptColumnLayout_().max_items:REVIEW_LIMIT;
   const flat=receiptColumnItems_(row);
   const payment=expanded?row[103]:'';
   if(payment!=='' && (typeof payment!=='string' || !payment.trim() || payment.length>200 ||
@@ -287,7 +287,7 @@ function receiptReviewPorts_(c) {
       const width=ss.getSheetByName('確認').getMaxColumns();
       if(![98,112].includes(width))throw Error('review_ui_width_invalid');
       const rows=read('確認',width).slice(1);
-      if(rows.some(r=>r[0]==='_layout '+REVIEW_COLUMN_LAYOUT.schema))throw Error('review_layout_unbound');
+      if(rows.some(r=>r[0]==='_layout '+receiptColumnLayout_().schema))throw Error('review_layout_unbound');
       return rows;
     },
     decorate:(number,e)=>receiptReviewDecorate_(ss,number,e),
@@ -733,7 +733,7 @@ function receiptReviewRegister_(rid,ports,stage=()=>{}) {
     return receiptReviewSnapshot_(found[0],e);
   };
   const snap=capture(),text=receiptCanonical_(snap),hash=receiptSheetsHash_(text);
-  if(text.length>40000 || table.length>=1000)throw Error('review_capacity');
+  if(text.length>(receiptColumnLayout_().max_cell_text || 40000) || table.length>=1000)throw Error('review_capacity');
   if(text!==receiptCanonical_(capture()) || receiptCanonical_(table)!==receiptCanonical_(ports.readRequests()))throw Error('review_capture_changed');
   // Registration permission is independent of backend enabled and GitHub.
   const c=receiptReviewConfig_();receiptReviewRegisterAllowed_();
@@ -756,7 +756,7 @@ function receiptReviewRegister_(rid,ports,stage=()=>{}) {
 
 function receiptReviewEdited(e) {
   if(!e || !e.range || e.range.getSheet().getName()!=='確認' || e.range.getNumRows()!==1 || e.range.getNumColumns()!==1)return null;
-  if(receiptColumnActive_()?e.range.getRow()!==REVIEW_COLUMN_LAYOUT.register_row || e.range.getColumn()<2:
+  if(receiptColumnActive_()?e.range.getRow()!==receiptColumnLayout_().register_row || e.range.getColumn()<2:
       e.range.getRow()<2 || e.range.getColumn()!==9)return null;
   const match=/^register:([a-f0-9-]{36})$/.exec(e.value);
   if(!match || e.oldValue!=='ready:'+match[1])return null;
@@ -833,15 +833,15 @@ function receiptReviewCommand_(command,ports,c,authority=null) {
       receiptReviewSourceAtRegistration_(e.source,c,e);
     const width=ports.uiWidth?ports.uiWidth():98;
     if(width===112 && e.schema!==PURPOSE_SCHEMA)row=purposeExtendGeneral_(row);
-    if(width===REVIEW_COLUMN_LAYOUT.width)row=receiptColumnExpand_(row,e);
+    if(width===receiptColumnLayout_().width)row=receiptColumnExpand_(row,e);
     if(entries.some(x=>x.request_id===e.request_id || purposeCaseConflict_(x,e)))
       throw Error('review_intake_duplicate');
     if(row.length!==width || receiptCanonical_(row.slice(81,96))!==receiptCanonical_(receiptReviewMachine_(e)) ||
-       row[0]!==e.case_id || (e.schema===PURPOSE_SCHEMA?receiptCanonical_(row)!==receiptCanonical_(width===REVIEW_COLUMN_LAYOUT.width?receiptColumnExpand_(purposeReviewRow_(e),e):purposeReviewRow_(e)):
+       row[0]!==e.case_id || (e.schema===PURPOSE_SCHEMA?receiptCanonical_(row)!==receiptCanonical_(width===receiptColumnLayout_().width?receiptColumnExpand_(purposeReviewRow_(e),e):purposeReviewRow_(e)):
          row[1]!=='一般' || row[3]!==e.import_row[6] || row[8]!=='ready:'+e.request_id) ||
        ports.readUI().some(r=>r[0]===e.case_id) || rows.length>=1000)throw Error('review_intake_binding_invalid');
     const text=receiptCanonical_(e);
-    if(text.length>40000)throw Error('review_case_capacity');
+    if(text.length>(receiptColumnLayout_().max_cell_text || 40000))throw Error('review_case_capacity');
     const stored=[...purposeSourceFields_(e),text,receiptSheetsHash_(text),e.request_id];
     const uiBefore=ports.readUI();
     receiptReviewChange_(ports,[{tab:REVIEW_CASE_TAB,row:rows.length+1,values:stored},

@@ -18,6 +18,8 @@ from .receipt_reimport_production import encoded
 from . import receipt_review_layout as layout,receipt_review_column_migration as migration
 from .receipt_execution_diagnostics import mark
 
+layout=layout.bound(layout.PRIOR_ITEMS)
+
 HISTORY='receipt_review_column_cutover_history'
 SCHEMA='receipt-review-column-cutover-v1'
 
@@ -259,7 +261,7 @@ def column(number):
 def read_grid(observer):
     metadata=observer.book_metadata();props=next(s['properties'] for s in metadata['sheets'] if s['properties']['title']=='確認')
     grid=props['gridProperties'];rows,cols=grid['rowCount'],grid['columnCount']
-    require(1<=rows<=1000 and 2<=cols<=2000)
+    require(1<=rows<=2000 and 2<=cols<=2000)
     chunks=[];step=49000//cols
     for start in range(1,rows+1,step):
         chunks.append(observer._get('',dict(ranges=f"'確認'!A{start}:{column(cols)}{min(rows,start+step-1)}",fields=GRID_FIELDS)))
@@ -365,7 +367,7 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
 
 
 def display_totals(row,entry):
-    """Independent 40-item arithmetic, reusing the exact legacy printed-tax gate."""
+    """Independent item arithmetic, reusing the exact legacy printed-tax gate."""
     items=[row[layout.item_offset(i):layout.item_offset(i)+9] for i in range(layout.MAX_ITEMS)]
     amounts=[v[2] for v in items if v[0] and v[7]=='採用']
     require(all(type(v) in {int,float} and int(v)==v for v in amounts))

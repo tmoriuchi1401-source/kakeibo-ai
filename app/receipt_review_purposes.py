@@ -14,7 +14,7 @@ from uuid import uuid4
 from .drive_run_state import StateError
 from .page_receipt_model import digest
 from .receipt_review_cases import request_id
-from .receipt_review_layout import MAX_ITEMS, LEGACY_ITEMS
+from .receipt_review_layout import MAX_ITEMS, PRIOR_ITEMS, LEGACY_ITEMS, MAX_CELL_TEXT
 
 SCHEMA = 'receipt-review-purpose-v1'
 WIDTH = 112
@@ -131,7 +131,7 @@ def check_case(entry):
                 raise ValueError()
         if entry['baseline_digest'] != digest({k:v for k,v in entry.items() if k not in {'request_id','baseline_digest'}}):
             raise ValueError()
-        if len(json.dumps(entry,ensure_ascii=True)) > 40000:
+        if len(json.dumps(entry,ensure_ascii=True,separators=(',',':'))) > MAX_CELL_TEXT:
             raise ValueError()
     except (KeyError, ValueError, TypeError, AttributeError):
         raise StateError('review_purpose_case_invalid') from None
@@ -185,17 +185,17 @@ def make_row(entry):
 
 def snapshot_from_row(row, entry):
     check_case(entry)
-    from .receipt_review_layout import WIDTH as COLUMN_WIDTH, expand, item_values
-    expanded=type(row) is list and len(row)==COLUMN_WIDTH
+    from .receipt_review_layout import WIDTH as COLUMN_WIDTH, PRIOR_WIDTH, expand, item_values, row_capacity
+    expanded=type(row) is list and len(row) in (PRIOR_WIDTH,COLUMN_WIDTH)
     if entry['hold_reason']:
         raise StateError('review_purpose_display_only_hold')
-    expected = expand(make_row(entry),entry) if expanded else make_row(entry)
+    expected = expand(make_row(entry),entry,capacity=row_capacity(row)) if expanded else make_row(entry)
     editable = KINDS[entry['kind']][3]
     inputs_at = {COLUMNS[name] for name in editable} | {7}
     items_kind=entry['kind'] in {'legacy_manual','pdf_accounting'}
     if items_kind:inputs_at |= set(range(9,81))
     if entry['kind']=='legacy_manual':inputs_at.add(96)
-    if expanded and items_kind:inputs_at |= set(range(WIDTH,COLUMN_WIDTH))
+    if expanded and items_kind:inputs_at |= set(range(WIDTH,len(row)))
     if (type(row) is not list or len(row) != len(expected) or row[8] != 'register:'+entry['request_id']
             or any(row[n] != expected[n] for n in range(len(expected)) if n not in inputs_at | ({4,5,6,8} if items_kind else {6,8}))
             or any(not (literal(row[n]) or items_kind and
@@ -222,7 +222,7 @@ def validate_snapshot(snapshot, entry):
             or any(snapshot.get(k) != entry[k] for k in ('schema','case_id','source','purpose','native_ref','baseline_digest'))
             or type(snapshot.get('inputs')) is not dict or set(snapshot['inputs']) != names
             or any(not literal(v) for k,v in snapshot['inputs'].items() if not (manual and k=='items'))
-            or manual and (type(snapshot['inputs']['items']) is not list or len(snapshot['inputs']['items']) not in (LEGACY_ITEMS*9, MAX_ITEMS*9)
+            or manual and (type(snapshot['inputs']['items']) is not list or len(snapshot['inputs']['items']) not in (LEGACY_ITEMS*9, PRIOR_ITEMS*9, MAX_ITEMS*9)
                 or any(not (literal(v) or n%9==8 and type(v) is bool) for n,v in enumerate(snapshot['inputs']['items'])))
             or snapshot['input_version'] != digest(snapshot['inputs'])):
         raise StateError('review_purpose_snapshot_invalid')

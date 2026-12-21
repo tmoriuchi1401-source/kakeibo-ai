@@ -70,6 +70,7 @@ class UnifiedPDFProjection:
         native=self.service.store.load()
         require(native==self.context.store.load())
         seen=set();targets=sorted(self.targets);self.budget_deferred=0
+        capacity_observed=False
         for index,(kind,key) in enumerate(targets):
             if not self._can_start():
                 self.budget_deferred+=len(targets)-index;break
@@ -77,6 +78,11 @@ class UnifiedPDFProjection:
                     and r.get('native_ref',{}).get('namespace')=='pdf_registry'
                     and r['native_ref'].get('key')==key for r in state['requests'].values()):
                 continue  # Read-only no-op; never replay old input or authority.
+            if not capacity_observed:
+                from .receipt_review_layout import status_capacity
+                self.service.item_capacity=status_capacity(runtime.review.status());capacity_observed=True
+                if not self._can_start():
+                    self.budget_deferred+=len(targets)-index;break
             entry=make_pdf_case(self.service,kind,key);source=entry['source']
             require(type(source) is dict and runtime.purpose_services._source_bindings(entry) is None)
             planned=[s for s in self.plans if s['source_id']==source['source_id']]

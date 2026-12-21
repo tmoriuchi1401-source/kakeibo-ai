@@ -41,7 +41,7 @@ function receiptColumnLegacyBackup_(c) {
     return value.sheets[0];
   }
   const probe=get("'確認'!A1:A1"),p=probe.properties,g=p.gridProperties;
-  if(p.title!=='確認' || g.columnCount!==112 || !Number.isInteger(g.rowCount) || g.rowCount<REVIEW_COLUMN_LAYOUT.fields.length || g.rowCount>1000)
+  if(p.title!=='確認' || g.columnCount!==112 || !Number.isInteger(g.rowCount) || g.rowCount<REVIEW_COLUMN_LAYOUT_V1.fields.length || g.rowCount>1000)
     throw Error('column_cutover_layout');
   const cells=Array.from({length:g.rowCount},()=>Array.from({length:g.columnCount},()=>({}))),
     rows=Array.from({length:g.rowCount},()=>({})),cols=Array.from({length:g.columnCount},()=>({}));
@@ -68,7 +68,7 @@ function receiptColumnLegacyBackup_(c) {
     }))};
 }
 function receiptColumnCutoverTarget_(archive,source) {
-  const m=REVIEW_COLUMN_LAYOUT,target=m.fields.map(([label])=>[{userEnteredValue:{stringValue:label}}]);
+  const m=REVIEW_COLUMN_LAYOUT_V1,target=m.fields.map(([label])=>[{userEnteredValue:{stringValue:label}}]);
   for(const item of archive.cases) {
     const e=receiptReviewCase_(item.entry),values=receiptColumnTo_(item.logical,e);
     m.fields.forEach(([,key],r)=>{
@@ -167,7 +167,7 @@ function receiptHostedColumnCutover(command) {
     const archive=receiptColumnArchiveUnpack_(operation.archive_packed),config=operation.config,source=JSON.parse(archive.source_json);
     if(archive.schema!=='receipt-review-column-cutover-v1' || config.schema!==archive.schema ||
        config.native_file_id!==command.file_id || config.spreadsheet_id!==c.spreadsheet_id || config.owner_quiescence_confirmed!==true ||
-       config.layout_digest!==REVIEW_COLUMN_LAYOUT.digest || archive.record.layout_digest!==config.layout_digest ||
+       config.layout_digest!==REVIEW_COLUMN_LAYOUT_V1.digest || archive.record.layout_digest!==config.layout_digest ||
        receiptSheetsHash_(archive.source_json)!==config.source_digest || archive.source_digest!==config.source_digest || source.spreadsheet_id!==c.spreadsheet_id ||
        receiptSheetsHash_(receiptCanonical_(archive.cases.map(x=>[x.entry.case_id,x.entry.request_id])))!==config.cases_digest ||
        receiptSheetsHash_(receiptCanonical_(archive.catalog_rows))!==config.catalog_digest ||
@@ -245,7 +245,7 @@ function receiptHostedColumnCutover(command) {
       const logical=receiptColumnExpand_(fresh.values[item.source_row],item.entry);
       if(receiptCanonical_(logical)!==receiptCanonical_(item.logical))throw Error('column_cutover_input_changed');
     }
-    const target=receiptColumnCutoverTarget_(archive,source),m=REVIEW_COLUMN_LAYOUT,g=source.properties.gridProperties;
+    const target=receiptColumnCutoverTarget_(archive,source),m=REVIEW_COLUMN_LAYOUT_V1,g=source.properties.gridProperties;
     const requests=[{repeatCell:{range:{sheetId:sheet.getSheetId(),startRowIndex:0,endRowIndex:g.rowCount,startColumnIndex:0,endColumnIndex:g.columnCount},cell:{},fields:REVIEW_COLUMN_CELL_FIELDS.join(',')}},
       {updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:0,endRowIndex:target.length,startColumnIndex:0,endColumnIndex:archive.cases.length+1},
         rows:target.map(values=>({values})),fields:REVIEW_COLUMN_CELL_FIELDS.join(',')}},...archive.structure_requests,
