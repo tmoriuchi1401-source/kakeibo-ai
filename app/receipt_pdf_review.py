@@ -15,7 +15,7 @@ from .pdf_intake_authority import validate_page
 
 
 class PDFReviews:
-    def __init__(self, store, read_metadata, config, *, shared_sources=None,read_categories=None,normal_source=None):
+    def __init__(self, store, read_metadata, config, *, shared_sources=None,read_categories=None,normal_source=None,item_capacity=40):
         if type(store) is not RegistryStore:
             raise StateError('review_purpose_native_connection_unavailable')
         self.store, self.read_metadata, self.config = store, read_metadata, deepcopy(config)
@@ -25,6 +25,9 @@ class PDFReviews:
         self.shared_sources=shared_sources
         self.read_categories=read_categories
         self.normal_source=normal_source
+        from .receipt_review_layout import PRIOR_ITEMS,MAX_ITEMS
+        if item_capacity not in (PRIOR_ITEMS,MAX_ITEMS):raise StateError('review_purpose_native_connection_unavailable')
+        self.item_capacity=item_capacity
 
     def source(self, native_source, *, native_ref=None):
         """Fresh Google checksum, exact version and existing owner/location.
@@ -68,7 +71,8 @@ class PDFReviews:
 
     def observe(self, entry):
         from .receipt_purpose_owner import observe_pdf
-        observed = observe_pdf(self.store, entry['kind'], entry['native_ref']['key'])
+        observed = observe_pdf(self.store, entry['kind'], entry['native_ref']['key'],
+            item_capacity=json.loads(entry['native_snapshot_json']).get('items_capacity',40))
         if digest(observed) != entry['native_ref']['snapshot_digest']:
             raise StateError('review_purpose_native_snapshot_changed')
         native_source = observed['source'] if entry['kind'] == 'pdf_structure' else observed['page']['source']
@@ -111,7 +115,8 @@ class PDFReviews:
                 raise StateError('review_purpose_native_connection_unavailable')
             before=self.store.load();unit=before['pages'][observed['page_key']]['units'][observed['unit_id']]
             categories=self.read_categories()
-            proposal=to_native_snapshot(observed['unit_id'],unit,observed['items_view']['digest'],inputs,categories,confirmation=confirmation)
+            proposal=to_native_snapshot(observed['unit_id'],unit,observed['items_view']['digest'],inputs,categories,confirmation=confirmation,
+                capacity=observed.get('items_capacity',40))
             if self.store.load()!=before or self.read_categories()!=categories:
                 raise StateError('review_purpose_native_snapshot_changed')
             self.observe(entry)

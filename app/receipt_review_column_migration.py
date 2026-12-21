@@ -9,6 +9,10 @@ from copy import deepcopy
 from . import receipt_review_layout as l
 from .page_receipt_model import digest
 
+# This operator restores archived row -> forty-slot cutovers. Capacity expansion
+# has a different preimage and must not change the interpretation of this tool.
+l=l.bound(l.PRIOR_ITEMS)
+
 INPUT_FIELDS = ('userEnteredValue', 'userEnteredFormat', 'dataValidation', 'note', 'textFormatRuns', 'chipRuns')
 METADATA_KEY = 'receipt_review_case_column_v1'
 

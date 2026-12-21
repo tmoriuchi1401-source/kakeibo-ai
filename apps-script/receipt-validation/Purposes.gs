@@ -15,7 +15,7 @@ const PURPOSE_KINDS={medical:['医療','ACCOUNTING_POST','receipt_confirmation',
   correction:['既存取引修正','TRANSACTION_CORRECTION','corrections',['date','merchant','amount','category','item']],
   hold:['保留','DISPLAY_ONLY','legacy_hold',[]]};
 function purposeHoldLabel_(reason) {
-  if(reason==='native_pdf_unit_item_capacity')return 'PDFの商品数が上限'+REVIEW_COLUMN_LAYOUT.max_items+'件を超過。欠落・集約・部分記帳せず保留（登録不可）';
+  if(reason==='native_pdf_unit_item_capacity')return 'PDFの商品数が上限'+receiptColumnLayout_().max_items+'件を超過。欠落・集約・部分記帳せず保留（登録不可）';
   if(reason==='native_pdf_sensitive_manual_connection_required')return '医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）';
   if(reason==='native_pdf_native_complete')return '旧履歴では処理完了。再登録せず保持（登録不可）';
   if(reason==='native_pdf_existing_confirmation_hold')return '保存済み入力・確認準備との照合待ち。旧履歴を保持（登録不可）';
@@ -71,7 +71,7 @@ function purposeReviewCase_(e) {
       throw Error('review_purpose_case_invalid');
   }
   const base={...e};delete base.request_id;delete base.baseline_digest;
-  if(e.baseline_digest!==receiptSheetsHash_(receiptCanonical_(base)) || receiptCanonical_(e).length>40000)
+  if(e.baseline_digest!==receiptSheetsHash_(receiptCanonical_(base)) || receiptCanonical_(e).length>(receiptColumnLayout_().max_cell_text || 40000))
     throw Error('review_purpose_case_invalid');
   return e;
 }
@@ -94,7 +94,7 @@ function purposeReviewRow_(e) {
   if(e.kind==='pdf_accounting') {
     const view=JSON.parse(e.native_snapshot_json).items_view;
     if(view) {
-      for(let i=0;i<REVIEW_COLUMN_LAYOUT.legacy_items;i++)row.splice(9+9*i,9,...view.cells.slice(i*9,(i+1)*9));
+      for(let i=0;i<receiptColumnLayout_().legacy_items;i++)row.splice(9+9*i,9,...view.cells.slice(i*9,(i+1)*9));
       row.splice(3,3,e.draft.amount,view.item_ids.reduce((s,_,i)=>s+view.cells[i*9+2],0),0);
     }
   }
@@ -103,12 +103,12 @@ function purposeReviewRow_(e) {
 function purposeReviewSnapshot_(row,e) {
   purposeReviewCase_(e);
   if(e.hold_reason)throw Error('review_purpose_display_only_hold');
-  const expanded=row.length===REVIEW_COLUMN_LAYOUT.width;
+  const expanded=row.length===receiptColumnLayout_().width;
   const expected=expanded?receiptColumnExpand_(purposeReviewRow_(e),e):purposeReviewRow_(e),editable=PURPOSE_KINDS[e.kind][3],columns=[7,...editable.map(f=>98+PURPOSE_FIELDS.indexOf(f))];
   const manual=['legacy_manual','pdf_accounting'].includes(e.kind);
   if(manual)columns.push(...Array.from({length:72},(_,i)=>9+i));
   if(e.kind==='legacy_manual')columns.push(96);
-  if(manual && expanded)columns.push(...Array.from({length:REVIEW_COLUMN_LAYOUT.width-112},(_,i)=>112+i));
+  if(manual && expanded)columns.push(...Array.from({length:receiptColumnLayout_().width-112},(_,i)=>112+i));
   if(row.length!==expected.length || row[8]!=='register:'+e.request_id ||
      row.some((v,n)=>!columns.includes(n) && !(manual?[4,5,6,8]:[6,8]).includes(n) && receiptCanonical_(v)!==receiptCanonical_(expected[n])) ||
      columns.some(n=>!purposeLiteral_(row[n]) && !(manual && (n>=17 && n<=80 && n%9===8 || n>=112 && (n-112)%9===8) && typeof row[n]==='boolean')))throw Error('review_purpose_row_binding_invalid');
@@ -144,7 +144,7 @@ function purposeSnapshotBinding_(s,e) {
      ['schema','case_id','source','purpose','native_ref','baseline_digest'].some(k=>receiptCanonical_(s[k])!==receiptCanonical_(e[k])) ||
      !purposeKeys_(s.inputs,[...PURPOSE_KINDS[e.kind][3],'note',...(manual?['items']:[]),...(e.kind==='legacy_manual'?['tax_mode']:[])]) ||
      !Object.entries(s.inputs).filter(([k])=>!(manual && k==='items')).every(([,v])=>purposeLiteral_(v)) ||
-     manual && (!Array.isArray(s.inputs.items) || ![72,REVIEW_COLUMN_LAYOUT.max_items*9].includes(s.inputs.items.length) ||
+     manual && (!Array.isArray(s.inputs.items) || ![72,360,900].includes(s.inputs.items.length) ||
        s.inputs.items.some((v,n)=>!purposeLiteral_(v) && !(n%9===8 && typeof v==='boolean'))) ||
      s.input_version!==receiptSheetsHash_(receiptCanonical_(s.inputs)) || e.hold_reason)
     throw Error('review_purpose_snapshot_invalid');

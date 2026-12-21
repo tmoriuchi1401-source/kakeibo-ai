@@ -9,12 +9,13 @@ from app.drive_run_state import StateError
 from app.page_receipt_model import digest
 from app.receipt_hosted_review import OwnerReviewPort
 from app.receipt_purpose_owner import make_pdf_case
+from app import receipt_review_layout as layout
 from test_receipt_pdf_review import setup_pdf,PDF_RAW
 from test_receipt_column_layout import ColumnScriptReview
 from test_receipt_hosted_connection import hosted
 
 
-def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None,edits=None):
+def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None,edits=None,capacity=layout.MAX_ITEMS):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta=setup_pdf(monkeypatch,'pdf_accounting',item_count=count)
     # The old in-memory fixture predates owner-bound manifests. Retain its
     # actual store validator/digest instead of mocking that production check.
@@ -38,7 +39,7 @@ def setup(monkeypatch,count=38,*,require_structure=False,extra_issue=None,edits=
         record=annotated(prepare(legacy,db.categories()),[reading,reading.model_copy(deep=True)],db.categories())
         unit['candidate'].update(record=record,view=card(record,categories=db.categories()))
         value['generation']+=1;service.store.save(value)
-    bridge=ColumnScriptReview();bridge.state['config']=dict(old.state['config'],owner_email=owner)
+    bridge=ColumnScriptReview(capacity);bridge.state['config']=dict(old.state['config'],owner_email=owner)
     config=json.loads(bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config.update(bridge.state['config'])
     bridge.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']=json.dumps(config)
     monkeypatch.setattr('test_receipt_column_layout.RAW',PDF_RAW)
@@ -98,14 +99,15 @@ def test_registered_quantity_and_explicit_external_tax_use_existing_validator_wi
 
 
 @pytest.mark.parametrize('count',[1,8,9,38,40])
-def test_one_real_registration_uses_native_ids_and_preserves_all_business_state(monkeypatch,count):
-    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,count)
+@pytest.mark.parametrize('capacity',[layout.PRIOR_ITEMS,layout.MAX_ITEMS])
+def test_one_real_registration_uses_native_ids_and_preserves_all_business_state(monkeypatch,count,capacity):
+    runtime,bridge,entry,service,db,accounting,ai,parent=setup(monkeypatch,count,capacity=capacity)
     before=deepcopy((service.store.load(),db.data,parent.value));frozen=deepcopy(runtime.review.read(entry['request_id'])['row'][:7])
     result=runtime.register(entry['request_id'])
     assert result['state']=='検証済み・未記帳' and result['financial_write_count']==0 and result['posting_authority'] is False
     assert runtime.review.read(entry['request_id'])['row'][:7]==frozen
     assert bridge.calls.count('claim')==bridge.calls.count('finish')==1
-    assert len(json.loads(frozen[5])['inputs']['items'])==360
+    assert len(json.loads(frozen[5])['inputs']['items'])==capacity*layout.ITEM_WIDTH
     assert (service.store.load(),db.data,parent.value)==before
     assert accounting.calls==ai.analyze_receipt.call_count==len(db.writes)==0
     with pytest.raises(StateError,match='registration_binding'):runtime.register(entry['request_id'])

@@ -13,9 +13,18 @@ from app.models import ReceiptResult, ReceiptItem
 from app.receipt_review_snapshot import candidate_rows
 from app.utils import canonical_hash
 from test_receipt_review_migration import fixture
-from test_receipt_hosted_connection import ScriptReview, script, RAW
+from test_receipt_hosted_connection import ScriptReview, script as receiver_script, RAW
 from test_receipt_purpose_owner import manual_rig
 from test_receipt_hosted import restored
+
+
+def script(commands,**kwargs):
+    # Pure adapter tests explicitly exercise V2; an unbound real receiver keeps
+    # its historical V1 maintenance default until a verified cutover.
+    if 'properties' not in kwargs:
+        m=layout.manifest()
+        kwargs['properties']={'RECEIPT_REVIEW_LAYOUT_JSON':json.dumps(dict(schema=m['schema'],digest=m['digest']))}
+    return receiver_script(commands,**kwargs)
 
 
 def ordinary(count,*,source_id=None):
@@ -29,17 +38,17 @@ def ordinary(count,*,source_id=None):
 
 
 class ColumnScriptReview(ScriptReview):
-    def __init__(self):
+    def __init__(self,capacity=layout.MAX_ITEMS):
         super().__init__(http_ports=True)
-        m=layout.manifest()
-        self.state=dict(ui_width=64,column_grid=[[label] for label,_ in layout.fields()],properties={
+        self.capacity=capacity;m=layout.manifest(capacity)
+        self.state=dict(ui_width=64,column_grid=[[label] for label,_ in layout.fields(capacity)],properties={
             'RECEIPT_REVIEW_LAYOUT_JSON':json.dumps(dict(schema=m['schema'],digest=m['digest'])),
             'RECEIPT_REVIEW_REGISTER_ENABLED':'true',
             'RECEIPT_REVIEW_CONFIG_JSON':json.dumps(dict(enabled=True,folder_id='synthetic-folder-b',owner_email='owner@synthetic.invalid',
                 repository='tmoriuchi1401-source/kakeibo-ai',script_id='synthetic-script-b',spreadsheet_id='synthetic-sheet-b'))})
         self.state['column_grid_properties']=dict(frozenRowCount=m['frozen_rows'],frozenColumnCount=m['frozen_columns'])
         self.state['column_row_groups']=[]
-        for a,b in layout.foldable_ranges():
+        for a,b in layout.foldable_ranges(capacity):
             self.state['column_row_groups'].append(dict(range=dict(sheetId=1,dimension='ROWS',startIndex=a,endIndex=b),depth=1,collapsed=True))
         self.lost_after_write=False
         self.flags={}
@@ -51,6 +60,7 @@ class ColumnScriptReview(ScriptReview):
         if hasattr(self,'bootstrap_transport'):
             extra=dict(bootstrap_file_id=self.bootstrap_transport.binding.file_id,bootstrap_state_text=self.bootstrap_transport.read().decode())
         reply=script([command],**self.state,**extra,**self.flags,properties_full_snapshot=True,drive_bytes=list(RAW),http_ports=True,
+                     grid_rows=max(1000,len(layout.fields(self.capacity))),
                      fault='after' if self.lost_after_write else None)
         self.last_reply=reply
         config={k:self.state[k] for k in ('config',) if k in self.state}
@@ -70,11 +80,11 @@ class ColumnScriptReview(ScriptReview):
         for i,value in (items or {}).items():
             at=layout.item_offset(i);row[at:at+9]=value
         row[8]='register:'+entry['request_id']
-        total=sum(row[layout.item_offset(i)+2] for i in range(layout.MAX_ITEMS)
+        total=sum(row[layout.item_offset(i)+2] for i in range(self.capacity)
                   if row[layout.item_offset(i)] and row[layout.item_offset(i)+7]=='採用')
         if entry['schema']==general.SCHEMA or entry['kind']=='legacy_manual':
             row[4]=total;row[5]=(row[3] if entry['schema']==general.SCHEMA else row[101])-total
-        column=layout.to_column(row,entry)
+        column=layout.to_column(row,entry,capacity=self.capacity)
         for r,value in zip(self.state['column_grid'],column):
             while len(r)<=col:r.append('')
             r[col]=value
@@ -176,7 +186,7 @@ def test_unmanaged_or_ambiguous_warning_is_never_created_or_changed(mode):
     assert port.state['protections']==rules and port.last_reply['batches']==[]
 
 
-@pytest.mark.parametrize('count',[0,1,8,9,38,40,41])
+@pytest.mark.parametrize('count',[0,1,8,9,38,40,41,42,100])
 def test_new_case_gets_confirmed_presentation_without_touching_old_case_and_expands_used_groups(count,monkeypatch):
     port=ColumnScriptReview();old=ordinary(1,source_id='synthetic-old-source')
     port.intake(old,general.make_row(old));before=deepcopy(port.state)
@@ -198,15 +208,16 @@ def test_new_case_gets_confirmed_presentation_without_touching_old_case_and_expa
         if key.endswith(':2'):assert state['column_cells'][key]==value
     assert state['cases'][:len(before['cases'])]==before['cases'] and state['requests']==before['requests']
     groups=state['column_row_groups']
-    assert len(groups)==4
-    assert [g['collapsed'] for g in groups]==[min(count,40)<=start for start in (8,16,24,32)]
+    starts=range(layout.LEGACY_ITEMS,layout.MAX_ITEMS,layout.LEGACY_ITEMS)
+    assert len(groups)==len(starts)
+    assert [g['collapsed'] for g in groups]==[min(count,layout.MAX_ITEMS)<=start for start in starts]
 
 
 def test_one_authored_manifest_drives_python_script_and_all_item_limits():
     m=layout.manifest()
     assert script([dict(action='column_manifest')])['outputs'][0]==m
     assert (Path(__file__).resolve().parents[1]/'apps-script/receipt-validation/Columns.gs').read_text(encoding='utf-8')==layout.generated_manifest()
-    assert m['max_items']==40 and m['frozen_columns']==1 and m['frozen_rows']==4
+    assert m['max_items']==100 and m['frozen_columns']==1 and m['frozen_rows']==4
     assert m['label_width']+m['case_width']<=320
 
 
@@ -226,7 +237,7 @@ def test_shared_groups_never_hide_another_cases_ninth_item_or_old_confirmation_v
     used=deepcopy(empty);used[layout.item_offset(8)]='Ninth product draft'
     groups=script([dict(action='column_groups',rows=[empty,used],create=True)])['outputs'][0]
     collapsed=[r['updateDimensionGroup']['dimensionGroup']['collapsed'] for r in groups if 'updateDimensionGroup' in r]
-    assert collapsed==[False,True,True,True]
+    assert collapsed==[False]+[True]*(len(layout.foldable_ranges())-1)
     later=script([dict(action='column_groups',rows=[empty],create=False)])['outputs'][0]
     assert later==[]  # Never refold over a newly entered draft.
 
@@ -267,7 +278,7 @@ def test_pdf_column_fields_are_above_products_and_use_the_native_page_validator(
     assert accounting.calls==ai.analyze_receipt.call_count==0
 
 
-@pytest.mark.parametrize('count',[0,1,8,9,38,40,41])
+@pytest.mark.parametrize('count',[0,1,8,9,38,40,41,42,100,101])
 def test_item_boundaries_use_same_saved_item_ids_and_existing_validator(count):
     if count==0:
         with pytest.raises(ValueError):ordinary(count)
@@ -278,7 +289,7 @@ def test_item_boundaries_use_same_saved_item_ids_and_existing_validator(count):
     actual=script([dict(action='column_from',column=column,entry=entry)])
     assert actual['errors']==[] and actual['outputs'][0]==layout.from_column(column,entry)==row
     if count>layout.MAX_ITEMS:
-        assert '上限40' in row[6]
+        assert '上限'+str(layout.MAX_ITEMS) in row[6]
         assert script([dict(action='snapshot',row=row,entry=entry)])['errors']==['capacity_exceeded']
         with pytest.raises(ValueError,match='capacity_exceeded'):general.snapshot_from_row(row,entry)
     else:
@@ -297,6 +308,48 @@ def test_old_frozen_eight_item_snapshot_is_identical_after_ui_round_trip():
     assert restored_row[:98]==row and entry['request_id']==row[93]
     assert general.validate_snapshot(frozen,entry)['state']=='検証済み・未記帳'
     assert json.dumps(frozen,sort_keys=True)==saved
+
+
+def test_prior_forty_manifest_is_exactly_the_deployed_binding():
+    m=layout.manifest(layout.PRIOR_ITEMS)
+    assert m['schema']=='receipt-review-columns-v1'
+    assert m['digest']=='238084ad77dc105fba514018513f424bbfa777eede49b62a602699b76d0e7279'
+    assert m['max_items']==40 and len(layout.fields(40))==444
+    port=ColumnScriptReview(40)
+    assert layout.status_capacity(port.status())==40
+
+
+def test_prior_forty_snapshot_and_uuid_survive_new_presentation_verbatim():
+    entry=ordinary(40);row=general.make_row(entry,capacity=40)
+    row[8]='register:'+entry['request_id'];row[7]='Retained owner note'
+    frozen=general.snapshot_from_row(row,entry)
+    saved=json.dumps(frozen,sort_keys=True,separators=(',',':'))
+    before=deepcopy(entry)
+    old_column=layout.to_column(row,entry,capacity=40)
+    assert layout.from_column(old_column,entry)==row
+    new_column=layout.to_column(row,entry,capacity=100)
+    expanded=layout.from_column(new_column,entry)
+    assert expanded[:len(row)]==row
+    for i in range(40,100):
+        assert expanded[layout.item_offset(i):layout.item_offset(i)+9]==['','','','','','商品','指定なし','採用',False]
+    assert general.validate_snapshot(frozen,entry)['state']=='検証済み・未記帳'
+    assert len(frozen['inputs']['items'])==40
+    assert json.dumps(frozen,sort_keys=True,separators=(',',':'))==saved
+    assert entry==before
+
+
+@pytest.mark.parametrize('capacity',[40,100])
+def test_bound_layout_registers_all_slots_without_changing_the_case(capacity):
+    entry=warning_entry(capacity);before=deepcopy(entry)
+    port=ColumnScriptReview(capacity)
+    port.intake(entry,general.make_row(entry,capacity=capacity))
+    port.register_case(entry)
+    request=port.read(entry['request_id'])['row']
+    snapshot=json.loads(request[5])
+    assert len(snapshot['inputs']['items'])==capacity
+    assert [i['_item_id'] for i in snapshot['inputs']['items']]==[r[0] for r in entry['candidate_rows']]
+    assert general.validate_snapshot(snapshot,entry)['state']=='検証済み・未記帳'
+    assert entry==before and request[0]==entry['request_id']
 
 
 def test_actual_column_http_intake_registration_claim_native_validation_and_result_do_not_reissue_uuid(monkeypatch):
@@ -459,7 +512,7 @@ def test_actual_parent_sanitized_receipt_child_keeps_column_adapter_and_ready_pa
     assert port.calls.count('claim')==1
 
 
-@pytest.mark.parametrize('count',[1,8,9,38,40])
+@pytest.mark.parametrize('count',[1,8,9,38,40,42,100])
 def test_all_manual_items_reach_existing_writer_without_aggregation_or_partial_posting(monkeypatch,count):
     runtime,_,ai,_,db,_,_,entry,_,_=manual_rig(monkeypatch)
     port=ColumnScriptReview();runtime.review=port;runtime.stage_native(entry)

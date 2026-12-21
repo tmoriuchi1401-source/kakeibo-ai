@@ -250,7 +250,8 @@ class NativePurposeServices:
             from .receipt_pdf_review import PDFReviews
             service=self._get('pdf')
             observed=service.observe(entry) if type(service) is PDFReviews and not entry['hold_reason'] else observe_pdf(
-                service.store if type(service) is PDFReviews else service,kind,key)
+                service.store if type(service) is PDFReviews else service,kind,key,
+                item_capacity=json.loads(entry['native_snapshot_json']).get('items_capacity',40))
             if digest(observed)!=entry['native_ref']['snapshot_digest']:
                 raise StateError('review_purpose_native_snapshot_changed')
         elif kind=='hold':
@@ -276,7 +277,7 @@ class NativePurposeServices:
         raise StateError('review_purpose_native_connection_unavailable')
 
 
-def observe_pdf(store, kind, key):
+def observe_pdf(store, kind, key, *, item_capacity=40):
     """Existing PDF registry only; never invent a Drive version or a Unit."""
     from .pdf_intake_registry import RegistryStore
     if type(store) is not RegistryStore: raise StateError('review_purpose_native_connection_unavailable')
@@ -298,7 +299,7 @@ def observe_pdf(store, kind, key):
         page_key,record=matched[0]
         from .receipt_pdf_items import project
         unit=record['units'][key];view=None;held=''
-        try:view=project(key,unit)
+        try:view=project(key,unit,capacity=item_capacity)
         except ValueError as error:
             if str(error) not in {'pdf_native_items_required','pdf_native_item_capacity'}:raise
             held='native_pdf_unit_item_capacity' if str(error)=='pdf_native_item_capacity' else 'native_pdf_unit_item_connection_required'
@@ -312,7 +313,9 @@ def observe_pdf(store, kind, key):
                 or record['page']['human_page_kind'] in {'medical','payroll'} or record['page']['clearly_sensitive']):
             held='native_pdf_sensitive_manual_connection_required'
             view=None  # Medical remains fully manual; do not prefill parser items.
-        return dict(page_key=page_key,page=record['page'],unit_id=key,unit_digest=digest(unit),items_view=view,items_hold=held)
+        result=dict(page_key=page_key,page=record['page'],unit_id=key,unit_digest=digest(unit),items_view=view,items_hold=held)
+        if item_capacity!=40:result['items_capacity']=item_capacity
+        return result
     raise StateError('review_purpose_native_connection_unavailable')
 
 
@@ -320,7 +323,7 @@ def make_pdf_case(store,kind,key):
     from .receipt_pdf_review import PDFReviews
     service=store if type(store) is PDFReviews else None
     if service is not None:store=service.store
-    observed=observe_pdf(store,kind,key)
+    observed=observe_pdf(store,kind,key,item_capacity=getattr(service,'item_capacity',40))
     pages=observed.get('pages',[observed.get('page')])
     source=pages[0]['source']
     # Current native SourceRef intentionally has no Drive version. Preserve it

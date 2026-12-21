@@ -146,7 +146,7 @@ def script_fixture(monkeypatch):
         RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest());env.pop('RECEIPT_PARENT_ATTEMPT')
     runtime.writer.authority=ReviewOnlyReceiptAuthority(env,parent)
     transport.binding=SimpleNamespace(file_id='synthetic-native-state')
-    port=ColumnScriptReview();port.state=deepcopy(old.state);port.bootstrap_transport=transport
+    port=ColumnScriptReview(40);port.state=deepcopy(old.state);port.bootstrap_transport=transport
     config=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);config['enabled']=False
     port.state['properties'].update(RECEIPT_REVIEW_CONFIG_JSON=json.dumps(config),RECEIPT_REVIEW_REGISTER_ENABLED='false')
     backup=port.call(dict(action='column_cutover_backup'));source=backup['source'];grid=source['properties']['gridProperties']
@@ -179,6 +179,7 @@ class ScriptObserver:
 
 def test_actual_owner_scriptlock_archive_read_tab_transpose_and_metadata_result_binding(monkeypatch):
     from app import receipt_review_layout as layout
+    layout=layout.bound(layout.PRIOR_ITEMS)
     runtime,native,config,original,archive,port,db,parent,ai=script_fixture(monkeypatch)
     old=deepcopy((db.rows,parent.value,native.value['receipt_hosted_v1']));calls=[]
     observer=ScriptObserver(port)

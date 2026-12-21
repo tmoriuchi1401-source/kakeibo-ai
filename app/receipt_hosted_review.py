@@ -161,7 +161,7 @@ def open_registration_observer(env,manifest,spreadsheet_id,folder_id,*,read_pace
             if response.status_code!=200:raise StateError('receipt_reconciliation_ui_read_failed')
             return response.json()
         def book_metadata(self):return self._get('',{'fields':'spreadsheetId,properties,sheets(properties)'})
-        def review_grid(self):return self._get('',{'ranges':"'確認'!A1:DH1000",
+        def review_grid(self):return self._get('',{'ranges':"'確認'!A1:DH2000",
             'fields':'spreadsheetId,sheets(properties,protectedRanges,data(startRow,startColumn,columnMetadata,rowMetadata,rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note))))'})
         def catalog(self):return self._get('/values:batchGet',{'ranges':["'_receipt_cases'!A1:G1000","'_receipt_requests'!A1:J1000","'_receipt_policy_reviews'!A1:G1000"],
             'valueRenderOption':'FORMULA','dateTimeRenderOption':'SERIAL_NUMBER'})
