@@ -26,6 +26,17 @@ def distinct_recorded_expense(db,row,result):
     from ..manual_entry import expense_id,UUID
     if row[8]=='manual' and not row[9] and str(row[10]).startswith('manual:')and UUID.fullmatch(row[10][7:]):
         return row[0]==expense_id(row[10][7:])and sum(bool(r)and r[0]==row[0]for r in table_rows(db,'支出明細'))==1
+    from ..auto_expense import PAYMENT_SOURCES,expense_id as payment_expense_id
+    if row[8]in PAYMENT_SOURCES:
+        # Same different-day AND different-merchant requirement above. Reuse
+        # the existing purchase owner verifier instead of treating every native
+        # payment row as an unprovable amount-only collision.
+        if row[9]or type(row[10])is not str or not row[10]or row[0]!=payment_expense_id(row[10]):return False
+        from types import SimpleNamespace
+        from ..receipt_purchase_link import existing_purchase
+        try:payment=existing_purchase(db,SimpleNamespace(date=_date(row[1]),merchant=row[2],total=_money(row[4])))
+        except (StateError,ValueError,TypeError):return False
+        return payment is not None and payment['expense_row']==row
     if row[8]!='receipt' or not str(row[9]).startswith('R-') or row[10]!='receipt:'+row[9][2:]:return False
     parents=[r for r in table_rows(db,'レシート')if r and r[0]==row[9]]
     if len(parents)!=1 or len(parents[0])<4:return False

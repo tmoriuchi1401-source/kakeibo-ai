@@ -43,6 +43,41 @@ def test_normal_factory_links_without_new_expense_and_replay_has_no_effect(monke
     assert db.rows == saved and db.calls == 2 and ai.analyze_receipt.call_count == 1
 
 
+def unrelated_card(db,parsed):
+    from datetime import date,timedelta
+    from test_receipt_distinct_purchase import payment_fixture
+    _,_,expense,imported,_=payment_fixture()
+    expense[1]=imported[4]=(date.fromisoformat(parsed.date)+timedelta(days=2)).isoformat()
+    expense[4]=imported[6]=parsed.total
+    db.rows['支出明細'].append(deepcopy(expense));db.rows['取込データ'].append(deepcopy(imported))
+
+
+def test_existing_purchase_link_ignores_only_proven_distinct_card_purchase_and_adds_no_spending(monkeypatch):
+    actual,ai,_,db,source,raw,expense,_=ready(monkeypatch)
+    unrelated_card(db,ai.analyze_receipt.return_value);before=deepcopy(db.rows)
+    result=actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['status']=='imported'and result['exact_readback']and result['linked_expense_id']==expense[0]
+    assert result['additional_expense_rows']==result['spending_delta']==0 and db.rows['支出明細']==before['支出明細']
+    for title in set(before)-{'レシート','取込データ'}:assert db.rows[title]==before[title]
+    saved=deepcopy(db.rows);calls=db.calls
+    actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert db.rows==saved and db.calls==calls and ai.analyze_receipt.call_count==1
+
+
+def test_new_receipt_with_distinct_card_amount_collision_uses_existing_writer_and_exact_replay(monkeypatch):
+    actual,_,ai,_,db,_,_,_,_,source,raw=opened(monkeypatch)
+    db.get=lambda region:[]if region=="'店舗'!A2:C"else db.sheet_rows(region)
+    parsed=ai.analyze_receipt.return_value;unrelated_card(db,parsed);before=deepcopy(db.rows)
+    result=actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert result['status']=='imported'and result['accounting_readback_complete']
+    old=before['支出明細'];assert db.rows['支出明細'][:len(old)]==old
+    assert sum(row[4]for row in db.rows['支出明細'][len(old):])==parsed.total
+    for title in set(before)-{'レシート','支出明細','取込データ'}:assert db.rows[title]==before[title]
+    saved=deepcopy(db.rows);calls=db.calls
+    actual.process_bytes(raw,source['mime_type'],source['source_id'])
+    assert db.rows==saved and db.calls==calls and ai.analyze_receipt.call_count==1
+
+
 def test_explicit_printed_aupay_payment_label_links_same_purchase(monkeypatch):
     actual,ai,_,db,source,raw,expense,_=ready(monkeypatch)
     before=deepcopy(db.rows['支出明細'])
