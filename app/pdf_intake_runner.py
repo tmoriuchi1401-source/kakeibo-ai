@@ -236,7 +236,7 @@ class PageIntake:
         # Reserve only after rendering and exact-payload local gates succeed.
         # Local OCR/render failures before the first send cannot create an
         # unknown external request. The CAS fence still precedes every wire call.
-        reserved=False
+        reserved=False;checkpoint=None
         def permission(p,png):
             nonlocal reserved
             # Our own durable AI reservation is expected now. Every OTHER
@@ -248,7 +248,7 @@ class PageIntake:
             self.gate().authorize(p.model_dump())
             proof=authorize_payload(p,png,current_page=lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),
                                     load_source=self.source,load_grant=self.grant)
-            if not reserved:
+            if not reserved and checkpoint is None:
                 latest=self.store.load()
                 if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_before_analysis')
                 record['status']='analysis_started'
@@ -256,6 +256,10 @@ class PageIntake:
                 reserved=True
             return proof
         analyzer=self.analyzer_factory(permission)
+        from .page_receipt_ai import GeminiPageReceipts
+        if type(analyzer)is GeminiPageReceipts:
+            from .pdf_analysis_checkpoint import Checkpoint
+            checkpoint=Checkpoint(self.store,key,record);analyzer.checkpoint=checkpoint
         runner=ReadonlyPageReceipts(lambda sid,n:PageUnit.model_validate(self.current_page(sid,n)),self.source,
                                    self.grant,analyzer,self.db.categories(),completion_drafts=True)
         report=runner.run(page['source']['source_file_id'],page['page_number'])
@@ -263,12 +267,16 @@ class PageIntake:
             from .receipt_execution_diagnostics import pdf_hold_counts
             completed=finish(record,report,self.analysis_clock())
             if completed is not None:
+                from .pdf_analysis_checkpoint import close_known_failure
+                completed=close_known_failure(completed)
                 latest=self.store.load()
                 if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
                 latest['pages'][key]=completed;latest['generation']+=1;self.store.save(latest)
             return {'status':report['status'],'units':0,'hold_counts':pdf_hold_counts(report)}
         latest=self.store.load()
-        if not reserved:raise StateError('pdf_intake_missing_analysis_reservation')
+        if not reserved and (checkpoint is None or len(record.get('analysis_checkpoint',{}).get('readings',[]))!=2
+                or record['analysis_checkpoint']['pending']is not None):
+            raise StateError('pdf_intake_missing_analysis_reservation')
         if latest['pages'][key]!=record:raise StateError('pdf_intake_page_changed_during_analysis')
         candidates={}
         for draft,item_record in zip(report['completion_drafts'],report['item_records']):
@@ -281,6 +289,9 @@ class PageIntake:
         latest['pages'][key]['analysis']={'manifest':report['manifest'],'payload_hash':report['payload_sha256'],
                                         'analyzed_at':self.clock()}
         latest['pages'][key]['status']='units_observed';latest['generation']+=1
+        # Final Units retain the validated evidence. Do not duplicate large
+        # transient readings forever once the existing reusable result is safe.
+        latest['pages'][key].pop('analysis_checkpoint',None)
         self.store.save(latest)
         return {'status':'units_observed','units':len(candidates)}
 
