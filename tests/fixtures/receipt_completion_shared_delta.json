@@ -1,0 +1,11 @@
+{
+  "base_git_sha": "c5b7ef3b7c2dbb9b75d23763986a8b84633e6424",
+  "base_sha256": "45463adb9a69568ced78619cd89d3bf85581ec750f559ea444994b0602957bb4",
+  "after_sha256": "57d9254d520aed2a9ae96d16dd8970c95afc5b3f5eb06aee4593e797db39a478",
+  "blocks": [
+    {
+      "before": "    try:\n        timeout = 900\n        if source in {'receipts','receipt_confirmation'}:\n            from .receipt_work_window import START_ENV, WorkWindow\n            if START_ENV in child_env:\n                window = WorkWindow(child_env)\n                timeout = max(1, 900-(monotonic()-window.started))\n        result = subprocess.run(command(source, apply=apply, canary_target=canary_target,money_canary=money_canary,\n            **({\"amazon_catchup\":True} if amazon_catchup else {})), cwd=REPO, env=child_env,\n                                capture_output=True, text=True, encoding=\"utf-8\", timeout=timeout)\n    except subprocess.TimeoutExpired:\n",
+      "after": "    try:\n        timeout = 900\n        if source in {'receipts','receipt_confirmation'}:\n            from .receipt_work_window import START_ENV, WorkWindow, COMPLETION_SECONDS\n            if START_ENV in child_env:\n                window = WorkWindow(child_env)\n                timeout = max(1, COMPLETION_SECONDS-(monotonic()-window.started))\n        result = subprocess.run(command(source, apply=apply, canary_target=canary_target,money_canary=money_canary,\n            **({\"amazon_catchup\":True} if amazon_catchup else {})), cwd=REPO, env=child_env,\n                                capture_output=True, text=True, encoding=\"utf-8\", timeout=timeout)\n    except subprocess.TimeoutExpired as error:\n        if source in {'receipts','receipt_confirmation'}:\n            # TimeoutExpired.stderr can be bytes even with text=True. Keep\n            # only the existing strict value-free numeric timing schema.\n            from .receipt_timing import records as timing_records,line as timing_line\n            try:\n                partial=error.stderr.decode('utf-8',errors='replace') if isinstance(error.stderr,bytes) else error.stderr\n                for diagnostic in timing_records(partial):print(timing_line(diagnostic),file=sys.stderr,flush=True)\n            except Exception:pass\n"
+    }
+  ]
+}

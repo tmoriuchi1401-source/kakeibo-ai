@@ -29,6 +29,13 @@ finish continue. Native staging duration uses the existing numeric timing
 schema. On a hard child timeout, only strict validated timing rows from partial
 stderr are forwarded, never raw stderr/stdout, exception text, IDs or contents.
 
+The existing bank/card execution-contract allowlist recognizes only this exact
+receipt shared-file change. A fixed whole-file reversal reconstructs reviewed
+main318 before all historical bank/card boundary tests; mutations to bank scope,
+global timeout, raw output, workflow, state transport or authority still fail.
+The bank/card business branches, timeouts, grants, records, state and settings
+are unchanged; no bank or card run is dispatched by this change.
+
 Each page AI wire permission creates a private, one-entry PNG text-extraction
 scope. Its complete successful extraction can serve repeated local gates for
 the exact immutable bytes/MIME within that permission only. Classification,

@@ -41,6 +41,17 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 def without_all_inbox_delta(path, source):
     if path=='app/production_flow.py':
+        completion=json.loads((ROOT/'tests/fixtures/receipt_completion_shared_delta.json').read_text(encoding='utf8'))
+        assert completion['base_git_sha']=='c5b7ef3b7c2dbb9b75d23763986a8b84633e6424'
+        assert completion['base_sha256']=='45463adb9a69568ced78619cd89d3bf85581ec750f559ea444994b0602957bb4'
+        assert completion['after_sha256']=='57d9254d520aed2a9ae96d16dd8970c95afc5b3f5eb06aee4593e797db39a478'
+        assert len(completion['blocks'])==1
+        if 'COMPLETION_SECONDS' in source or 'partial=error.stderr' in source:
+            assert sha(source)==completion['after_sha256'],'unreviewed receipt completion boundary'
+            for block in completion['blocks']:
+                assert source.count(block['after'])==1
+                source=source.replace(block['after'],block['before'],1)
+            assert sha(source)==completion['base_sha256'],'receipt completion changed nonreceipt execution'
         security=json.loads((ROOT/'tests/fixtures/security_log_shared_delta.json').read_text(encoding='utf8'))
         if source==security['flow_after']:source=security['flow_before']
         else:
@@ -248,6 +259,19 @@ def test_bank_branch_or_shared_source_change_cannot_hide_in_receipt_delta():
     assert changed != source and flow_without_receipt_delta(changed) != BASE_FLOW_AST
     changed = source.replace("source != 'receipts' or not apply", "source == 'bank' or not apply")
     with pytest.raises(AssertionError): flow_without_receipt_delta(changed)
+
+
+@pytest.mark.parametrize('old,new',[
+    ("if source in {'receipts','receipt_confirmation'}:\n            from .receipt_work_window", "if source in {'bank','receipts','receipt_confirmation'}:\n            from .receipt_work_window"),
+    ('        timeout = 900\n','        timeout = 1800\n'),
+    ("for diagnostic in timing_records(partial):print(timing_line(diagnostic),file=sys.stderr,flush=True)",
+     "print(partial,file=sys.stderr,flush=True)"),
+])
+def test_completion_delta_cannot_change_other_source_timeout_or_expose_raw_output(old,new):
+    source=(ROOT/'app/production_flow.py').read_text(encoding='utf8')
+    changed=source.replace(old,new,1)
+    assert changed!=source
+    with pytest.raises(AssertionError):without_all_inbox_delta('app/production_flow.py',changed)
 
 
 @pytest.mark.parametrize('old,new',[

@@ -19,6 +19,10 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # Receipt shared-window completion only. Exact whole-file reversal to
+    # main318 and bank/card mutation guards remain mandatory. No bank/card
+    # branch, timeout, grant, business record or state is changed.
+    '93904a62ecd333043e8c10de7060fc1055b81fe0d60a43de2400c68778204178',
     # Security log masks, identical binding Secrets and receipt-only safe
     # telemetry forwarding; exact reversal
     # to main309 plus all bank/card mutation guards remain required.
