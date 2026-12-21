@@ -1,14 +1,40 @@
 # Receipt admission and short-lived observation reuse
 
-Normal all-inbox runs retain the existing 900/930-second child/source limits,
-shared production lock, saved cursor, privacy gates and durable intents. Admission
-uses the shared start time, an 840-second completion boundary and the existing
+Normal all-inbox runs retain the shared production lock, saved cursor, privacy
+gates and durable intents. Admission
+uses the shared start time, an 840-second new-work boundary and the existing
 Sheets attempt ceiling. Preparation still stops starting at 120 seconds. New AI
 keeps its 600-second reserve for the existing independent readings/retries;
 saved posting/work needs 180 seconds, and exception projection needs 120 seconds.
 The legacy one-to-three-file path keeps its 300-second processing boundary.
 An admitted operation always completes its existing intent/readback protocol;
 admission is never cancellation, write authority or UNKNOWN recovery.
+
+The all-inbox receipt scanner and worker now share one finite 1,800-second hard bound
+including preparation. This replaces their 900-second abort, which could kill
+an admitted intake after the receiver committed but before native metadata
+finished. Other sources and receipt paths without that shared window retain
+900 seconds. The extra time is completion room:
+the 120/840-second admission limits, all stage reserves, API attempt ceilings,
+380-second receiver RPC timeout, existing retry/503 pause policy, stage count
+and common concurrency stay unchanged. No new work can start in that extra
+room. A hard timeout still fails closed with pending/UNKNOWN; it never resends
+or claims that an uncertain write did not occur. This finite allowance cannot
+guarantee success under arbitrarily slow services.
+
+PDF intake admission is rechecked after slow status/provenance preflight and
+immediately before persisting started metadata. Exhaustion before that point
+defers the case; after started, the existing single intake and exact native
+finish continue. Native staging duration uses the existing numeric timing
+schema. On a hard child timeout, only strict validated timing rows from partial
+stderr are forwarded, never raw stderr/stdout, exception text, IDs or contents.
+
+The existing bank/card execution-contract allowlist recognizes only this exact
+receipt shared-file change. A fixed whole-file reversal reconstructs reviewed
+main318 before all historical bank/card boundary tests; mutations to bank scope,
+global timeout, raw output, workflow, state transport or authority still fail.
+The bank/card business branches, timeouts, grants, records, state and settings
+are unchanged; no bank or card run is dispatched by this change.
 
 Each page AI wire permission creates a private, one-entry PNG text-extraction
 scope. Its complete successful extraction can serve repeated local gates for

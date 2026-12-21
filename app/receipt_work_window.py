@@ -13,7 +13,8 @@ from .drive_run_state import StateError
 START_ENV = 'RECEIPT_WORK_WINDOW_START'
 PROGRESS = 'receipt_intake_progress_v1'
 PREPARE_SECONDS = 120
-FINISH_SECONDS = 840  # Inside the existing 900/930-second child/source limits.
+FINISH_SECONDS = 840  # New work never receives the completion-only allowance.
+COMPLETION_SECONDS = 1800  # Shared preparation/worker hard bound; receipts only.
 SHEET_READ_LIMIT = 240
 STAGE_RESERVE_SECONDS = {'prepare': 0, 'work': 180, 'analysis': 600,
                          'write': 180, 'projection': 120}
@@ -27,7 +28,7 @@ class WorkWindow:
             self.started = float(env.get(START_ENV, now))
         except (ValueError, TypeError):
             raise StateError('receipt_work_window_invalid') from None
-        if not math.isfinite(self.started) or not 0 <= now-self.started <= 930:
+        if not math.isfinite(self.started) or not 0 <= now-self.started <= COMPLETION_SECONDS:
             raise StateError('receipt_work_window_invalid')
         self.db = db
 

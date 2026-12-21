@@ -42,6 +42,21 @@ and effect evidence. It closes with one native write and one parent release,
 with zero intake/claim/finish/registration calls. An absent or partially known
 delivery still stops. Operator attempts and original failed-run history remain.
 
+If an ORDINARY failed intake is already fully present in the UI, it has no
+operator archive and must not pretend to have one. The separately approved
+`receipt-normal-pdf-intake-observed-v1` record binds that existing delivery.
+It requires the same full literal UI and before-state reconstruction, exact
+native/parent/financial/registry/source/receiver observations, and original UUID.
+Its runtime receives no delivery callable. Preview writes zero; apply archives
+the attempt once, completes only the native intake metadata, and releases only
+the exact receipts parent (native at most two, parent one, UI zero). All UI
+observations must remain exactly unchanged across every write boundary.
+No intake, claim, finish, registration, AI, financial, registry or original write
+is available. Any unproved or partial delivery stops. Same-UUID archives cannot
+be rearmed by changing record schema or evidence hash. A lost metadata result
+also stops; a later explicit completion requires its own fixed archive proof
+and approval, never a replay of the original operation.
+
 Deployment of common code is distinct from approval/installation of a concrete
 private record. Keep private originals, packets, OAuth material and snapshots
 out of Git/CI artifacts. Restore the exact prior owner configuration after the

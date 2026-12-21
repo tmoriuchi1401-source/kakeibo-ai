@@ -190,14 +190,22 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     try:
         timeout = 900
         if source in {'receipts','receipt_confirmation'}:
-            from .receipt_work_window import START_ENV, WorkWindow
+            from .receipt_work_window import START_ENV, WorkWindow, COMPLETION_SECONDS
             if START_ENV in child_env:
                 window = WorkWindow(child_env)
-                timeout = max(1, 900-(monotonic()-window.started))
+                timeout = max(1, COMPLETION_SECONDS-(monotonic()-window.started))
         result = subprocess.run(command(source, apply=apply, canary_target=canary_target,money_canary=money_canary,
             **({"amazon_catchup":True} if amazon_catchup else {})), cwd=REPO, env=child_env,
                                 capture_output=True, text=True, encoding="utf-8", timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        if source in {'receipts','receipt_confirmation'}:
+            # TimeoutExpired.stderr can be bytes even with text=True. Keep
+            # only the existing strict value-free numeric timing schema.
+            from .receipt_timing import records as timing_records,line as timing_line
+            try:
+                partial=error.stderr.decode('utf-8',errors='replace') if isinstance(error.stderr,bytes) else error.stderr
+                for diagnostic in timing_records(partial):print(timing_line(diagnostic),file=sys.stderr,flush=True)
+            except Exception:pass
         if source == 'amazon':
             from .production_run import SourceFailure
             raise SourceFailure('source_command_timed_out','amazon_source',amazon_diagnostics=dict(
