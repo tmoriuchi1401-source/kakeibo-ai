@@ -6,7 +6,11 @@ a matching finite owner inbox declaration before recognizing even this existing
 closed-history predicate. A normal source outside that declaration was therefore
 excluded by historical ownership despite identical bytes and a closed question.
 
-Recognize the established closed-history predicate first. Require the same
+Recognize exact-source closed history first. A changed Drive version still
+requires the existing finite current-source declaration and the exact archived
+closed-item digest; matching bytes alone cannot clear historical ownership.
+The declared reconciliation accepts empty kind-only history as well as the
+existing explicitly answered kind history. Require the same
 source ID, bytes hash and MIME, the original native key, exact no-effect reason,
 empty inputs and only the permitted kind-question fields. Active/pending cases,
 known medical/payroll gates, financial/unknown attributes, changed content and

@@ -3,6 +3,7 @@ from copy import deepcopy
 import pytest
 from app.receipt_confirmation import review_id,INTAKE_CLOSED_NO_EFFECT_REASON
 from app.receipt_inbox_confirmation import metadata_history,content_bound
+from app.page_receipt_model import digest
 
 
 def fixture():
@@ -12,9 +13,14 @@ def fixture():
     return review_id('intake',old),item,dict(old,version='4')
 
 
-def test_metadata_only_revision_reuses_closed_history_without_owner_declaration_or_state_change():
+def test_exact_closed_history_needs_no_declaration_but_revision_requires_bound_evidence():
     key,item,current=fixture();before=deepcopy(item)
-    assert metadata_history(key,item,current,None)
+    assert metadata_history(key,item,item['source'],None)
+    assert not metadata_history(key,item,current,None)
+    config=dict(sources={current['source_id']:dict(current,intake=dict(key=key,closed_digest=digest(item)))})
+    assert metadata_history(key,item,current,config)
+    changed=deepcopy(config);changed['sources'][current['source_id']]['intake']['closed_digest']='f'*64
+    assert not metadata_history(key,item,current,changed)
     assert item==before and item['source']['version']=='3' and current['version']=='4'
     assert not content_bound(b'unobserved new payload','image/png')
 
