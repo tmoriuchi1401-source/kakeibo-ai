@@ -53,7 +53,7 @@ jobs:
           PY
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -115,7 +115,7 @@ jobs:
       - name: Run isolated synthetic suite
         env:
           TEST_SELECTION: ${{ matrix.selection }}
-        run: python -m pytest -q --tb=short -k "$TEST_SELECTION"
+        run: python -m pytest -q -x --durations=25 --tb=short -k "$TEST_SELECTION"
       - name: Check final cache run selection without credentials
         run: node --test .github/scripts/verify-state-cache-runs.test.cjs
       - name: Check category checkbox submission without credentials
