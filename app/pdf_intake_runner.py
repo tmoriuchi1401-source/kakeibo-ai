@@ -324,8 +324,9 @@ class PageIntake:
         if record['status']=='privacy_observation_changed':return {'status':'privacy_held','write':0}
         self.gate().authorize(page)
         if unit['candidate'].get('ui_projected'):return {'status':'posting_authority_required','write':0}
-        candidate=unit['candidate'];current=fields(candidate['record']);categories=self.db.categories()
-        validation=evaluate(candidate['record'],current,categories)
+        from .receipt_saved_item_evidence import evaluate as evaluate_saved
+        candidate=unit['candidate'];categories=self.db.categories()
+        validation=evaluate_saved(candidate['record'],categories)
         if validation['status']!='ready_to_confirm':return {'status':validation['status'],'write':0}
         expected=plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])
         if plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])!=expected:
@@ -395,7 +396,8 @@ class PageIntake:
         intent=execution.intent;key,uid=intent['page_key'],intent['unit_id']
         record=self.store.load()['pages'][key];unit=record['units'][uid]
         if unit['intent'] is not None or unit['status'] in TERMINAL:raise StateError('pdf_registered_reconciliation_required')
-        categories=self.db.categories();validation=evaluate(unit['candidate']['record'],fields(unit['candidate']['record']),categories)
+        from .receipt_saved_item_evidence import evaluate as evaluate_saved
+        categories=self.db.categories();validation=evaluate_saved(unit['candidate']['record'],categories)
         if validation['status']!='ready_to_confirm' or validation['parsed']!=intent['parsed']:
             raise StateError('pdf_intake_candidate_stale')
         expected=plan(validation['parsed'],uid,record['page'],categories,unit['candidate']['prepared_at'])

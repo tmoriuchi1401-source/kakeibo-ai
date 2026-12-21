@@ -282,8 +282,8 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
                        and not u.get('candidate',{}).get('ui_projected')]
                 if units:
                     from .receipt_item_review import evaluate,fields
-                    ready=categories is None or any(evaluate(u['candidate']['record'],fields(u['candidate']['record']),
-                        categories)['status']=='ready_to_confirm' for u in units)
+                    from .receipt_saved_item_evidence import evaluate as evaluate_saved
+                    ready=categories is None or any(evaluate_saved(u['candidate']['record'],categories)['status']=='ready_to_confirm' for u in units)
                     (saved if ready else review).append(key)
             elif not unknown and r['status'] not in TERMINAL and r['status']!='privacy_observation_changed' and due(r,int(time())):
                 fresh.append(key)
@@ -309,7 +309,8 @@ def _unchanged_saved_hold(context,runner,key,uid,unit):
             or candidate.get('ui_projected')or candidate.get('posting')or candidate.get('confirmation_journal')):
         return None
     from .receipt_item_review import evaluate,fields
-    validation=evaluate(candidate['record'],fields(candidate['record']),runner.db.categories())
+    from .receipt_saved_item_evidence import evaluate as evaluate_saved
+    validation=evaluate_saved(candidate['record'],runner.db.categories())
     if validation['status'] not in {'needs_review','needs_human_completion'}:return None
     # Do not turn a planning observation into an effect or miss a new intent.
     # A changed Unit falls through to the unchanged fresh financial safeguards.
@@ -496,9 +497,10 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         # may enter the exact default-input automatic lane.
                         # Changed drafts and legacy confirmations stay owned.
                         from .receipt_normal_candidate import request_hint,complete as complete_candidate
+                        from .receipt_saved_item_evidence import evaluate as evaluate_saved
                         automatic_id=request_hint(unified_runtime.owner.store.value,uid)
                         if (financial_write and not unknown and not unit['candidate'].get('ui_projected') and automatic_id is not None
-                                and evaluate(unit['candidate']['record'],fields(unit['candidate']['record']),runner.db.categories())['status']=='ready_to_confirm'):
+                                and evaluate_saved(unit['candidate']['record'],runner.db.categories())['status']=='ready_to_confirm'):
                             before_effect()
                             answer=complete_candidate(unified_runtime,runner,automatic_id,apply=apply and financial_write,
                                 admit=lambda:window.can_start('write') if window is not None else monotonic()-started<PROCESS_BUDGET_SECONDS)

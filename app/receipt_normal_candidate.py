@@ -89,7 +89,8 @@ def inspect_inputs(entry,request,observation,unit,page,categories):
         and unit['status'] not in TERMINAL and unit['intent'] is None and unit['readback'] is None and unit['posting_authority'] is None
         and not unit['candidate'].get('posting') and not unit['candidate'].get('confirmation_journal'))
     require(not unit['candidate'].get('ui_projected'))
-    record=unit['candidate']['record'];validation=evaluate(record,fields(record),categories)
+    from .receipt_saved_item_evidence import evaluate as evaluate_saved
+    record=unit['candidate']['record'];validation=evaluate_saved(record,categories)
     require(validation['status']=='ready_to_confirm')
     return dict(request_id=entry['request_id'],case_id=entry['case_id'],candidate_digest=record['digest'],
         input_digest=observation['input_digest'],parsed=deepcopy(validation['parsed']),
