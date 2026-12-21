@@ -65,9 +65,12 @@ def metadata_history(key,item,source,config):
     """Same-byte kind history is not original ownership or execution authority."""
     from .receipt_confirmation import closed_intake_metadata,INTAKE_CLOSED_NO_EFFECT_REASON
     from .page_receipt_model import digest
+    # Closed empty kind-only history owns no financial or AI effect. It may
+    # outlive a metadata-only Drive revision without an inbox declaration.
+    # Callers still independently verify current source/privacy/ownership.
+    if closed_intake_metadata(key,item,source,exact_source=False):return True
     s=match(config,source)
     if s is None:return False
-    if closed_intake_metadata(key,item,source,exact_source=False):return True
     signature=s['intake']
     return bool(signature is not None and signature['key']==key and signature.get('closed_digest')==digest(item)
         and item.get('kind')=='intake'and item.get('status')=='closed_machine'and item.get('reason')==INTAKE_CLOSED_NO_EFFECT_REASON
