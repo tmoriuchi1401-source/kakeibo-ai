@@ -122,14 +122,24 @@ def plan(result, unit_id, page, categories, prepared_at):
 def ledger_snapshot(db):
     from .sheets import HEADERS
     values={};formulas={}
-    for title,width in [('レシート','I'),('支出明細','M'),('取込データ','L')]:
+    tables=[('レシート','I'),('支出明細','M'),('取込データ','L')]
+    batched=callable(getattr(db,'get_raw_ranges',None)) and callable(getattr(db,'get_formula_ranges',None))
+    if batched:
+        ranges=[f"'{title}'!A1:{width}10000" for title,width in tables]
+        literal=db.get_raw_ranges(ranges);formula=db.get_formula_ranges(ranges)
+        if len(literal)!=len(tables) or len(formula)!=len(tables):raise StateError('pdf_intake_ledger_extent_or_schema_changed')
+    for index,(title,width) in enumerate(tables):
         region=f"'{title}'!A1:{width}10000"
-        values[title]=db.get_raw(region)
-        if hasattr(db,'get_formula'):formulas[title]=db.get_formula(region)
+        if batched:
+            values[title]=literal[index];formulas[title]=formula[index]
         else:
-            formulas[title]=db._execute_sheet_read(lambda:db.svc.spreadsheets().values().get(
-                spreadsheetId=db.sid,range=region,valueRenderOption='FORMULA',dateTimeRenderOption='SERIAL_NUMBER')).get('values',[])
+            values[title]=db.get_raw(region)
+            if hasattr(db,'get_formula'):formulas[title]=db.get_formula(region)
+            else:
+                formulas[title]=db._execute_sheet_read(lambda:db.svc.spreadsheets().values().get(
+                    spreadsheetId=db.sid,range=region,valueRenderOption='FORMULA',dateTimeRenderOption='SERIAL_NUMBER')).get('values',[])
         if (not values[title] or values[title][0]!=HEADERS[title]
+                or not formulas[title] or formulas[title][0]!=HEADERS[title]
                 or len(values[title])>=10000 or len(formulas[title])>=10000):
             raise StateError('pdf_intake_ledger_extent_or_schema_changed')
     return [values,formulas]
