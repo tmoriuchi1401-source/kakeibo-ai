@@ -366,21 +366,23 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
         requests_digest=digest(archive['request_rows']),new_uuids=0,financial_write_count=0)
 
 
-def display_totals(row,entry):
+def display_totals(row,entry,*,capacity=40):
     """Independent item arithmetic, reusing the exact legacy printed-tax gate."""
-    items=[row[layout.item_offset(i):layout.item_offset(i)+9] for i in range(layout.MAX_ITEMS)]
+    from . import receipt_review_layout as model
+    active=model.bound(capacity)
+    items=[row[active.item_offset(i):active.item_offset(i)+9] for i in range(active.MAX_ITEMS)]
     amounts=[v[2] for v in items if v[0] and v[7]=='採用']
     require(all(type(v) in {int,float} and int(v)==v for v in amounts))
     total=sum(amounts)
-    if entry.get('kind')=='legacy_manual' and type(row[7]) is str and all(v[0]==v[1]==v[2]=='' for v in items[layout.LEGACY_ITEMS:]):
+    if entry.get('kind')=='legacy_manual' and type(row[7]) is str and all(v[0]==v[1]==v[2]=='' for v in items[active.LEGACY_ITEMS:]):
         from .receipt_legacy_posting import _manual_printed_tax
         cells=[dict(kind={'商品':'product','外税':'tax','値引き':'discount'}.get(v[5]),
-            target=v[6],amount=int(v[2]),category=v[3:5]) for v in items[:layout.LEGACY_ITEMS] if v[0] and v[7]=='採用']
+            target=v[6],amount=int(v[2]),category=v[3:5]) for v in items[:active.LEGACY_ITEMS] if v[0] and v[7]=='採用']
         try:
             _manual_printed_tax(entry,dict(note=row[7],kind=row[110],tax_mode=row[96],amount=row[101]),cells)
         except ValueError:pass  # Same IFERROR(...,0) as the existing display formula.
         else:
-            if len(cells)>layout.LEGACY_ITEMS:total+=cells[-1]['amount']
+            if len(cells)>active.LEGACY_ITEMS:total+=cells[-1]['amount']
     amount=row[3] if entry['schema']=='receipt-review-b1' else row[101]
     return total,'' if amount=='' else amount-total
 

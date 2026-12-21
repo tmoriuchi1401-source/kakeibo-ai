@@ -40,7 +40,8 @@ function receiptReviewRegisterAllowed_() {
 function receiptReviewRegistrationEnable() {
   return receiptSheetsLocked_(()=>receiptReviewRegistrationEnableCore_());
 }
-function receiptReviewRegistrationEnableCore_() {
+function receiptReviewRegistrationEnableCore_(preservePresentation=false) {
+    if(typeof preservePresentation!=='boolean')throw Error('review_registration_argument_invalid');
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
     if(props.getProperty(REVIEW_STOP) || props.getProperty(REVIEW_REGISTER_ALLOWED)==='true')
       throw Error('review_registration_not_ready');
@@ -50,8 +51,13 @@ function receiptReviewRegistrationEnableCore_() {
       throw Error('review_existing_trigger_required');
     const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports);
     receiptReviewRequests_(ports,catalog.entries);
-    receiptColumnRepairNativePresentation_(c,ports,catalog.entries);
-    receiptColumnRepairGeneralPayment_(c,ports,catalog.entries);
+    // An evidence-bound capacity maintenance has already independently
+    // verified the retained typography/controls. Ordinary enabling retains
+    // the existing cosmetic repair behavior.
+    if(!preservePresentation) {
+      receiptColumnRepairNativePresentation_(c,ports,catalog.entries);
+      receiptColumnRepairGeneralPayment_(c,ports,catalog.entries);
+    }
     props.setProperty(REVIEW_REGISTER_ALLOWED,'true');
     return {registration_enabled:true,financial_write_count:0};
 }

@@ -18,7 +18,8 @@ let columnGrid=input.column_grid?clone(input.column_grid):null;
 let columnCells=clone(input.column_cells || {});
 let columnMetadata=clone(input.column_metadata || []);
 columnMetadata.forEach(d=>{d.location.locationType??='COLUMN';});
-let columnRowMetadata=clone(input.column_row_metadata || Array.from({length:input.grid_rows??1000},()=>({})));
+let currentGridRows=input.column_grid_properties?.rowCount??input.grid_rows??1000;
+let columnRowMetadata=clone(input.column_row_metadata || Array.from({length:currentGridRows},()=>({})));
 let columnColumnMetadata=clone(input.column_column_metadata || Array.from({length:input.ui_width??112},()=>({})));
 let columnGridProperties=clone(input.column_grid_properties || {frozenRowCount:columnGrid?2:1,frozenColumnCount:1});
 let columnRowGroups=clone(input.column_row_groups || []);
@@ -97,7 +98,7 @@ function sheet(name) {
     if(!cache.has(name))cache.set(name,clone(table()));
     return cache.get(name);
   };
-  return {getSheetId:()=>sheetId(name),getLastRow:()=>cached().length,getMaxRows:()=>name==='確認'?(input.grid_rows??1000):1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
+  return {getSheetId:()=>sheetId(name),getLastRow:()=>cached().length,getMaxRows:()=>name==='確認'?currentGridRows:1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
     hideSheet:()=>{},protect:()=>({getEditors:()=>[],removeEditors:()=>{},canDomainEdit:()=>false}),
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
@@ -115,7 +116,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       getTriggerSourceId:()=>config.spreadsheet_id,getEventType:()=> 'ON_EDIT',getUniqueId:()=> 'synthetic-trigger'}]},
   Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_a,text)=>Array.from(createHash('sha256').update(Buffer.isBuffer(text)?text:typeof text==='string'?text:Buffer.from(text)).digest()),
     base64Decode:value=>Array.from(Buffer.from(value,'base64'),v=>v>127?v-256:v),newBlob:value=>({getBytes:()=>Array.from(Buffer.from(value),v=>v>127?v-256:v),getDataAsString:()=>Buffer.from(value).toString('utf8')}),
-    ungzip:blob=>{const value=zlib.gunzipSync(Buffer.from(blob.getBytes()),{maxOutputLength:600001});return {getBytes:()=>Array.from(value,v=>v>127?v-256:v),getDataAsString:()=>value.toString('utf8')};}},
+    ungzip:blob=>{const value=zlib.gunzipSync(Buffer.from(blob.getBytes()),{maxOutputLength:67108865});return {getBytes:()=>Array.from(value,v=>v>127?v-256:v),getDataAsString:()=>value.toString('utf8')};}},
   LockService:{getScriptLock:()=>({tryLock:()=>{if(locked || input.busy)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},
   SpreadsheetApp:{openById:()=>({getId:()=>config.spreadsheet_id,
     getOwner:()=>({getEmail:()=>input.sheet_owner || config.owner_email}),
@@ -167,7 +168,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
           return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
         })}));
         return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-          sheets:[{properties:{sheetId:sheetId('確認'),title:'確認',gridProperties:{rowCount:input.grid_rows??1000,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
+          sheets:[{properties:{sheetId:sheetId('確認'),title:'確認',gridProperties:{rowCount:currentGridRows,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
             ...(input.column_tags_at_sheet?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
             data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),
               columnMetadata:columnColumnMetadata.slice(start,end).map((v,j)=>{
@@ -186,12 +187,12 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       if(!match || !names.includes(match[1]))throw Error('unbounded or foreign range');
       const number=s=>Array.from(s).reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
       const name=match[1],firstCol=number(match[2])-1,firstRow=Number(match[3])-1,width=number(match[4]),lastRow=Number(match[5]);
-      if(firstRow<0 || firstCol<0 || width> (name==='確認'?uiWidth():26) || lastRow>(input.grid_rows??1000))throw Error('read range bound');
+      if(firstRow<0 || firstCol<0 || width> (name==='確認'?uiWidth():26) || lastRow>currentGridRows)throw Error('read range bound');
       let table=clone(name==='確認'?[uiHeaders,...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests);
       if(writes && input.fault==='readback')throw Error('private');
       if(input.stale_rest && writes)table=clone(input.stale_rest[name] || table);
       return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-        sheets:[{properties:{sheetId:sheetId(name),title:name,gridProperties:{rowCount:name==='確認'?(input.grid_rows??1000):1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
+        sheets:[{properties:{sheetId:sheetId(name),title:name,gridProperties:{rowCount:name==='確認'?currentGridRows:1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
           protectedRanges:writes && input.upgrade_protection_race?[{protectedRangeId:99}]:protections,
           data:[{startRow:firstRow,startColumn:firstCol,rowData:table.slice(firstRow,lastRow).map(row=>({values:row.slice(firstCol,width).map((value,n)=>{
             const typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
@@ -220,7 +221,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       }
       if(!columnGrid && batch.requests.some(r=>r.createDeveloperMetadata)) {
         // The real cutover projects the same tab, never a second UI book.
-        columnGrid=Array.from({length:input.grid_rows??1000},(_,r)=>clone(r===0?uiHeaders:ui[r-1] || []));
+        columnGrid=Array.from({length:currentGridRows},(_,r)=>clone(r===0?uiHeaders:ui[r-1] || []));
         columnGrid.forEach((row,r)=>row.forEach((v,c)=>{if(v!=='')columnCells[(r+1)+':'+(c+1)]={userEnteredValue:typeof v==='boolean'?{boolValue:v}:typeof v==='number'?{numberValue:v}:{stringValue:v}};}));
       }
       if(columnGrid) {
@@ -234,6 +235,18 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         for(const request of batch.requests) {
           if(request.insertDimension) {
             const r=request.insertDimension.range;
+            if(r.sheetId===sheetId('確認') && r.dimension==='ROWS') {
+              if(!Number.isInteger(r.startIndex) || r.startIndex<0 || r.endIndex<=r.startIndex || r.startIndex>currentGridRows || columnRowGroups.length)
+                throw Error('unsupported row insertion fixture');
+              while(columnGrid.length<currentGridRows)columnGrid.push([]);
+              const n=r.endIndex-r.startIndex;
+              columnGrid.splice(r.startIndex,0,...Array.from({length:n},()=>[]));
+              const inherited=columnRowMetadata[Math.max(0,r.startIndex-(request.insertDimension.inheritFromBefore?1:0))] || {};
+              columnRowMetadata.splice(r.startIndex,0,...Array.from({length:n},()=>clone(inherited)));
+              const shifted={};for(const [key,value]of Object.entries(columnCells)) {
+                const [row,col]=key.split(':').map(Number);shifted[(row>r.startIndex?row+n:row)+':'+col]=value;
+              }columnCells=shifted;currentGridRows+=n;columnGridProperties.rowCount=currentGridRows;continue;
+            }
             if(r.sheetId!==sheetId('確認') || r.dimension!=='COLUMNS' || r.endIndex!==r.startIndex+1)throw Error('unexpected column insertion');
             columnGrid.forEach(row=>row.splice(r.startIndex,0,''));currentUiWidth++;
             const shifted={};for(const [key,value] of Object.entries(columnCells)) {
@@ -276,7 +289,8 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
               table[index].splice(u.range.startColumnIndex||0,u.rows[0].values.length,...u.rows[0].values.map(v=>v.userEnteredValue.stringValue??v.userEnteredValue.numberValue??v.userEnteredValue.boolValue));
               continue;
             }
-            u.rows.forEach((row,i)=>row.values.forEach((cell,j)=>{
+            for(let i=0;i<u.range.endRowIndex-u.range.startRowIndex;i++)for(let j=0;j<u.range.endColumnIndex-u.range.startColumnIndex;j++) {
+              const cell=u.rows[i]?.values?.[j] || {};
               const r=u.range.startRowIndex+i,c=u.range.startColumnIndex+j,key=(r+1)+':'+(c+1);
               if(!columnGrid[r])columnGrid[r]=[];
               columnCells[key]=patchCellMasked(columnCells[key] || {},cell,u.fields);
@@ -286,7 +300,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
                 // the effective scalar explicitly; this is not Google calc.
                 if(!('formulaValue' in v))columnGrid[r][c]=v.stringValue??v.numberValue??v.boolValue??'';
               }
-            }));
+            }
           } else if(request.updateDimensionProperties) {
             const u=request.updateDimensionProperties,r=u.range,metadata=r.dimension==='ROWS'?columnRowMetadata:columnColumnMetadata;
             if(r.sheetId!==sheetId('確認'))throw Error('foreign dimension');
@@ -432,6 +446,39 @@ for(const command of input.commands || []) {
     else if(command.action==='review_batch')outputs.push(ctx.receiptReviewSendRequests_(command.requests,ctx.receiptReviewConfig_()));
     else if(command.action==='column_groups')outputs.push(ctx.receiptColumnGroups_(1,command.rows || [],!!command.create));
     else if(command.action==='column_cutover_target')outputs.push(ctx.receiptColumnCutoverTarget_(command.archive,JSON.parse(command.archive.source_json)));
+    else if(command.action==='capacity_prepare')outputs.push(ctx.receiptCapacityPrepare_(command.before,command.entries));
+    else if(command.action==='capacity_styles')outputs.push(ctx.receiptCapacityStyleRequests_(1,command.columns || 3));
+    else if(command.action==='capacity_decoration_requests')outputs.push(ctx.receiptCapacityDecorationRequests_(command.requests));
+    else if(command.action==='capacity_decoration_plan') {
+      const plan=ctx.receiptCapacityPrepare_(command.before,command.entries),rows=Array.from({length:command.before.properties.gridProperties.columnCount-1},()=>[]);
+      const shared={rows,registered:new Set((command.registered || [])),formulaData:[],capacityOnly:true,decorationRequests:[]};
+      rows.columnBindings=new Map();rows.columnCells=new Map();
+      for(const item of plan.cases) {
+        rows[item.column-1]=item.expanded;rows.columnBindings.set(item.entry.case_id,item.column+100);
+        for(let r=0;r<388;r++)rows.columnCells.set(r+':'+item.column,command.before.cells[r][item.column]);
+      }
+      const ss=ctx.SpreadsheetApp.openById(config.spreadsheet_id);
+      for(const item of plan.cases)ctx.receiptColumnDecorate_(ss,0,item.entry,{},false,shared);
+      const decoration=ctx.receiptCapacityDecorationRequests_(shared.decorationRequests,true),sid=command.before.properties.sheetId,
+        groups=ctx.receiptColumnGroups_(sid,plan.cases.map(c=>c.expanded),true,vm.runInContext('REVIEW_COLUMN_LAYOUT',ctx))
+          .filter(r=>(r.addDimensionGroup?.range || r.updateDimensionGroup?.dimensionGroup?.range)?.startIndex>=389),
+        initial=[...plan.requests,...ctx.receiptCapacityStyleRequests_(sid,command.before.properties.gridProperties.columnCount),...groups];
+      outputs.push({requests:decoration,formulaData:shared.formulaData,initialBytes:Buffer.byteLength(JSON.stringify({requests:initial})),
+        initialRequestCount:initial.length,decorationApiBatches:ctx.receiptCapacityBatches_(decoration,'requests').length,
+        formulaApiBatches:ctx.receiptCapacityBatches_(shared.formulaData,'formulas').length});
+    }
+    else if(command.action==='capacity_backup_decode')outputs.push(ctx.receiptCapacityBackupDecode_(command.bytes,command.reference));
+    else if(command.action==='capacity_backup_summary') {
+      const value=ctx.receiptCapacityBackupDecode_(command.bytes,command.reference);
+      outputs.push({record:value.record,rows:value.source.properties.gridProperties.rowCount,columns:value.source.properties.gridProperties.columnCount,
+        catalog_rows:value.catalog_rows.length,request_rows:value.request_rows.length});
+    }
+    else if(command.action==='capacity_backup_load')outputs.push(ctx.receiptCapacityLoadBackup_(command.reference,ctx.receiptReviewConfig_()));
+    else if(command.action==='capacity_archive_plan') {
+      const plan=ctx.receiptCapacityArchivePlan_(command.archive,command.spreadsheet_id);
+      outputs.push({requests:plan.requests,cases:plan.cases,cases_digest:ctx.receiptCapacityCasesDigest_(plan)});
+    }
+    else if(command.action==='capacity_batches')outputs.push(ctx.receiptCapacityBatches_(command.items,command.kind));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));
     else if(command.action==='column_cutover_backup')outputs.push(ctx.receiptColumnLegacyBackup_(ctx.receiptReviewConfig_()));
     else if(command.action==='column_cutover')outputs.push(ctx.receiptHostedColumnCutover(command.command));
