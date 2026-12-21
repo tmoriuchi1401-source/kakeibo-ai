@@ -44,8 +44,13 @@ def corroborated_saved_shape(record):
 
 
 def presentation_only_reread(record):
-    return ('reread_item_structure_changed' in record['legacy']['hard_issues']
-        and corroborated_saved_shape(record))
+    if ('reread_item_structure_changed' not in record['legacy']['hard_issues']
+            or not corroborated_saved_shape(record)):return False
+    # Explain the historical mismatch positively. Identical samples cannot
+    # prove why an independently retained structural issue was installed.
+    return any(s['name']!=original['name']
+        for original,proof in zip(record['legacy']['parsed']['items'],record['review_evidence']['items'])
+        for s in proof['readings'])
 
 
 def requires_structure_confirmation(record):

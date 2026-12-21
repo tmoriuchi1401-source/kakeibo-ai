@@ -85,6 +85,16 @@ def test_edited_current_item_still_requires_bound_confirmation():
     assert not db.writes
 
 
+def test_identical_samples_do_not_explain_or_clear_a_retained_structural_issue():
+    runner,key,uid,db,record=retained()
+    for item,proof in zip(record['legacy']['parsed']['items'],record['review_evidence']['items']):
+        for sample in proof['readings']:sample['name']=item['name']
+    record.pop('digest');record['digest']=digest(record)
+    result=evaluate(record,fields(record),db.categories())
+    assert result['status']=='needs_review' and 'reread_item_structure_changed' in result['issues']
+    assert plan_evaluate(record,fields(record),db.categories())==result and not db.writes
+
+
 def test_new_corroborated_width_variants_preserve_all_items_and_can_post_once():
     from app.general_receipt_completion import draft
     from app.page_receipt_model import PageUnit
