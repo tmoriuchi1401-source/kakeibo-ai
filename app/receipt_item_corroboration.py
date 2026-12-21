@@ -4,6 +4,7 @@ No fuzzy matching, reordering, amount tolerance or inferred quantity. Repeated
 products remain separate positional items. Amounts and quantities must agree.
 """
 import unicodedata
+import math
 
 
 def display_name(name):
@@ -29,6 +30,14 @@ def corroborated_saved_shape(record):
     for item,original,proof in zip(record['items'],raw,evidence):
         samples=proof['readings']
         if proof['item_id']!=item['item_id'] or len(samples)<2:return False
+        # Historical comparison samples did not always retain quantity. Their
+        # absence cannot prove agreement and must keep the existing hold.
+        if any(type(s) is not dict or not {'name','quantity','amount'}<=s.keys()
+                for s in samples):return False
+        if any(type(s['name']) is not str or type(s['amount']) is not int
+                or s['quantity'] is not None and (type(s['quantity']) not in (int,float)
+                    or not math.isfinite(s['quantity']) or s['quantity']<=0)
+                for s in samples):return False
         expected=shape(original['name'],original['quantity'],original['amount'])
         if any(shape(s['name'],s['quantity'],s['amount'])!=expected for s in samples):return False
     return True

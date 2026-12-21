@@ -41,13 +41,16 @@ def test_retained_formatting_disagreement_revalidates_without_rewriting_identity
     assert not db.writes
 
 
-@pytest.mark.parametrize('change',['amount','quantity','unknown_quantity','name','order','count','evidence','single_read','replay','settlement'])
+@pytest.mark.parametrize('change',['amount','quantity','unknown_quantity','sample_quantity_missing','invalid_quantity','invalid_amount','name','order','count','evidence','single_read','replay','settlement'])
 def test_zero_difference_does_not_clear_actual_or_unproven_structure_changes(change):
     runner,key,uid,db,record=retained()
     samples=record['review_evidence']['items'][0]['readings']
     if change=='amount':samples[0]['amount']+=1
     elif change=='quantity':samples[0]['quantity']=2
     elif change=='unknown_quantity':samples[0]['quantity']=None
+    elif change=='sample_quantity_missing':samples[0].pop('quantity')
+    elif change=='invalid_quantity':samples[0]['quantity']=True
+    elif change=='invalid_amount':samples[0]['amount']=str(samples[0]['amount'])
     elif change=='name':samples[0]['name']='Different product'
     elif change=='order':
         record['review_evidence']['items'][0]['readings'],record['review_evidence']['items'][1]['readings']=\
