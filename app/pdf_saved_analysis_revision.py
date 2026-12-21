@@ -73,6 +73,13 @@ def unanswered(record):
 
 
 def needs_revalidation(record):
+    # Intake selection also sees compact historical/incomplete descriptors.
+    # Missing evidence never authorizes the new policy or breaks other work.
+    try:return _needs_revalidation(record)
+    except (KeyError,TypeError,ValueError,AttributeError,StateError):return False
+
+
+def _needs_revalidation(record):
     from .pdf_intake_registry import TERMINAL
     if KEY in record:return False
     p=record['page']
