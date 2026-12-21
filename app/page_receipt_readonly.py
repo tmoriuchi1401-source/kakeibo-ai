@@ -39,7 +39,11 @@ def standalone_page_readings(readings,categories,*,previous=None):
     if (any(not r.merchant.strip() or r.transaction_kind!='purchase' for r in results)
             or len({(r.date,r.merchant.strip(),r.total)for r in results})!=1):
         return readings
-    if any(set(validate_receipt_result(r,categories)[1])-{'カテゴリ不正'}for r in results):
+    # Item arithmetic is an accounting gate, not spatial assignment between
+    # receipts on a page independently agreed to contain exactly one receipt.
+    # In particular, the printed-tax normalizer runs after local unit OCR.
+    if any(any(issue!='カテゴリ不正' and not issue.startswith('明細合計')
+            for issue in validate_receipt_result(r,categories)[1]) for r in results):
         return readings
     normalized=deepcopy(readings)
     for reading in normalized:

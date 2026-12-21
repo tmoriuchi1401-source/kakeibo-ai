@@ -11,9 +11,9 @@ from .page_receipt_model import digest
 
 KEY='analysis_outcomes'
 RETRY_KEY='analysis_retry'
-MAX_ATTEMPTS=3 # immutable historical outcomes + a later non-transient rejection
+MAX_ATTEMPTS=4 # retain the bounded history, including one revised-policy evaluation
 RETRY_DELAY=3600
-SEGMENTATION_POLICY_VERSION=2
+SEGMENTATION_POLICY_VERSION=3
 SPATIAL_REJECTIONS={'item_outside_receipt','receipt_positions_changed'}
 CAUSES={'api_503','response_schema','segmentation_review'}
 REASONS={'separation_incomplete','mixed_page_kind','cross_page_continuation','receipt_count_changed',

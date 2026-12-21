@@ -85,6 +85,19 @@ def test_spatial_policy_never_rearms_unknown_or_completed_or_future_retry(monkey
     held=deepcopy(saved);held[KEY]*=MAX_ATTEMPTS;assert not due(held,now[0])
 
 
+def test_three_prior_completed_spatial_rejections_get_only_one_revised_policy_attempt(monkeypatch):
+    from app.pdf_analysis_outcomes import SEGMENTATION_POLICY_VERSION
+    report=error('segmentation');report['reason_codes']=['receipt_positions_changed']
+    runner,keys,now,calls=setup(monkeypatch,report)
+    for _ in range(3):runner.analyze(keys[0])
+    old=deepcopy(runner.store.load()['pages'][keys[0]])
+    assert len(old[KEY])==3 and due(old,now[0])
+    report['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
+    runner.analyze(keys[0]);after=runner.store.load()['pages'][keys[0]]
+    assert after[KEY][:3]==old[KEY] and len(after[KEY])==4 and not due(after,now[0])
+    runner.analyze(keys[0]);assert len(calls)==4 and not runner.db.writes
+
+
 def test_new_policy_success_is_saved_then_posted_without_another_ai_call_or_duplicate(monkeypatch):
     from app.page_receipt_model import PageUnit,build_receipt_units
     from app.page_receipt_readonly import standalone_page_readings
