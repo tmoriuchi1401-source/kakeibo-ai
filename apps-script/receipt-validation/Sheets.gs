@@ -7,6 +7,7 @@ const RECEIPT_SHEETS_HEADERS = ['request_id','receipt_id','source_id','source_ve
   'snapshot_json','snapshot_digest','status','validation_result','updated_at'];
 const RECEIPT_SHEETS_TAB = '_receipt_requests';
 const RECEIPT_SHEETS_STOP = 'RECEIPT_SHEETS_STOPPED'; // Circuit breaker, never a request record.
+const RECEIPT_SHEETS_MAX_CELL_TEXT = 48000; // Kept below the native cell bound; tested against the layout manifest.
 
 function receiptSheetsSource_(s,allowSinglePagePdf=false) {
   const required=['classification','mime_type','sha256','source_id','transaction_kind'];
@@ -22,7 +23,7 @@ function receiptSheetsSource_(s,allowSinglePagePdf=false) {
 }
 
 function receiptSheetsCheckRow_(r,hash,allowSinglePagePdf=false) {
-  if(!Array.isArray(r) || r.length!==10 || !r.every(x=>typeof x==='string' && x.length<=40000) ||
+  if(!Array.isArray(r) || r.length!==10 || !r.every(x=>typeof x==='string' && x.length<=RECEIPT_SHEETS_MAX_CELL_TEXT) ||
      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(r[0]) ||
      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(r[9]))
     throw Error('receipt_sheets_row_invalid');

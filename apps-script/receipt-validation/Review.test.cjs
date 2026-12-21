@@ -97,7 +97,7 @@ function sheet(name) {
     if(!cache.has(name))cache.set(name,clone(table()));
     return cache.get(name);
   };
-  return {getSheetId:()=>sheetId(name),getLastRow:()=>cached().length,getMaxRows:()=>input.grid_rows??1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
+  return {getSheetId:()=>sheetId(name),getLastRow:()=>cached().length,getMaxRows:()=>name==='確認'?(input.grid_rows??1000):1000,getMaxColumns:()=>name==='確認'?uiWidth():26,
     hideSheet:()=>{},protect:()=>({getEditors:()=>[],removeEditors:()=>{},canDomainEdit:()=>false}),
     hideColumns:(start,count=1)=>hiddenColumns.push([start,count]),
     getRange:(r,c,n=1,w=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:w},(_,j)=>cached()[r+i-1]?.[c+j-1]??'')),
@@ -161,7 +161,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         const m=/^'確認'!([A-Z]+)([0-9]+):([A-Z]+)([0-9]+)$/.exec(range);
         if(!m)throw Error('unbounded column read');
         const number=s=>[...s].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0),start=number(m[1])-1,end=number(m[3]),firstRow=Number(m[2])-1,height=Number(m[4])-firstRow;
-        if((end-start)*height>49000 || height>1000 || end>uiWidth())throw Error('column read capacity');
+        if((end-start)*height>49000 || height>2000 || end>uiWidth())throw Error('column read capacity');
         const rows=Array.from({length:height},(_,i)=>({values:Array.from({length:end-start},(_,j)=>{
           const value=columnGrid[firstRow+i]?.[start+j]??'',typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
           return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
@@ -186,12 +186,12 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
       if(!match || !names.includes(match[1]))throw Error('unbounded or foreign range');
       const number=s=>Array.from(s).reduce((n,c)=>n*26+c.charCodeAt(0)-64,0);
       const name=match[1],firstCol=number(match[2])-1,firstRow=Number(match[3])-1,width=number(match[4]),lastRow=Number(match[5]);
-      if(firstRow<0 || firstCol<0 || width> (name==='確認'?uiWidth():26) || lastRow>1000)throw Error('read range bound');
+      if(firstRow<0 || firstCol<0 || width> (name==='確認'?uiWidth():26) || lastRow>(input.grid_rows??1000))throw Error('read range bound');
       let table=clone(name==='確認'?[uiHeaders,...ui]:name==='_receipt_cases'?cases:name==='_receipt_tax_corrections'?tax:name==='_receipt_policy_reviews'?policy:requests);
       if(writes && input.fault==='readback')throw Error('private');
       if(input.stale_rest && writes)table=clone(input.stale_rest[name] || table);
       return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-        sheets:[{properties:{sheetId:sheetId(name),title:name,gridProperties:{rowCount:input.grid_rows??1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
+        sheets:[{properties:{sheetId:sheetId(name),title:name,gridProperties:{rowCount:name==='確認'?(input.grid_rows??1000):1000,columnCount:name==='確認'?uiWidth():26,frozenRowCount:1,frozenColumnCount:1}},
           protectedRanges:writes && input.upgrade_protection_race?[{protectedRangeId:99}]:protections,
           data:[{startRow:firstRow,startColumn:firstCol,rowData:table.slice(firstRow,lastRow).map(row=>({values:row.slice(firstCol,width).map((value,n)=>{
             const typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};

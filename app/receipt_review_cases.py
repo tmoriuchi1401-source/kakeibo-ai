@@ -1,7 +1,7 @@
 """PR-B ordinary receipt review. No accounting DB, posting, or source moves.
 
 The hidden catalog is immutable evidence. Historical eight-slot snapshots stay
-unchanged; the approved column adapter captures forty slots for new requests.
+unchanged; the bound column adapter captures forty or one hundred slots.
 Amounts are LINE amounts, independent of quantity; included tax is not re-added.
 """
 from copy import deepcopy
@@ -25,7 +25,7 @@ def request_id(value):
 from .receipt_sheets_source import checked_source
 from .reconciliation import parse_import_rows
 
-from .receipt_review_layout import MAX_ITEMS, LEGACY_ITEMS, WIDTH as COLUMN_WIDTH, item_offset, item_values, item_keys, expand
+from .receipt_review_layout import MAX_ITEMS, PRIOR_ITEMS, PRIOR_WIDTH, LEGACY_ITEMS, WIDTH as COLUMN_WIDTH, item_offset, item_values, item_keys, expand, row_capacity
 MACHINE_START = 9 + 9 * LEGACY_ITEMS
 WIDTH = MACHINE_START + 4 + LEGACY_ITEMS + 3 + 2
 SCHEMA = "receipt-review-b1"
@@ -62,7 +62,7 @@ def check_case(entry):
             or type(row[6]) is not int or not 0 < row[6] <= 99_999_999
             or not re.fullmatch(r"[a-f0-9]{64}", row[10])
             or type(entry["candidate_rows"]) is not list or not entry["candidate_rows"]
-            or len(entry["candidate_rows"]) > 100
+            or len(entry["candidate_rows"]) > 300
             or any(type(r) is not list or len(r) != 11 for r in entry["candidate_rows"])
             or type(entry["categories"]) is not list or not entry["categories"]
             or any(type(c) is not list or len(c) != 2 or any(type(x) is not str or not x for x in c)
@@ -111,7 +111,7 @@ def machine(entry):
 
 def make_row(entry, *, capacity=LEGACY_ITEMS):
     check_case(entry)
-    if capacity == MAX_ITEMS:return expand(make_row(entry), entry)
+    if capacity in (PRIOR_ITEMS,MAX_ITEMS):return expand(make_row(entry), entry,capacity=capacity)
     if capacity != LEGACY_ITEMS:raise ValueError('capacity_exceeded')
     # No silent truncation: over-capacity cases are visible but cannot register.
     originals = preview(entry, [])["original_items"]
@@ -132,13 +132,13 @@ def make_row(entry, *, capacity=LEGACY_ITEMS):
 def snapshot_from_row(row, entry, *, approval_method=APPROVAL_METHOD):
     """Capture registration approval; None only rebuilds pre-existing snapshots."""
     check_case(entry)
-    capacity = MAX_ITEMS if type(row) is list and len(row) == COLUMN_WIDTH else LEGACY_ITEMS
-    flat_items = item_values(row) if type(row) is list and len(row) in (WIDTH,112,COLUMN_WIDTH) else []
-    payment = row[103] if capacity == MAX_ITEMS else ''
+    capacity = row_capacity(row) if type(row) is list else LEGACY_ITEMS
+    flat_items = item_values(row) if type(row) is list and len(row) in (WIDTH,112,PRIOR_WIDTH,COLUMN_WIDTH) else []
+    payment = row[103] if capacity > LEGACY_ITEMS else ''
     if payment != '' and (type(payment) is not str or not payment.strip() or len(payment)>200
             or payment.strip().startswith('=') or '\n' in payment or '\r' in payment):
         raise ValueError('payment_method_invalid')
-    if capacity == MAX_ITEMS:
+    if capacity > LEGACY_ITEMS:
         row = row[:112];row[103] = ''  # Only this existing input is newly editable.
     if type(row) is list and len(row) == 112:
         from .receipt_review_purposes import ordinary_row
@@ -211,7 +211,7 @@ def validate_snapshot(snapshot, entry):
         raise ValueError("snapshot_invalid")
     inputs = snapshot["inputs"]
     capacity = len(inputs.get('items', []))
-    if capacity not in (LEGACY_ITEMS, MAX_ITEMS):raise ValueError('capacity_exceeded')
+    if capacity not in (LEGACY_ITEMS, PRIOR_ITEMS, MAX_ITEMS):raise ValueError('capacity_exceeded')
     # Preserve historical per-cell snapshots byte-for-byte. A present but unknown
     # method must never fall back to the legacy interpretation.
     approval_method = inputs.get("approval_method")
@@ -221,11 +221,11 @@ def validate_snapshot(snapshot, entry):
             inputs["total_confirmed"] is not True
             or any(type(item["confirmed"]) is not bool for item in inputs["items"])):
         raise ValueError("approval_state_invalid")
-    if capacity == MAX_ITEMS and approval_method != APPROVAL_METHOD:raise ValueError('approval_method_invalid')
+    if capacity > LEGACY_ITEMS and approval_method != APPROVAL_METHOD:raise ValueError('approval_method_invalid')
     row = make_row(entry,capacity=capacity)
     row[8] = "register:"+entry["request_id"]
     if 'payment_method' in inputs:
-        if capacity!=MAX_ITEMS:raise ValueError('payment_method_invalid')
+        if capacity==LEGACY_ITEMS:raise ValueError('payment_method_invalid')
         row[103] = inputs['payment_method']
     row[3], row[7], row[96], row[97] = inputs["receipt_total"], inputs["note"], inputs["tax_mode"], inputs["total_confirmed"]
     for i, item in enumerate(inputs["items"]):

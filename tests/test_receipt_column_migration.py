@@ -7,6 +7,8 @@ from app import receipt_review_column_migration as migration
 from app import receipt_review_cases as general
 from test_receipt_column_layout import ordinary
 
+l=l.bound(l.PRIOR_ITEMS)
+
 
 def fixture():
     entry=ordinary(8);row=general.make_row(entry)

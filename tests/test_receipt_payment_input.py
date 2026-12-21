@@ -7,7 +7,7 @@ import pytest
 from app import receipt_review_cases as review,receipt_review_layout as layout
 from app.drive_run_state import StateError
 from test_receipt_column_layout import ordinary,ColumnScriptReview,warning_rule,warning_cells
-from test_receipt_hosted_connection import script
+from test_receipt_column_layout import script
 from test_receipt_purchase_link import ready
 
 

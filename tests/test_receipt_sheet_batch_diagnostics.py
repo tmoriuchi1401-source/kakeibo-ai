@@ -11,7 +11,7 @@ from app.receipt_execution_diagnostics import failure,child_failure,remote_sheet
 from app.receipt_hosted import ReceiptOwner
 from app.receipt_hosted_review import OwnerReviewPort
 from app import receipt_review_column_cutover as c
-from test_receipt_hosted_connection import script
+from test_receipt_column_layout import script
 from test_receipt_column_cutover import script_fixture
 from app import receipt_review_layout as layout
 
@@ -93,7 +93,7 @@ def test_native_adjacent_groups_merge_and_reject_before_any_batch_effect_but_hea
     rejected=script([dict(action='review_batch',requests=[write,*old])],column_grid=initial)
     assert rejected['errors']==['missing row group'] and rejected['writes']==0 and rejected['column_grid']==initial
     accepted=script([dict(action='review_batch',requests=fixed)],column_grid=[[] for _ in layout.fields()])
-    assert accepted['errors']==[] and len(accepted['column_row_groups'])==4
+    assert accepted['errors']==[] and len(accepted['column_row_groups'])==len(layout.foldable_ranges())
     spans=[(g['range']['startIndex'],g['range']['endIndex']) for g in accepted['column_row_groups']]
     assert spans==layout.foldable_ranges() and all(a[1]<b[0] for a,b in zip(spans,spans[1:]))
     for a,_ in spans:

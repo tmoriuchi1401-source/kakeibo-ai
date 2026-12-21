@@ -145,7 +145,7 @@ def test_pdf_total_formula_uses_shared_input_clause_with_current_column_identity
     from app import receipt_review_purposes as purposes
     from app.receipt_purpose_owner import make_pdf_case
     from test_receipt_pdf_review import setup_pdf
-    from test_receipt_hosted_connection import script
+    from test_receipt_column_layout import script
     *_,service,_,db,_=setup_pdf(monkeypatch,'pdf_accounting')
     service.read_categories=db.categories
     uid=next(uid for page in service.store.load()['pages'].values() for uid in page['units'])
@@ -191,7 +191,7 @@ def test_preparation_without_claim_is_not_reported_as_unknown_or_silently_replac
     assert unit==before and unit['intent'] is None and unit['posting_authority'] is None
 
 
-@pytest.mark.parametrize('count',[1,8,9,38,40,41])
+@pytest.mark.parametrize('count',[1,8,9,38,40,41,42,100])
 def test_actual_column_script_registration_uses_complete_native_unit_and_same_result(monkeypatch,count):
     from app.receipt_purpose_owner import make_pdf_case
     from test_receipt_pdf_review import setup_pdf,PDF_RAW
@@ -199,9 +199,10 @@ def test_actual_column_script_registration_uses_complete_native_unit_and_same_re
     from test_receipt_hosted import restored
     from app import receipt_review_layout as layout
     from app import receipt_review_purposes as p
-    from test_receipt_hosted_connection import script
+    from test_receipt_column_layout import script
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta=setup_pdf(monkeypatch,'pdf_accounting',item_count=count)
-    service.read_categories=db.categories;uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
+    service.read_categories=db.categories;service.item_capacity=layout.MAX_ITEMS
+    uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
     entry=make_pdf_case(service,'pdf_accounting',uid)
     port=ColumnScriptReview();port.state['config']=old.state['config'];runtime.review=port;args['review']=port
     receiver=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON']);receiver.update(old.state['config'])

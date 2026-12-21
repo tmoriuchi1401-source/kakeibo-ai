@@ -125,7 +125,9 @@ def test_changed_scope_never_becomes_a_financial_plan(monkeypatch,change):
     if change=='uuid':candidate['entry']['request_id']='00000000-0000-4000-8000-000000000000'
     elif change=='native_ref':candidate['request']['native_ref']['snapshot_digest']='0'*64
     elif change=='row':candidate['row'][6]='0'*64
-    elif change=='budget':candidate['effect']['expense_rows']=41
+    elif change=='budget':
+        from app.receipt_review_layout import MAX_ITEMS
+        candidate['effect']['expense_rows']=MAX_ITEMS+1
     elif change=='kind':candidate['entry']['kind']='pdf_metadata'
     else:candidate['expires_at']=candidate['not_before']+86401
     with pytest.raises((StateError,KeyError)):posting.validate_plan(candidate)

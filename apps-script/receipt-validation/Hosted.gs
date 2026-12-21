@@ -142,7 +142,7 @@ function receiptHostedBootstrap(command) {
       receiptReviewEnabled_(c);
       const ports=receiptReviewPorts_(c),catalog=receiptReviewCatalog_(ports);
       const requests=receiptReviewRequests_(ports,catalog.entries);
-      if(![112,REVIEW_COLUMN_LAYOUT.width].includes(ports.uiWidth()) ||
+      if(![112,receiptColumnLayout_().width].includes(ports.uiWidth()) ||
          requests.slice(1).some(r=>['受付済み','検証中','記帳照合中','結果不明・照合待ち'].includes(r[7])))
         throw Error('hosted_bootstrap_not_ready');
       props.setProperty(REVIEW_STOP,fence);
@@ -401,7 +401,7 @@ function receiptHostedPostColumnPDF_(command) {
     const ss=SpreadsheetApp.openById(c.spreadsheet_id),grid=receiptColumnRead_(c,ss.getSheetByName('確認'),catalog.entries),
       index=grid.findIndex(r=>r[0]===e.case_id),totals=receiptColumnTotals_(e);
     for(const [logical,expected] of [[4,totals[0]],[5,totals[1]],[6,receiptColumnResult_(e,!!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews'))]]) {
-      const r=REVIEW_COLUMN_LAYOUT.fields.findIndex(f=>f[1]===logical);
+      const r=receiptColumnLayout_().fields.findIndex(f=>f[1]===logical);
       if(grid.columnCells.get(r+':'+(index+1))?.userEnteredValue?.formulaValue!==expected)throw Error('pdf_post_calculation_changed');
     }
     if(found[0].r[4]!==snapshot.inputs.amount || found[0].r[5]!==0)throw Error('pdf_post_total_unverified');
@@ -426,7 +426,7 @@ function receiptHostedPostColumnPDF_(command) {
     if(typeof intent.plan_json!=='string' || intent.plan_json.length>180000 ||
        plan.digest!==receiptSheetsHash_(intent.plan_json) || !same(JSON.parse(intent.plan_json),unsigned))throw Error('pdf_post_plan_changed');
     const count=plan.native_plan?.item_count;
-    if(!Number.isSafeInteger(count) || count<1 || count>REVIEW_COLUMN_LAYOUT.max_items ||
+    if(!Number.isSafeInteger(count) || count<1 || count>receiptColumnLayout_().max_items ||
        plan.native_plan.total!==snapshot.inputs.amount)throw Error('pdf_post_budget_changed');
     ports.beforeChange=acceptance;
     ports.afterChange=()=>{if(props.getProperty(REVIEW_STOP)!=='outcome_unconfirmed' || !same(receiptReviewConfig_(),c) ||
