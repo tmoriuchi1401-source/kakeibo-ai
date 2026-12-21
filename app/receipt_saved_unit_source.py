@@ -7,6 +7,7 @@ from .drive_run_state import StateError
 
 def eligible(registry,uid,*,allowed_intent=None):
     try:
+        from .pdf_saved_analysis_revision import unanswered
         from .receipt_item_review import validate
         matched=[(key,r)for key,r in registry['pages'].items()if uid in r['units']]
         if len(matched)!=1:return False
@@ -18,9 +19,10 @@ def eligible(registry,uid,*,allowed_intent=None):
                     or r['page'].get('human_page_kind')in {'medical','payroll','unknown'}
                     or r['status']=='privacy_observation_changed'for _,r in records)):
             return False
-        if own['status']!='units_observed' or not own['analysis'] or not own['units']:return False
+        if own['status']!='units_observed' or not own['analysis'] or not own['units'] or unanswered(own):return False
         unknown=[r for _,r in records if r['status']=='analysis_started']
-        if not unknown or any(r['analysis'] or r['units']for r in unknown):return False
+        if any(r['analysis'] or r['units']for r in unknown):return False
+        if not unknown and not any(unanswered(r)for _,r in records):return False
         for _,record in records:
             for current_uid,current in record['units'].items():
                 intent=current.get('intent')
@@ -44,8 +46,9 @@ def eligible(registry,uid,*,allowed_intent=None):
 def authorize(store,page,uid,*,allowed_intent=None):
     """Fresh source stage check; financial/owner authority still comes later."""
     from .pdf_intake_runner import whole_source_ai
+    from .pdf_saved_analysis_revision import unanswered
     registry=store.load();source=page['source']
-    if not any(r['page']['source']==source and r['status']=='analysis_started'for r in registry['pages'].values()):
+    if not any(r['page']['source']==source and (r['status']=='analysis_started'or unanswered(r))for r in registry['pages'].values()):
         whole_source_ai(store,page)
         return
     from .drive_run_state import StateError

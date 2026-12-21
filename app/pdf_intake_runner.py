@@ -92,13 +92,14 @@ def ledger_source_id(unit_id):
 
 def whole_source_ai(store,page,*,reservation=None):
     """A safe page never authorizes sending part of a mixed/UNKNOWN original."""
+    from .pdf_saved_analysis_revision import unanswered
     source=page['source'];records=[(k,r)for k,r in store.load()['pages'].items()if r['page']['source']['source_file_id']==source['source_file_id']]
     if (len(records)!=source['page_count'] or {r['page']['page_number']for _,r in records}!=set(range(1,source['page_count']+1))
             or any(r['page']['source']!=source or r['page']['automatic_classification']!='normal'
                 or not r['page']['observation_complete'] or r['page']['clearly_sensitive']
                 or r['page'].get('human_page_kind')in {'medical','payroll','unknown'}
                 or r['status']=='privacy_observation_changed'
-                or r['status']=='analysis_started'and (k,r)!=reservation for k,r in records)):
+                or (r['status']=='analysis_started' or unanswered(r))and (k,r)!=reservation for k,r in records)):
         raise StateError('pdf_intake_whole_source_privacy_held')
 
 
@@ -239,7 +240,10 @@ class PageIntake:
             if source_guard is not None:source_guard(page)
         self.gate().authorize(page)
         if record['analysis']:
-            # Keep approved human values and frozen identities; no silent reanalysis.
+            from .pdf_saved_analysis_revision import due,run
+            if due(record,self.analysis_clock()):return run(self,key,source_guard=source_guard)
+            # Original values and identities remain immutable. A separately
+            # checkpointed policy revision never changes their historical proof.
             return {'status':record['status'],'units':len(record['units'])}
         from .pdf_analysis_outcomes import due,finish
         if not due(record,self.analysis_clock()):return {'status':record['status'],'units':0}
@@ -298,6 +302,9 @@ class PageIntake:
         latest['pages'][key]['units']=candidates
         latest['pages'][key]['analysis']={'manifest':report['manifest'],'payload_hash':report['payload_sha256'],
                                         'analyzed_at':self.clock()}
+        if checkpoint is not None:
+            from .pdf_saved_analysis_revision import INITIAL_POLICY
+            latest['pages'][key]['analysis']['parser_policy']=INITIAL_POLICY
         latest['pages'][key]['status']='units_observed';latest['generation']+=1
         # Final Units retain the validated evidence. Do not duplicate large
         # transient readings forever once the existing reusable result is safe.
@@ -324,9 +331,9 @@ class PageIntake:
         if record['status']=='privacy_observation_changed':return {'status':'privacy_held','write':0}
         self.gate().authorize(page)
         if unit['candidate'].get('ui_projected'):return {'status':'posting_authority_required','write':0}
-        from .receipt_saved_item_evidence import evaluate as evaluate_saved
+        from .pdf_saved_analysis_revision import evaluate_unit
         candidate=unit['candidate'];categories=self.db.categories()
-        validation=evaluate_saved(candidate['record'],categories)
+        validation=evaluate_unit(record,uid,categories)
         if validation['status']!='ready_to_confirm':return {'status':validation['status'],'write':0}
         expected=plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])
         if plan(validation['parsed'],uid,page,self.db.categories(),candidate['prepared_at'])!=expected:
@@ -396,8 +403,8 @@ class PageIntake:
         intent=execution.intent;key,uid=intent['page_key'],intent['unit_id']
         record=self.store.load()['pages'][key];unit=record['units'][uid]
         if unit['intent'] is not None or unit['status'] in TERMINAL:raise StateError('pdf_registered_reconciliation_required')
-        from .receipt_saved_item_evidence import evaluate as evaluate_saved
-        categories=self.db.categories();validation=evaluate_saved(unit['candidate']['record'],categories)
+        from .pdf_saved_analysis_revision import evaluate_unit
+        categories=self.db.categories();validation=evaluate_unit(record,uid,categories)
         if validation['status']!='ready_to_confirm' or validation['parsed']!=intent['parsed']:
             raise StateError('pdf_intake_candidate_stale')
         expected=plan(validation['parsed'],uid,record['page'],categories,unit['candidate']['prepared_at'])

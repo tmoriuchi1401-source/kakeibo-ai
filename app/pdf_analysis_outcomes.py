@@ -63,8 +63,14 @@ def due(record,now):
 
 def circuit_open(records,now):
     """Existing page metadata pauses ONLY new AI after two returned failures."""
+    records=list(records)
     recent=[r[RETRY_KEY] for r in records if r['status']=='analysis_failed' and RETRY_KEY in r
             and r[RETRY_KEY]['finished_at']>=now-3600 and r[RETRY_KEY]['retry_after']>now]
+    from .pdf_saved_analysis_revision import KEY as REVISION,validate as validate_revision
+    recent.extend(v['failure'] for r in records if REVISION in r
+        and (v:=validate_revision(r[REVISION]))['phase']=='backoff'
+        and v['failure']['kind']=='api_transient'and v['failure']['finished_at']>=now-3600
+        and v['failure']['retry_after']>now)
     return len(recent)>=2
 
 

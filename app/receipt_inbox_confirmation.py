@@ -107,16 +107,16 @@ def resumable_pdf(config,source,registry,root=None,*,normal_automation=False,cat
     reviewed={r.get('native_ref',{}).get('key') for r in (root or {}).get('receipt_hosted_v1',{}).get('requests',{}).values() if r}
     if any(u.get('intent') is not None and u['intent'].get('status')!='complete'
            for r in records for u in r['units'].values()):return False
-    unknown=any(r['status']=='analysis_started'for r in records)
+    from .pdf_saved_analysis_revision import unanswered,due as revision_due,evaluate_unit
+    unknown=any(r['status']=='analysis_started'or unanswered(r)for r in records)
     from .pdf_analysis_outcomes import due
     from time import time
-    def ready(u):
+    def ready(r,uid):
         if categories is None:return not normal_automation
         from .receipt_item_review import evaluate,fields
         # A deferred exception projection also needs its next ordinary pass.
         # This is intake eligibility, never an accounting permission.
-        from .receipt_saved_item_evidence import evaluate as evaluate_saved
-        status=evaluate_saved(u['candidate']['record'],categories)['status']
+        status=evaluate_unit(r,uid,categories)['status']
         return status=='ready_to_confirm' or not unknown and status in {'needs_review','needs_human_completion'}
     structure_reviewed=any(r.get('kind')=='pdf_structure'and r.get('native_ref',{}).get('namespace')=='pdf_registry'
                            and r['native_ref'].get('key')==source['source_id']
@@ -124,10 +124,11 @@ def resumable_pdf(config,source,registry,root=None,*,normal_automation=False,cat
     from .receipt_normal_candidate import request_hint
     from .receipt_saved_unit_source import eligible as saved_unit_eligible
     return (not unknown and any(r['status'] not in TERMINAL and not r['analysis'] and not r['units'] and due(r,int(time())) for r in records)
+        or not unknown and any(revision_due(r,int(time()))for r in records)
         or not unknown and not structure_reviewed and any(r['status']=='analysis_review'for r in records)
         or any(u['status'] not in TERMINAL and u.get('intent') is None and (uid not in reviewed
                    or normal_automation and request_hint(root or {},uid) is not None and (not unknown or saved_unit_eligible(registry,uid)))
-               and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')and ready(u)
+               and u.get('candidate',{}).get('record') and not u['candidate'].get('ui_projected')and ready(r,uid)
                for r in records for uid,u in r['units'].items()))
 
 @contextmanager

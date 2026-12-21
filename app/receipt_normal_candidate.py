@@ -63,7 +63,7 @@ def check_automatic_snapshot(snapshot,entry):
     return snapshot
 
 
-def inspect_inputs(entry,request,observation,unit,page,categories):
+def inspect_inputs(entry,request,observation,unit,page,categories,*,page_record=None):
     from .receipt_purpose_owner import check_request
     from .receipt_item_review import evaluate,fields
     from .pdf_intake_registry import TERMINAL
@@ -90,17 +90,23 @@ def inspect_inputs(entry,request,observation,unit,page,categories):
         and not unit['candidate'].get('posting') and not unit['candidate'].get('confirmation_journal'))
     require(not unit['candidate'].get('ui_projected'))
     from .receipt_saved_item_evidence import evaluate as evaluate_saved
-    record=unit['candidate']['record'];validation=evaluate_saved(record,categories)
+    record=unit['candidate']['record']
+    if page_record is None:validation=evaluate_saved(record,categories)
+    else:
+        uid=entry['native_ref']['key']
+        require(page_record['page']==page and page_record['units'][uid]==unit)
+        from .pdf_saved_analysis_revision import evaluate_unit
+        validation=evaluate_unit(page_record,uid,categories)
     require(validation['status']=='ready_to_confirm')
     return dict(request_id=entry['request_id'],case_id=entry['case_id'],candidate_digest=record['digest'],
         input_digest=observation['input_digest'],parsed=deepcopy(validation['parsed']),
         posting_authority=False,financial_write_count=0)
 
 
-def prepare_intent(entry,request,observation,unit,page,categories,*,page_key):
+def prepare_intent(entry,request,observation,unit,page,categories,*,page_key,page_record=None):
     """Pure plan; caller must freshly check owner, source and duplicates."""
     from .pdf_intake_runner import plan
-    inspection=inspect_inputs(entry,request,observation,unit,page,categories)
+    inspection=inspect_inputs(entry,request,observation,unit,page,categories,page_record=page_record)
     uid=entry['native_ref']['key'];snapshot=automatic_snapshot(entry,observation)
     planned=plan(inspection['parsed'],uid,page,categories,unit['candidate']['prepared_at'])
     return dict(schema=INTENT,phase='prepared',before_request=deepcopy(request),entry=deepcopy(entry),
@@ -234,7 +240,7 @@ def _complete(runtime,runner,rid,*,apply=False,admit=None):
     from .receipt_saved_unit_source import authorize as authorize_saved_source
     authorize_saved_source(runner.store,record['page'],uid);categories=runner.db.categories()
     observation=runtime.review.observe_candidate(rid)
-    intent=prepare_intent(entry,request,observation,record['units'][uid],record['page'],categories,page_key=key)
+    intent=prepare_intent(entry,request,observation,record['units'][uid],record['page'],categories,page_key=key,page_record=record)
     from .receipt_purchase_link import existing_purchase
     if existing_purchase(runner.db,ReceiptResult.model_validate(intent['parsed'])) is not None:
         linked=prepare_registered_link(runtime,intent['parsed'],uid,record['page'],record['units'][uid]['candidate']['prepared_at'],source)
