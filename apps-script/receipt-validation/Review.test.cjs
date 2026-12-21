@@ -253,6 +253,18 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
               const [row,col]=key.split(':').map(Number);shifted[row+':'+(col>r.startIndex?col+1:col)]=value;
             }columnCells=shifted;
             columnMetadata.forEach(d=>{const range=d.location.dimensionRange;if(range.startIndex>=r.startIndex){range.startIndex++;range.endIndex++;}});
+          } else if(request.deleteDimension) {
+            const r=request.deleteDimension.range;
+            if(r.sheetId!==sheetId('確認') || r.dimension!=='ROWS' || columnRowGroups.length ||
+               !Number.isInteger(r.startIndex) || r.startIndex<0 || r.endIndex<=r.startIndex || r.endIndex>currentGridRows)
+              throw Error('unsupported row deletion fixture');
+            const n=r.endIndex-r.startIndex;columnGrid.splice(r.startIndex,n);columnRowMetadata.splice(r.startIndex,n);
+            const shifted={};for(const [key,value]of Object.entries(columnCells)) {
+              const [row,col]=key.split(':').map(Number);
+              if(row>r.startIndex && row<=r.endIndex)continue;
+              shifted[(row>r.endIndex?row-n:row)+':'+col]=value;
+            }
+            columnCells=shifted;currentGridRows-=n;columnGridProperties.rowCount=currentGridRows;
           } else if(request.createDeveloperMetadata) {
             const d=clone(request.createDeveloperMetadata.developerMetadata);
             d.location.locationType='COLUMN';
@@ -479,6 +491,8 @@ for(const command of input.commands || []) {
       outputs.push({requests:plan.requests,cases:plan.cases,cases_digest:ctx.receiptCapacityCasesDigest_(plan)});
     }
     else if(command.action==='capacity_batches')outputs.push(ctx.receiptCapacityBatches_(command.items,command.kind));
+    else if(command.action==='capacity_snapshot_digest')outputs.push(ctx.receiptCapacitySnapshotDigest_(command.value));
+    else if(command.action==='capacity_source_digest')outputs.push(ctx.receiptCapacitySourceDigest_(command.value));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));
     else if(command.action==='column_cutover_backup')outputs.push(ctx.receiptColumnLegacyBackup_(ctx.receiptReviewConfig_()));
     else if(command.action==='column_cutover')outputs.push(ctx.receiptHostedColumnCutover(command.command));

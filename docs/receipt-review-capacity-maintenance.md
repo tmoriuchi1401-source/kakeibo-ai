@@ -44,12 +44,44 @@ protection identities and fold state. It checks ordinary/manual displayed arithm
 without using that display as financial authority. The normal financial validator,
 source/privacy checks, duplicate checks, writer and exact readback remain separate.
 
+The existing `review_column_cutover` configuration selects this operation by its
+typed schema; it does not intercept scheduled normal receipt processing. Preview
+and apply still use the existing manual scope, review-only parent and owner.
+The existing `review_column_restore` selection permits only an explicit apply
+of a completed cutover with independently retained full postimage evidence.
+
+Restoration compares the entire writable postimage, including newly inserted
+cells and formatting. New drafts, registrations, products, notes, formulas or
+presentation changes stop it before a new intent. ScriptLock rechecks that exact
+preimage immediately before its action. The inverse removes only the two known
+insertions, recreates old fold/protection ranges with the same identities, and
+restores only cells changed by the verified migration. It never clears the whole
+grid. Independent readback must reproduce the complete archived writable grid,
+dimension metadata and histories before resuming the old receiver. Every send
+is single attempt; a lost response retains the native and Script fences.
+
+Full postimage hashes encode numeric IEEE-754 bits to keep Python and Script
+consistent without conflating numbers, strings or booleans. Thus `1.0` and `1`
+from the two JSON readers represent the same Sheet number; text `"1"` stays
+distinct. Hashes and backup references are evidence, not financial authority.
+Google may reorder protection ranges or folds while applying a batch. Comparison
+normalizes only those unordered metadata lists and their omitted empty/default
+values, retaining duplicates, identities and permissions. Cell, input, history
+and mutation-request ordering remains exact. The immutable backup keeps its
+original bytes and producer hashes.
+
+The current-native source reader binds accounting observations to the case's
+retained forty/hundred-slot snapshot. A factory without the full case resolves
+only a supported view matching the exact retained native-ref digest, then pins
+that capacity. Expanding the receiver never silently rebases an old forty-slot
+snapshot or its shared-source admission proof.
+
 Synthetic tests exercise the actual Script RPC and independent REST reader on a
 forty-two-line ordinary case: same UUID, no registration, AI or accounting write,
 and no replay. The real retained backup and captured wide UI also run through the
 Script decoder/planner offline. These are not live Google or iPhone acceptance.
 
-Activation remains incomplete: environment routing, safe restoration and refresh
+Activation remains incomplete: live operator/deployment acceptance and refresh
 of old PDF cases held only by the prior capacity/pending-analysis presentation
 must be completed and tested. Existing edited inputs and old UNKNOWN reservations
 must not be silently adopted or cleared. Do not deploy or invoke this maintenance

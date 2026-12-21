@@ -35,6 +35,21 @@ def revise_page(pdf,entry):
     page['review_identity']=review_identity(page);value['generation']+=1;pdf.store.save(value)
 
 
+@pytest.mark.parametrize('capacity',[40,100])
+def test_accounting_witness_keeps_exact_frozen_capacity_after_receiver_expands(monkeypatch,capacity):
+    runtime,_,ai,_,accounting,_,_,pdf,old,db,_=setup_pdf(monkeypatch,'pdf_accounting',item_count=42,classification='normal')
+    pdf.item_capacity=capacity;pdf.read_categories=db.categories
+    entry=make_pdf_case(pdf,'pdf_accounting',old['native_ref']['key'])
+    before=deepcopy((pdf.store.load(),runtime.owner.store.value,db.data,entry))
+    pdf.item_capacity=100
+    explicit=CurrentNativeSource(entry,runtime.purpose_services)
+    factory=CurrentNativeSource.from_native_ref('pdf_accounting',entry['native_ref'],runtime.purpose_services)
+    assert explicit.read()['native_ref']==factory.read()['native_ref']==entry['native_ref']
+    assert explicit._item_capacity==factory._item_capacity==capacity
+    assert (pdf.store.load(),runtime.owner.store.value,db.data,entry)==before
+    assert not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+
+
 def test_fixed_original_and_current_native_are_observed_without_any_authority_or_side_effect(monkeypatch):
     runtime,pdf,entry,db,ai,accounting,bound,plan,owner,reader,_=rig(monkeypatch)
     before=deepcopy((pdf.store.load(),runtime.owner.store.value,db.data,plan))

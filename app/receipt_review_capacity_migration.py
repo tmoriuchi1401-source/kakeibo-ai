@@ -121,7 +121,7 @@ def prepare(before,entries,catalog_rows,request_rows):
     """
     props=before['properties'];grid=props['gridProperties'];cells=before['cells']
     require(props['title']=='確認' and 444<=grid['rowCount']<=1400
-        and 2<=grid['columnCount']<=MAX_COLUMNS and grid['rowCount']*grid['columnCount']<=MAX_CELLS
+        and 2<=grid['columnCount']<=MAX_COLUMNS and (grid['rowCount']+PRODUCT_ROWS+HIDDEN_ROWS)*grid['columnCount']<=MAX_CELLS
         and len(cells)==grid['rowCount']
         and all(len(row)==grid['columnCount'] for row in cells))
     prior=layout.bound(layout.PRIOR_ITEMS);new=layout.bound(layout.MAX_ITEMS);prior_fields=prior.fields()

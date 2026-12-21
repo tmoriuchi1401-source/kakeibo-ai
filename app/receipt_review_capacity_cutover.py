@@ -64,11 +64,12 @@ def configuration(plan,ref,reference,native_file_id,*,owner_quiescence_confirmed
 
 
 def check_plan(plan,archive,config):
+    from .receipt_review_capacity_restore import source_equal
     validate_configuration(config)
     require(plan['schema']==migration.SCHEMA and plan['before']['spreadsheet_id']==config['spreadsheet_id']
         and plan['record']['before_digest']==digest(plan['before'])
         and plan['record']['source_layout']==config['source_layout'] and plan['record']['target_layout']==config['target_layout']
-        and source_guard(plan['before'])==archive['source'] and digest(archive['source'])==config['source_digest']
+        and source_equal(source_guard(plan['before']),archive['source'])and digest(archive['source'])==config['source_digest']
         and plan['catalog_rows']==archive['catalog_rows'] and plan['request_rows']==archive['request_rows']
         and digest(plan['catalog_rows'])==config['catalog_digest']==archive['record']['catalog_digest']
         and digest(plan['request_rows'])==config['requests_digest']==archive['record']['requests_digest']
@@ -193,10 +194,14 @@ def check_readback(plan,current,catalog,requests):
                     if product>=0 and key-layout.item_offset(product)==6:expected['dataValidation']=target100
             require(actual==expected)
     require(all(scalar(current['cells'][row][0])==label for row,(label,_)in enumerate(new_fields)))
+    expanded_columns={col:layout.to_column(case['expanded'],case['entry'])for col,case in by_column.items()}
     for row in [*range(388,928),*range(968,1028)]:
         for col,cell in enumerate(current['cells'][row]):
             require(not any(cell.get(k)for k in ('note','chipRuns','textFormatRuns')))
             if col and col not in by_column:require(scalar(cell)=='')
+            if col in by_column:
+                expected=expanded_columns[col][row]
+                require(cell.get('userEnteredValue',{})==({}if expected==''else literal(expected)))
     original_metadata=before['sheet_metadata'];observed=current['sheet_metadata']
     for key in set(original_metadata)|set(observed):
         if key not in {'protectedRanges','rowGroups'}:require(original_metadata.get(key)==observed.get(key))
@@ -206,7 +211,10 @@ def check_readback(plan,current,catalog,requests):
         if 'unprotectedRanges'in guard:guard['unprotectedRanges']=[migration.shifted_range(v)for v in guard['unprotectedRanges']]
         if guard.get('description')=='KakeiboAI 確認: 固定項目・原本・計算結果の誤編集警告':guard['unprotectedRanges']=warning_mask(plan)
         expected_guards.append(guard)
-    guards=lambda values:[dict(v,unprotectedRanges=v.get('unprotectedRanges',[]))for v in values]
+    def guards(values):
+        from .receipt_review_capacity_restore import source_shape
+        value=dict(sheet_metadata=dict(protectedRanges=[dict(v,unprotectedRanges=v.get('unprotectedRanges',[]))for v in values]))
+        return source_shape(value)['sheet_metadata']['protectedRanges']
     require(guards(observed.get('protectedRanges',[]))==guards(expected_guards))
     used=0
     for case in plan['cases']:
@@ -224,10 +232,12 @@ def check_readback(plan,current,catalog,requests):
 
 def independent_readback(observer,plan,enabled,stopped):
     from .receipt_review_column_cutover import read_grid
-    _,chunks=read_grid(observer);catalog=observer.catalog();proof=check_readback(plan,migration.normalize(chunks,after=True),
+    from .receipt_review_capacity_restore import source_digest
+    _,chunks=read_grid(observer);catalog=observer.catalog();current=migration.normalize(chunks,after=True);proof=check_readback(plan,current,
         catalog['valueRanges'][0].get('values',[]),catalog['valueRanges'][1].get('values',[]))
     status=observer.registration_status(plan['cases'][0]['entry']['request_id'])
     require(status['registration_enabled']is enabled and status['backend_enabled']is enabled and status['stopped']is stopped)
+    proof['postimage_digest']=source_digest(source_guard(current))
     return proof
 
 

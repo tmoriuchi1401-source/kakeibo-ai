@@ -160,3 +160,14 @@ def test_unsupported_metadata_is_stopped_without_silently_discarding_owner_objec
     with pytest.raises(ValueError):migration.prepare(*args)
     reply=script([dict(action='capacity_prepare',before=before,entries=args[1])])
     assert reply['errors']and reply['writes']==0
+
+
+def test_postimage_cell_budget_is_checked_before_any_geometry_mutation():
+    from test_receipt_hosted_connection import script
+    args=list(fixture());before=args[0]
+    before['properties']['gridProperties']['columnCount']=500
+    before['cells']=[row+[{}]*(500-len(row))for row in before['cells']]
+    assert len(before['cells'])*500<=migration.MAX_CELLS<(len(before['cells'])+600)*500
+    with pytest.raises(ValueError):migration.prepare(*args)
+    reply=script([dict(action='capacity_prepare',before=before,entries=args[1])])
+    assert reply['errors']==['review_capacity_preimage_changed_bounds']and reply['writes']==0

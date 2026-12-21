@@ -120,7 +120,19 @@ def configuration(env):
     config=info.get('review_column_cutover') if type(info) is dict else None
     if config is None:return None
     require(not any(k in info for k in ('review_manual_posting','review_validation_reconciliation','review_draft_reconciliation')))
+    return validate_selected_configuration(config)
+
+
+def validate_selected_configuration(config):
+    from . import receipt_review_capacity_cutover as capacity
+    if type(config) is dict and config.get('schema')==capacity.SCHEMA:
+        return capacity.validate_configuration(config)
     return validate_configuration(config)
+
+
+def selected_preflight(native,config):
+    from . import receipt_review_capacity_cutover as capacity
+    return capacity.preflight(native,config) if config.get('schema')==capacity.SCHEMA else preflight(native,config)
 
 
 def selected_configuration(env):
@@ -388,7 +400,7 @@ def display_totals(row,entry,*,capacity=40):
 
 
 def execution_request(env,config):
-    validate_configuration(config)
+    validate_selected_configuration(config)
     require(env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT')=='1'
         and env.get('GITHUB_ACTOR')==env.get('GITHUB_TRIGGERING_ACTOR')==env.get('GITHUB_REPOSITORY','').split('/')[0]
         and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE') in {'preview','apply'}
@@ -404,9 +416,17 @@ def prepare_scan(env):
     _,native,_,_=open_context(env,False)
     from . import receipt_review_column_reconciliation as no_effect
     reconciliation=no_effect.configuration(env,config)
-    if reconciliation:no_effect.preflight(native,config,reconciliation)
+    from . import receipt_review_capacity_cutover as capacity
+    if config['schema']==capacity.SCHEMA:
+        require(not reconciliation)
+        restore=restoration_configuration(env,config)
+        if restore:
+            from . import receipt_review_capacity_restore as capacity_restore
+            capacity_restore.preflight(native,config,restore)
+        else:capacity.preflight(native,config)
+    elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restoration_configuration(env,config):restoration_preflight(native,config)
-    else:preflight(native,config)
+    else:selected_preflight(native,config)
     from pathlib import Path
     path=Path(env['RECEIPT_SCAN_PLAN'])
     path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8');path.chmod(0o600)
@@ -449,7 +469,14 @@ def run_from_environment(settings,env,*,apply):
     from . import receipt_review_column_reconciliation as no_effect
     _,native,_,_=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
     require(not restore or apply)  # Restoration has no implicit preview/apply conversion.
-    if reconciliation:no_effect.preflight(native,config,reconciliation)
+    from . import receipt_review_capacity_cutover as capacity
+    if config['schema']==capacity.SCHEMA:
+        require(not reconciliation)
+        if restore:
+            from . import receipt_review_capacity_restore as capacity_restore
+            capacity_restore.preflight(native,config,restore)
+        else:capacity.preflight(native,config)
+    elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restore:restoration_preflight(native,config)
     else:preflight(native,config)
     require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
@@ -484,6 +511,18 @@ def run_from_environment(settings,env,*,apply):
             dict(record_digest=key,receiver_resumed=True,financial_write_count=0))
         return independent_readback(observer,archive,False,enabled=True)
     managed=config['receiver_lifecycle']=='pause_and_resume'
+    if config['schema']==capacity.SCHEMA:
+        def status(enabled,stopped):
+            value=observer.registration_status(entries[0]['request_id'])
+            return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
+        load_backup=lambda ref:capacity.backup.load(ref,owner=manifest['owner_email'],account=manifest['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID'])
+        if restore:
+            return capacity_restore.restore(native,config,restore,load_backup=load_backup,
+                capture=lambda:capacity_restore.current(observer,after=True),observe=observe,guard=authority.check,port=port,
+                verify=lambda plan,on,stop:capacity_restore.independent_readback(observer,plan,on,stop),status=status)
+        return capacity.cutover(native,config,load_backup=load_backup,
+            capture=lambda:capacity.capture(observer),observe=observe,guard=authority.check,port=port,
+            verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply)
     if reconciliation:
         def status(enabled,stopped):
             value=observer.registration_status(next(iter(native.value['receipt_hosted_v1']['review_only_plan']['entries']))['request_id'])

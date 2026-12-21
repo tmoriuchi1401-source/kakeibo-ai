@@ -10,6 +10,54 @@ from test_receipt_capacity_backup import encoded
 from test_receipt_column_cutover import rig as old_rig
 
 
+def test_capacity_configuration_uses_existing_operator_selection_without_intercepting_schedule(monkeypatch):
+    import json
+    from app import receipt_review_column_cutover as operator
+    _,config,_,_,_,_,_,_,_,_,_=rig(monkeypatch)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_column_cutover=config)),
+        GITHUB_EVENT_NAME='schedule',MANUAL_SCOPE='core',MANUAL_MODE='apply')
+    assert operator.configuration(env)==config and operator.selected_configuration(env) is None
+    env.update(GITHUB_EVENT_NAME='workflow_dispatch',MANUAL_SCOPE='drive_receipts',MANUAL_MODE='preview',
+        GITHUB_RUN_ATTEMPT='1',GITHUB_ACTOR='owner',GITHUB_TRIGGERING_ACTOR='owner',GITHUB_REPOSITORY='owner/repo',
+        RECEIPT_HOSTED_REVIEW_BINDING='bound')
+    assert operator.selected_configuration(env)==config
+    operator.execution_request(env,config)
+    env['GITHUB_RUN_ATTEMPT']='2'
+    with pytest.raises(StateError):operator.execution_request(env,config)
+
+
+@pytest.mark.parametrize('mode,apply',[('preview',True),('apply',False)])
+def test_capacity_mode_mismatch_cannot_create_owner_or_context(monkeypatch,mode,apply):
+    import json
+    from app import receipt_review_column_cutover as operator,receipt_confirmation_production as context,receipt_hosted as hosted
+    _,config,_,_,_,_,_,_,_,_,_=rig(monkeypatch)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_column_cutover=config)),
+        GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTOR='owner',GITHUB_TRIGGERING_ACTOR='owner',
+        GITHUB_REPOSITORY='owner/repo',MANUAL_SCOPE='drive_receipts',MANUAL_MODE=mode,RECEIPT_HOSTED_REVIEW_BINDING='bound')
+    monkeypatch.setattr(context,'open_context',lambda *_:pytest.fail('context created'))
+    monkeypatch.setattr(hosted,'production_authority',lambda *_:pytest.fail('authority created'))
+    with pytest.raises(StateError):operator.run_from_environment(object(),env,apply=apply)
+
+
+def test_capacity_scan_uses_existing_review_only_plan_and_never_starts_normal_intake(monkeypatch,tmp_path):
+    import json
+    from app import receipt_review_column_cutover as operator,receipt_confirmation_production as context
+    native,config,_,calls,_,_,db,parent,ai,_,_=rig(monkeypatch)
+    scan=tmp_path/'scan.json'
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_column_cutover=config)),
+        GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',GITHUB_ACTOR='owner',GITHUB_TRIGGERING_ACTOR='owner',
+        GITHUB_REPOSITORY='owner/repo',MANUAL_SCOPE='drive_receipts',MANUAL_MODE='preview',RECEIPT_HOSTED_REVIEW_BINDING='bound',
+        RECEIPT_REVIEW_ONLY_PARENT_SHA256='a'*64,RECEIPT_SCAN_PLAN=str(scan))
+    def read_only(current,apply):
+        assert current is env and apply is False
+        return object(),native,db,lambda *_:pytest.fail('original download')
+    monkeypatch.setattr(context,'open_context',read_only)
+    before=deepcopy((native.value,db.rows,parent.value))
+    assert operator.prepare_scan(env)['written']==0
+    assert json.loads(scan.read_text())==dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)
+    assert (native.value,db.rows,parent.value)==before and not calls and db.calls==ai.analyze_receipt.call_count==0
+
+
 def rig(monkeypatch,*,managed=True):
     native,_,old,_,_,_,runtime,db,parent,ai,_=old_rig(monkeypatch)
     from app.receipt_reimport_production import ReimportStore,encoded as encode_native

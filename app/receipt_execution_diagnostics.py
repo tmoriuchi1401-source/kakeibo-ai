@@ -14,6 +14,7 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'pdf_intake_registry.py', 'google_clients.py', 'sheets.py', 'drive_run_state.py', 'receipt_parent_recovery.py',
     'receipt_draft_reconciliation.py','receipt_validation_reconciliation.py','receipt_manual_posting.py',
     'receipt_review_column_cutover.py','receipt_review_column_migration.py','receipt_review_column_reconciliation.py',
+    'receipt_review_capacity_backup.py','receipt_review_capacity_cutover.py','receipt_review_capacity_migration.py','receipt_review_capacity_restore.py',
     'receipt_source_operation.py','receipt_native_migration.py','receipt_shared_sources.py','receipt_pdf_items.py','receipt_intake_review.py',
     'receipt_posted_completion.py','receipt_pdf_analysis_recovery.py','receipt_scan_pdf_reviews.py','receipt_registered_pdf.py','receipt_pdf_posting.py','pdf_intake_runner.py','receipt_native_source_observer.py',
     'receipt_pdf_intake_recovery.py','receipt_pdf_intake_proof.py'})
@@ -23,7 +24,7 @@ BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMIS
     'RESOURCE_EXHAUSTED','FAILED_PRECONDITION','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','INTERNAL','UNAVAILABLE','DATA_LOSS','DEADLINE_EXCEEDED'})
 BATCH_KINDS=frozenset({'unknown','repeatCell','updateCells','createDeveloperMetadata','deleteDeveloperMetadata',
     'updateProtectedRange','updateSheetProperties','updateDimensionProperties','updateBorders','addDimensionGroup',
-    'updateDimensionGroup','deleteDimensionGroup','insertDimension','appendDimension','setDataValidation'})
+    'updateDimensionGroup','deleteDimensionGroup','insertDimension','deleteDimension','appendDimension','setDataValidation'})
 _current_phase = 'context'
 
 
