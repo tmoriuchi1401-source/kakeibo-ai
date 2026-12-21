@@ -119,7 +119,7 @@ def preflight(native,record):
     return deepcopy(root)
 
 
-def started_archive(native,record,completion):
+def started_archive(native,record,completion,parent_progress=None):
     from .receipt_storage import decode_root
     from .receipt_review_column_cutover import unpack_archive
     checked(record)
@@ -131,11 +131,17 @@ def started_archive(native,record,completion):
         **{k:v for k,v in completion.items()if k!='evidence_reference'}))
         and sha256(native.payload).hexdigest()==completion['native_sha256'])
     key=record['evidence_reference'];archive=native.value.get(HISTORY,{}).get(key)
+    extra={'parent_observation','parent_observation_proof_sha256'}if parent_progress is not None else set()
     require(type(archive)is dict and set(archive)=={'schema','record_packed','original_parent_exact_b64',
-        'expected_parent_after_sha256','operator','delivery_phase','financial_write_reached','automatic_resume'}
+        'expected_parent_after_sha256','operator','delivery_phase','financial_write_reached','automatic_resume'}|extra
         and archive['schema']==record['schema'] and unpack_archive(archive['record_packed'])==record
         and archive['delivery_phase']=='started'and archive['operator']==completion['delivery_operator']
         and archive['financial_write_reached']is False and archive['automatic_resume']is False)
+    if parent_progress is not None:
+        from . import receipt_parent_bank_progress as progress
+        progress.checked(parent_progress['context'],record)
+        require(archive['parent_observation']==parent_progress['context']
+            and archive['parent_observation_proof_sha256']==digest(parent_progress['proof']))
     wire=json.loads(native.payload);wire[HISTORY].pop(key)
     if not record['history_present']:require(not wire[HISTORY]);wire.pop(HISTORY)
     raw=encoded(wire);require(sha256(raw).hexdigest()==record['native_sha256'])
@@ -144,7 +150,7 @@ def started_archive(native,record,completion):
     return preflight(original,record),archive
 
 
-def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator,deliver=None,completion=None):
+def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator,deliver=None,completion=None,parent_progress=None):
     from .receipt_storage import metadata_wire,encode_root
     from .receipt_review_column_cutover import pack_archive
     from .bank_pending_recovery import ReleaseOnlyTransport
@@ -158,8 +164,13 @@ def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator
     if observed:require(deliver is None)
     if completion is None:
         preflight(native,record);archive=None
-    else:_,archive=started_archive(native,record,completion)
-    raw=parent.read();proposed=parent_proposal(raw,binding,record)
+    else:_,archive=started_archive(native,record,completion,parent_progress)
+    raw=parent.read()
+    if parent_progress is None:proposed=parent_proposal(raw,binding,record)
+    else:
+        from . import receipt_parent_bank_progress as progress
+        require(observed)
+        proposed=progress.proposed_parent(raw,binding,record,parent_progress)
     if archive is not None:require(base64.b64decode(archive['original_parent_exact_b64'])==raw
         and archive['expected_parent_after_sha256']==sha256(proposed).hexdigest())
     expected={k:record[k]for k in OBS}
@@ -176,6 +187,9 @@ def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator
         archive=dict(schema=record['schema'],record_packed=pack_archive(record),original_parent_exact_b64=base64.b64encode(raw).decode(),
             expected_parent_after_sha256=sha256(proposed).hexdigest(),operator=deepcopy(operator),delivery_phase='started',
             financial_write_reached=False,automatic_resume=False)
+        if parent_progress is not None:
+            archive.update(parent_observation=deepcopy(parent_progress['context']),
+                parent_observation_proof_sha256=digest(parent_progress['proof']))
         value=deepcopy(native.value);value.setdefault(HISTORY,{})[key]=archive
         wire=metadata_wire(value,native.payload)
         mark('state_install');native.transport=ReleaseOnlyTransport(original_transport,sha256(wire).hexdigest());native.save(value,preserve_hosted=True)
@@ -200,7 +214,7 @@ def reconcile(*,record,native,parent,binding,observe,verify,guard,apply,operator
         and verify(True)==record['entry']and observe()==expected)
     mark('parent');ledger=ProductionLedger(ReleaseOnlyTransport(parent,sha256(proposed).hexdigest()),binding)
     require(ledger.payload==raw)
-    ledger.release_after_reconciliation('receipts',observed_digest=record['parent_sha256'],evidence_reference=key)
+    ledger.release_after_reconciliation('receipts',observed_digest=sha256(raw).hexdigest(),evidence_reference=key)
     guard();require(parent.read()==proposed and native.transport.read()==wire
         and verify(True)==record['entry']and observe()==expected)
     return dict(success=True,mode='reconciled_stop',parent_write_requests=1,native_archive_write_requests=2 if completion is None else 1,
@@ -222,14 +236,26 @@ def run_from_environment(env,*,apply):
     info=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])
     passive_configuration(info)
     completion=info.get('receipt_parent_reconciliation_completion')
+    from . import receipt_parent_bank_progress as progress
+    context=info.get(progress.KEY)
+    if context is not None:progress.checked(context,record)
     github=GitHub(env);guard=lambda:execution_guard(env,record,github,failed_event=record['failed_event']);guard()
     settings,native,_,_=open_context(env,False)
-    original=preflight(native,record)if completion is None else started_archive(native,record,completion)[0]
+    # A completion archive must first be reconstructed after its independent
+    # read-only observation below. No write-capable parent/store is open yet.
+    if completion is None:original=preflight(native,record)
     folder=review_source_folder(settings,native,env);manifest=native.value['manifest']
     owner=open_registration_observer(env,manifest,settings.spreadsheet_id,folder)
     port=open_review(env,manifest,settings.spreadsheet_id,folder)
     binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
-    parent=DriveStateTransport(read_only_drive_service(),binding);parent_proposal(parent.read(),binding,record)
+    parent=DriveStateTransport(read_only_drive_service(),binding)
+    parent_progress=None
+    if context is None:parent_proposal(parent.read(),binding,record)
+    else:
+        mark('parent')
+        parent_progress=progress.collect(context,record,read_only_drive_service(),github,binding,env['BANK_STATE_FILE_ID'])
+        progress.proposed_parent(parent.read(),binding,record,parent_progress)
+    if completion is not None:original=started_archive(native,record,completion,parent_progress)[0]
     registry=open_reviews(env,settings).store;sheets=read_only_sheets_service()
     def verify(delivered):
         book,grid=read_grid(owner);catalog=owner.catalog()
@@ -248,4 +274,5 @@ def run_from_environment(env,*,apply):
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
     return reconcile(record=record,native=native,parent=parent,binding=binding,observe=observe,verify=verify,guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1),
-        deliver=None if record['schema']==OBSERVED else (lambda entry:existing.deliver_fenced(owner,port,entry)),completion=completion)
+        deliver=None if record['schema']==OBSERVED else (lambda entry:existing.deliver_fenced(owner,port,entry)),completion=completion,
+        parent_progress=parent_progress)
