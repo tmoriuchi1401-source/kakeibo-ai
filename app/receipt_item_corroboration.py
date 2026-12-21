@@ -1,0 +1,46 @@
+"""Presentation-equivalent names, without changing saved item identity.
+
+No fuzzy matching, reordering, amount tolerance or inferred quantity. Repeated
+products remain separate positional items. Amounts and quantities must agree.
+"""
+import unicodedata
+
+
+def display_name(name):
+    # Width presentation only. General compatibility folding would also
+    # conflate product symbols such as circled digits and unit abbreviations.
+    normalized=[]
+    for char in name:
+        parts=unicodedata.decomposition(char).split()
+        normalized.append(''.join(chr(int(p,16)) for p in parts[1:])
+            if parts and parts[0] in {'<wide>','<narrow>'} else char)
+    return unicodedata.normalize('NFC',''.join(normalized))
+
+
+def shape(name, quantity, amount):
+    return display_name(name), quantity, amount
+
+
+def corroborated_saved_shape(record):
+    """Recompute complete stored evidence, without trusting cached flags."""
+    evidence=record.get('review_evidence',{}).get('items',[])
+    raw=record['legacy']['parsed']['items']
+    if not evidence or len(evidence)!=len(raw):return False
+    for item,original,proof in zip(record['items'],raw,evidence):
+        samples=proof['readings']
+        if proof['item_id']!=item['item_id'] or len(samples)<2:return False
+        expected=shape(original['name'],original['quantity'],original['amount'])
+        if any(shape(s['name'],s['quantity'],s['amount'])!=expected for s in samples):return False
+    return True
+
+
+def presentation_only_reread(record):
+    return ('reread_item_structure_changed' in record['legacy']['hard_issues']
+        and corroborated_saved_shape(record))
+
+
+def requires_structure_confirmation(record):
+    evidence=record.get('review_evidence',{})
+    if not evidence.get('full_structure_confirmation_required'):return False
+    return (not presentation_only_reread(record)
+        or 'replay_item_structure_changed' in record['legacy']['hard_issues'])
