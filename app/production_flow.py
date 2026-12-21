@@ -154,7 +154,15 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             if any(type(scan.get(key)) is not int or scan[key] < 0 for key in
                    ('found','medical_pending','blocked','medical_detected','written')):
                 raise StateError('receipt_intake_summary_invalid')
-            result=invoke('receipts',apply=apply,env=prepared)
+            from .receipt_work_window import START_ENV, WorkWindow
+            if (prepared.get('RECEIPT_INTAKE_LIMIT')=='all' and 'inbox_evaluated'in scan
+                    and START_ENV in prepared and not WorkWindow(prepared).can_start('work')):
+                # The inbox child has finished its durable work. A fresh worker
+                # would reopen clients before its own admission check, although
+                # no new work can start. Preserve completed intake and defer that
+                # unopened stage; never interrupt a child already in flight.
+                result=dict(written=0,failure=0,receipt_budget_deferred=1)
+            else:result=invoke('receipts',apply=apply,env=prepared)
             result['found']=scan['found']
             result['needs_review']=result.get('needs_review',0)+scan['medical_pending']+scan['blocked']
             result['medical_detected']=scan['medical_detected']
@@ -269,7 +277,10 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
             except (ValueError,AttributeError):
                 code=None
             if isinstance(code,str) and code in SAFE_SOURCE_ERRORS:
-                raise SourceFailure(code, failure.get('stage', ''), failure,
+                stage=failure.get('stage','')
+                if receipt_diagnostic and not stage:
+                    stage='confirmation_context'if source=='receipt_confirmation'else'receipt_preflight'
+                raise SourceFailure(code, stage, failure,
                                     failure_class=failure.get('failure_class',''),failure_site=failure.get('failure_site',''),
                                     card_diagnostics=failure.get('diagnostic') if source=='auto_expense' else None,
                                     receipt_diagnostics=receipt_diagnostic)

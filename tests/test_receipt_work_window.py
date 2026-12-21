@@ -128,3 +128,31 @@ def test_scan_and_worker_share_bounded_completion_time_without_new_work_admissio
     assert len(calls)==2 and [kwargs['timeout']for _,kwargs in calls]==[1800,1720]
     assert calls[0][1]['env'][START_ENV]==calls[1][1]['env'][START_ENV]=='10'
     assert result['inbox_evaluated']==200 and result['written']==2 and result['receipt_budget_deferred']==3
+
+
+@pytest.mark.parametrize('elapsed,worker_calls',[(659,1),(661,0),(899.716,0)])
+def test_finished_inbox_does_not_open_a_fresh_worker_without_completion_room(monkeypatch,tmp_path,elapsed,worker_calls):
+    import json
+    from app import production_flow as flow
+    now=[10];calls=[]
+    monkeypatch.setattr(flow,'monotonic',lambda:now[0])
+    monkeypatch.setattr('app.receipt_work_window.monotonic',lambda:now[0])
+    def child(command,**kwargs):
+        calls.append(command[2])
+        if command[2]=='app.receipt_confirmation_production':
+            now[0]+=elapsed
+            value=dict(found=3,medical_pending=0,blocked=0,medical_detected=0,written=0,
+                inbox_evaluated=50,intake_candidates=3,intake_excluded=47,receipt_budget_deferred=10)
+        else:
+            # A late context cannot do useful new work; even opening its clients
+            # must not be attempted. The existing in-flight inbox has completed.
+            assert elapsed==659
+            value=dict(found=0,written=0,failure=0)
+        return SimpleNamespace(returncode=0,stdout=json.dumps(value),stderr='')
+    monkeypatch.setattr(flow.subprocess,'run',child)
+    result=flow.invoke('receipts',apply=True,env=dict(RECEIPT_CONFIRMATION_BINDING='synthetic',
+        RECEIPT_INTAKE_LIMIT='all',RUNNER_TEMP=str(tmp_path)))
+    assert calls.count('app.production_source')==worker_calls
+    assert len(calls)==1+worker_calls
+    assert result['found']==3 and result['written']==result['failure']==0
+    assert result['receipt_budget_deferred']==10+int(not worker_calls)
