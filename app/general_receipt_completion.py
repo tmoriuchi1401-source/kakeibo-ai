@@ -92,7 +92,8 @@ def draft(page,manifest,unit_id,readings=(),*,categories,text='',gate=None,confi
             if ok:values[field]=value;reasons[field]=[]
             else:reasons[field]=why or ['field_validation_failed']
         # A total correction cannot approve unstable, mixed or fabricated items.
-        item_shape=lambda r:[(i.name,i.quantity,i.amount) for i in r.items]
+        from .receipt_item_corroboration import shape
+        item_shape=lambda r:[shape(i.name,i.quantity,i.amount) for i in r.items]
         if len({digest(item_shape(r)) for r in trusted})>1:hard.append('reread_item_structure_changed')
         if len({r.transaction_kind for r in trusted})>1:hard.append('reread_transaction_kind_changed')
         if any('原本で確認できない調整明細' in i for i in issues):hard.append('unverified_adjustment')
@@ -120,8 +121,8 @@ def draft(page,manifest,unit_id,readings=(),*,categories,text='',gate=None,confi
             pair=(item.major_category,item.minor_category)
             stable=(len(trusted)>=2 and not hard and
                 all(len(r.items)==len(last.items) and
-                    (r.items[index].name,r.items[index].quantity,r.items[index].amount)==
-                    (item.name,item.quantity,item.amount) and
+                    shape(r.items[index].name,r.items[index].quantity,r.items[index].amount)==
+                    shape(item.name,item.quantity,item.amount) and
                     (r.items[index].major_category,r.items[index].minor_category)==pair and
                     r.items[index].confidence>=.8 for r in trusted))
             record['item_category_evidence'].append({

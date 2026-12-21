@@ -21,7 +21,9 @@ def annotated(record, readings, categories, *, adjustment_targets=None):
         norm=lambda v:unicodedata.normalize('NFKC',v)
         mapped=all(norm(s.name)==norm(original['name']) and s.quantity==original['quantity']
                    and s.amount==original['amount'] for s in samples)
-        same_shape=all((s.name,s.quantity,s.amount)==(original['name'],original['quantity'],original['amount']) for s in samples)
+        from .receipt_item_corroboration import shape
+        same_shape=all(shape(s.name,s.quantity,s.amount)==
+            shape(original['name'],original['quantity'],original['amount']) for s in samples)
         pairs={(s.major_category,s.minor_category) for s in samples}
         stable=mapped and len(pairs)==1 and next(iter(pairs)) in set(categories) and all(s.confidence>=.8 for s in samples)
         # Only the two narrow reread gates may coexist with local prefill.

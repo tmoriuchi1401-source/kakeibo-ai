@@ -150,6 +150,9 @@ def evaluate(record,current,categories,*,confirmation=None):
     from .receipt_item_confirmation import covers,RESOLVABLE,CHOICES
     bound=covers(confirmation,record,current);confirmed=bound
     if confirmed:issues=[i for i in issues if i not in RESOLVABLE]
+    from .receipt_item_corroboration import presentation_only_reread,requires_structure_confirmation
+    presentation_only=presentation_only_reread(record)
+    if presentation_only:issues=[i for i in issues if i!='reread_item_structure_changed']
     keys=set(FIELDS)|{'items','action'}|({'structure_confirmation'} if review else set())
     if set(current)!=keys or current['action'] not in ACTIONS or (review and current['structure_confirmation'] not in CHOICES):
         raise StateError('item_review_input_invalid')
@@ -195,7 +198,7 @@ def evaluate(record,current,categories,*,confirmation=None):
         pairs[item['item_id']]=pair;out.update(major_category=pair[0],minor_category=pair[1])
         out['note']='; '.join(filter(None,[out.get('note',''),
             'category_source='+category_sources[item['item_id']]]))
-    if review and not confirmed and (changed or record['review_evidence']['full_structure_confirmation_required']):
+    if review and not confirmed and (changed or requires_structure_confirmation(record)):
         issues.append('human_structure_confirmation_required')
     if (changed or quantity_changed) and not bound:issues.append('human_structure_confirmation_required')
     # Net item discounts are already reflected in printed amounts. Do not add
