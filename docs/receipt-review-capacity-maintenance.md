@@ -203,3 +203,18 @@ Synthetic tests and retained-data replay are not live Google acceptance. The
 Google [503 troubleshooting guidance](https://developers.google.com/workspace/sheets/api/troubleshoot-api-errors)
 identifies both service unavailability and request/spreadsheet complexity as
 possible causes; an unchanged readback alone does not distinguish them.
+
+The initial insertion batch now joins disjoint literal-only column updates into
+fully covered rectangles. It preserves every targeted cell, including explicit
+empty clears, string/number/boolean distinctions, and all nonvalue requests and
+their order. Holes and nonvalue operations remain boundaries; formula, note,
+broader-mask, overlapping or oversized input is rejected. If compaction would
+increase the request count or encoded size, the original plan is retained.
+The same one-send atomic mutation, full preimage/postimage checks, 2 MB bound,
+native journal and STOP/UNKNOWN behavior remain in place.
+
+An offline replay of a retained complete plan reduced its initial batch from
+1,315 operations / 1,737,052 bytes to 438 operations / 1,414,791 bytes. All 95,917
+literal cells and every nonvalue request matched exactly. This is a planning
+measurement, not a proven 503 cause or a live migration success. It introduces
+no extra API call and does not authorize replay of the failed operation.

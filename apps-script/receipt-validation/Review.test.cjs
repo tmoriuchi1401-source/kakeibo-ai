@@ -477,6 +477,7 @@ for(const command of input.commands || []) {
     else if(command.action==='review_batch')outputs.push(ctx.receiptReviewSendRequests_(command.requests,ctx.receiptReviewConfig_()));
     else if(command.action==='column_groups')outputs.push(ctx.receiptColumnGroups_(1,command.rows || [],!!command.create));
     else if(command.action==='column_cutover_target')outputs.push(ctx.receiptColumnCutoverTarget_(command.archive,JSON.parse(command.archive.source_json)));
+    else if(command.action==='capacity_initial_requests')outputs.push(ctx.receiptCapacityCompactInitial_(command.requests));
     else if(command.action==='capacity_prepare')outputs.push(ctx.receiptCapacityPrepare_(command.before,command.entries));
     else if(command.action==='capacity_styles')outputs.push(ctx.receiptCapacityStyleRequests_(1,command.columns || 3));
     else if(command.action==='capacity_decoration_requests')outputs.push(ctx.receiptCapacityDecorationRequests_(command.requests));

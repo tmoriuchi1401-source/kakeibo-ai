@@ -143,6 +143,73 @@ function receiptCapacityMetadataRequests_(before) {
   }
   return {remove,restore};
 }
+/** Pure lossless compaction of disjoint literal-only initial cell updates. */
+function receiptCapacityCompactInitial_(requests) {
+  const fail=()=>{throw Error('receipt_capacity_initial_cells_changed');},out=[];
+  let pending=[],counted=0;
+  const flush=()=>{
+    if(!pending.length)return;
+    const rows=new Map();let sheetId=null;
+    for(const request of pending) {
+      const u=request.updateCells,r=u?.range;
+      if(!purposeKeys_(request,['updateCells']) || !purposeKeys_(u,['range','rows','fields']) || u.fields!=='userEnteredValue' ||
+         !purposeKeys_(r,['sheetId','startRowIndex','endRowIndex','startColumnIndex','endColumnIndex']) ||
+         !Object.values(r).every(Number.isInteger) || r.sheetId<0 || r.startRowIndex<0 || r.endRowIndex>2000 ||
+         r.startRowIndex>=r.endRowIndex || r.startColumnIndex<0 || r.endColumnIndex>512 ||
+         r.endColumnIndex!==r.startColumnIndex+1 || !Array.isArray(u.rows) || u.rows.length>r.endRowIndex-r.startRowIndex ||
+         sheetId!==null && sheetId!==r.sheetId)fail();
+      sheetId=r.sheetId;
+      for(let row=r.startRowIndex;row<r.endRowIndex;row++) {
+        const data=u.rows[row-r.startRowIndex]===undefined?{}:u.rows[row-r.startRowIndex];
+        if(!data || typeof data!=='object' || Array.isArray(data))fail();
+        const values=data.values===undefined?[]:data.values;
+        if(Object.keys(data).some(k=>k!=='values') || !Array.isArray(values) || values.length>1)fail();
+        const cell=values.length?values[0]:{};
+        if(!cell || typeof cell!=='object' || Array.isArray(cell))fail();
+        const value=cell.userEnteredValue;
+        if(Object.keys(cell).some(k=>k!=='userEnteredValue') || value!==undefined &&
+           (!value || typeof value!=='object' || Array.isArray(value) ||
+           (Object.keys(value).length!==1 || !Object.entries(value).every(([key,v])=>
+             key==='stringValue' && typeof v==='string' || key==='boolValue' && typeof v==='boolean' ||
+             key==='numberValue' && typeof v==='number' && Number.isFinite(v)))))fail();
+        const columns=rows.get(row) || new Map();
+        if(columns.has(r.startColumnIndex) || ++counted>750000)fail();
+        columns.set(r.startColumnIndex,value?{userEnteredValue:{...value}}:{});rows.set(row,columns);
+      }
+    }
+    const last=new Map();
+    for(const [row,columns]of [...rows].sort((a,b)=>a[0]-b[0])) {
+      const cells=[...columns].sort((a,b)=>a[0]-b[0]);let start=0;
+      while(start<cells.length) {
+        const col=cells[start][0];let end=start+1;
+        while(end<cells.length && cells[end][0]===cells[end-1][0]+1)end++;
+        const high=cells[end-1][0]+1,key=receiptCanonical_([sheetId,col,high]),previous=last.get(key),
+          data={values:cells.slice(start,end).map(([,cell])=>cell)};
+        if(previous && previous.updateCells.range.endRowIndex===row) {
+          previous.updateCells.range.endRowIndex=row+1;previous.updateCells.rows.push(data);
+        } else {
+          const request={updateCells:{range:{sheetId,startRowIndex:row,endRowIndex:row+1,startColumnIndex:col,endColumnIndex:high},
+            rows:[data],fields:'userEnteredValue'}};
+          out.push(request);last.set(key,request);
+        }
+        start=end;
+      }
+    }
+    pending=[];
+  };
+  if(!Array.isArray(requests) || requests.length>10000)fail();
+  for(const request of requests) {
+    if(!request || typeof request!=='object' || Array.isArray(request))fail();
+    if(Object.prototype.hasOwnProperty.call(request,'updateCells'))pending.push(request);
+    else {flush();out.push(request);}
+  }
+  flush();
+  // Every literal/nonvalue payload occurs exactly once on both sides. The
+  // differing JSON characters are ASCII field/range scaffolding only, so the
+  // code-unit size comparison also preserves the UTF-8 size ordering.
+  return out.length<=requests.length && JSON.stringify(out).length<=JSON.stringify(requests).length?out:requests;
+}
+
 function receiptCapacityPrepare_(before,entries) {
   const old=REVIEW_COLUMN_LAYOUT_V1,m=REVIEW_COLUMN_LAYOUT,p=before.properties,g=p.gridProperties,sid=p.sheetId,cells=before.cells;
   const require=(value,stage='cell')=>{if(!value)throw Error('review_capacity_preimage_changed_'+stage);};
@@ -685,7 +752,7 @@ function receiptCapacityCommand_(command,c,props) {
   if(receiptCapacityCasesDigest_(current)!==config.cases_digest)throw Error('receipt_capacity_input_changed');
   const shared=receiptCapacityRows_(current,fresh.before,archive.request_rows),newGroups=receiptColumnGroups_(sheet.getSheetId(),current.cases.map(c=>c.expanded),true,REVIEW_COLUMN_LAYOUT)
     .filter(r=>(r.addDimensionGroup?.range || r.updateDimensionGroup?.dimensionGroup?.range)?.startIndex>=389),
-    initial=[...current.requests,...receiptCapacityStyleRequests_(sheet.getSheetId(),fresh.before.properties.gridProperties.columnCount),...newGroups];
+    initial=receiptCapacityCompactInitial_([...current.requests,...receiptCapacityStyleRequests_(sheet.getSheetId(),fresh.before.properties.gridProperties.columnCount),...newGroups]);
   if(Utilities.newBlob(JSON.stringify({requests:initial})).getBytes().length>2000000)throw Error('receipt_capacity_atomic_plan_too_large');
   if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) || props.getProperty(REVIEW_STOP) ||
      ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)))throw Error('receipt_capacity_configuration_changed');
