@@ -256,7 +256,9 @@ function receiptHostedTrace_(action,phase) {
        'manual_begin','manual_finish','manual_display','manual_inspect','column_cutover'].includes(action) ||
      !['before_lock','locked','read_cases','read_cases_done','read_requests','read_requests_done',
        'write','write_done','work_done','after_lock','read_native','read_native_done','read_ui','decorate','verify_ui',
-       'backup_metadata','backup_download','backup_decompress','backup_parse','backup_verified'].includes(phase))return;
+       'backup_metadata','backup_download','backup_decompress','backup_parse','backup_verified',
+       'derived_grid_start','derived_grid_read','derived_source_verified','derived_plan_start','derived_plan_returned',
+       'derived_step_send','derived_step_returned'].includes(phase))return;
   try {console.info(JSON.stringify({event:'hosted_command_phase',action,phase}));}catch(_) {}
 }
 function receiptHostedTracedPorts_(ports,action) {

@@ -544,6 +544,7 @@ for(const command of input.commands || []) {
       outputs.push({record:value.record,rows:value.source.properties.gridProperties.rowCount,columns:value.source.properties.gridProperties.columnCount,
         catalog_rows:value.catalog_rows.length,request_rows:value.request_rows.length});
     }
+    else if(command.action==='hosted_trace')outputs.push(ctx.receiptHostedTrace_(command.trace_action,command.phase)??null);
     else if(command.action==='capacity_backup_load')outputs.push(ctx.receiptCapacityLoadBackup_(command.reference,ctx.receiptReviewConfig_()));
     else if(command.action==='capacity_archive_plan') {
       const plan=ctx.receiptCapacityArchivePlan_(command.archive,command.spreadsheet_id);
