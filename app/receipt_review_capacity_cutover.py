@@ -194,11 +194,15 @@ def check_readback(plan,current,catalog,requests):
                     index=next(i for i,(_,k)in enumerate(new_fields)if k==key)
                     expected['userEnteredValue']=literal(layout.to_column(by_column[col]['expanded'],by_column[col]['entry'])[index])
                 promoted=entry['schema']=='receipt-review-b1'and 40<len(entry['candidate_rows'])<=100
-                if promoted and type(key)is int and key in allowed_by_col[col]:expected=promoted_decoration(entry,key,expected)
+                generated=False
+                if promoted and type(key)is int and key in allowed_by_col[col]:expected=promoted_decoration(entry,key,expected);generated=True
                 elif row<388 and type(key)is int and key in allowed_by_col[col]and expected.get('dataValidation')==target40:
                     product=(key-9)//9 if 9<=key<81 else 8+(key-112)//9 if key>=112 else -1
                     if product>=0 and key-layout.item_offset(product)==6:expected['dataValidation']=target100
-            require(actual==expected)
+            if col in by_column and generated:
+                from .receipt_capacity_derived_steps import generated_cell_equal
+                require(generated_cell_equal(actual,expected))
+            else:require(actual==expected)
     require(all(scalar(current['cells'][row][0])==label for row,(label,_)in enumerate(new_fields)))
     expanded_columns={col:layout.to_column(case['expanded'],case['entry'])for col,case in by_column.items()}
     for row in [*range(388,928),*range(968,1028)]:

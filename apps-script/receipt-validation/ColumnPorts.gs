@@ -30,14 +30,14 @@ function receiptColumnOffset_(i,m=receiptColumnLayout_()) {
   return i<m.legacy_items?9+i*m.item_width:m.prefix_width+(i-m.legacy_items)*m.item_width;
 }
 function receiptColumnItems_(row) {
-  const count=receiptColumnRowCapacity_(row);
-  return Array.from({length:count},(_,i)=>row.slice(receiptColumnOffset_(i),receiptColumnOffset_(i)+9)).flat();
+  const count=receiptColumnRowCapacity_(row),m=receiptColumnLayout_();
+  return Array.from({length:count},(_,i)=>row.slice(receiptColumnOffset_(i,m),receiptColumnOffset_(i,m)+9)).flat();
 }
 function receiptColumnKeys_(e,count) {
   const keys=e.schema==='receipt-review-b1'?e.candidate_rows.slice(0,count).map(r=>r[0]):
     e.kind==='pdf_accounting'?(JSON.parse(e.native_snapshot_json).items_view?.item_ids || []).slice(0,count):[];
   for(let i=keys.length;i<count;i++)keys.push('new:'+receiptSheetsHash_(receiptCanonical_([e.case_id,i])).slice(0,24));
-  if(e.schema==='receipt-review-b1' && receiptCanonical_(keys.slice(0,receiptColumnLayout_().legacy_items))!==receiptCanonical_(e.slots))
+  if(e.schema==='receipt-review-b1' && receiptCanonical_(keys.slice(0,REVIEW_COLUMN_LAYOUT.legacy_items))!==receiptCanonical_(e.slots))
     throw Error('review_item_binding');
   return keys;
 }
@@ -218,7 +218,7 @@ function receiptColumnRead_(c,sheet,entries) {
        tags[0].location?.locationType!=='COLUMN' || location?.sheetId!==sheet.getSheetId() || location.dimension!=='COLUMNS' || location.startIndex!==col || location.endIndex!==col+1)
       throw Error('review_layout_metadata_binding');
     bindings.set(e.case_id,tags[0].metadataId);
-    seen.add(e.case_id);rows.push(receiptColumnFrom_(values,e));
+    seen.add(e.case_id);rows.push(receiptColumnFrom_(values,e,m));
   }
   if([...latest.keys()].some(k=>!seen.has(k)))throw Error('review_ui_case_missing');
   rows.columnBindings=bindings;rows.columnTags=caseTags;rows.gridColumns=limit;rows.columnCells=cells;rows.sheetStructure=bound;
@@ -234,17 +234,17 @@ function receiptColumnFilteredWrite_(c,data,valueInputOption) {
   if(result.spreadsheetId!==c.spreadsheet_id || result.totalUpdatedCells!==expected)throw Error('review_write_unknown');
 }
 function receiptColumnVerifyControls_(ss,base) {
-  const c=receiptReviewConfig_(),sheet=ss.getSheetByName('確認'),entries=receiptReviewCatalog_(base).entries;
+  const c=receiptReviewConfig_(),sheet=ss.getSheetByName('確認'),entries=receiptReviewCatalog_(base).entries,m=receiptColumnLayout_();
   const rows=receiptColumnRead_(c,sheet,entries),latest=new Map(entries.map(e=>[e.case_id,e]));
   for(let i=0;i<rows.length;i++) {
     const row=rows[i];if(!row[0])continue;
-    const e=latest.get(row[0]),control=rows.columnCells.get((receiptColumnLayout_().register_row-1)+':'+(i+1));
+    const e=latest.get(row[0]),control=rows.columnCells.get((m.register_row-1)+':'+(i+1));
     const held=e.hold_reason;
     const expected=held?undefined:{condition:{type:'BOOLEAN',values:[{userEnteredValue:'register:'+e.request_id},{userEnteredValue:'ready:'+e.request_id}]},strict:true};
-    const resultRow=receiptColumnLayout_().fields.findIndex(f=>f[1]===6);
+    const resultRow=m.fields.findIndex(f=>f[1]===6);
     const formula=rows.columnCells.get(resultRow+':'+(i+1))?.userEnteredValue?.formulaValue;
     if(receiptCanonical_(control?.dataValidation || null)!==receiptCanonical_(expected || null) ||
-       formula!==receiptColumnResult_(e,!!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews')))
+       formula!==receiptColumnResult_(e,!!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews'),m))
       throw Error('review_layout_controls_unconfirmed');
   }
   return rows;
@@ -330,17 +330,17 @@ function receiptColumnEditable_(e,registered=false,m=receiptColumnLayout_()) {
   return out;
 }
 function receiptColumnWarningMask_(sheetId,rows,entries,requests) {
-  const latest=new Map(entries.map(e=>[e.case_id,e])),registered=new Set(requests.slice(1).map(r=>r[0])),ranges=[];
+  const m=receiptColumnLayout_(),latest=new Map(entries.map(e=>[e.case_id,e])),registered=new Set(requests.slice(1).map(r=>r[0])),ranges=[];
   rows.forEach((row,index)=>{
     if(!row[0])return;
-    const e=latest.get(row[0]),editable=receiptColumnEditable_(e,registered.has(e.request_id));
+    const e=latest.get(row[0]),editable=receiptColumnEditable_(e,registered.has(e.request_id),m);
     let start=null;
-    receiptColumnLayout_().fields.forEach(([,key],r)=>{
+    m.fields.forEach(([,key],r)=>{
       const logical=key==='purpose'?98:key==='date'?99:key==='merchant'?100:key==='amount'?(e.schema==='receipt-review-b1'?3:101):key;
       if(editable.has(logical)){if(start===null)start=r;}
       else if(start!==null){ranges.push({sheetId,startRowIndex:start,endRowIndex:r,startColumnIndex:index+1,endColumnIndex:index+2});start=null;}
     });
-    if(start!==null)ranges.push({sheetId,startRowIndex:start,endRowIndex:receiptColumnLayout_().fields.length,startColumnIndex:index+1,endColumnIndex:index+2});
+    if(start!==null)ranges.push({sheetId,startRowIndex:start,endRowIndex:m.fields.length,startColumnIndex:index+1,endColumnIndex:index+2});
   });
   return ranges;
 }
