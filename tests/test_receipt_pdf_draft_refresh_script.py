@@ -12,10 +12,13 @@ from test_receipt_pdf_draft_refresh import rig as pdf_rig
 from test_receipt_pdf_review import PDF_RAW
 
 
-def setup(monkeypatch):
+def setup(monkeypatch,*,unsigned_prepared=False):
     native,config,old_args,_,port,observer,_,main_db,parent,ai=capacity_setup(monkeypatch)
     capacity.cutover(native,config,**old_args);port.capacity=100
-    service,_,_,_,pdf_db=pdf_rig(monkeypatch)
+    if unsigned_prepared:
+        from test_receipt_pdf_prepared_refresh import rig as prepared_rig
+        service,_,_,edits,pdf_db=prepared_rig(monkeypatch)
+    else:service,_,_,_,pdf_db=pdf_rig(monkeypatch)
     state=service.store.load();uid=next(uid for r in state['pages'].values()for uid in r['units'])
     source=next(r['page']['source']for r in state['pages'].values()if uid in r['units'])
     receiver=json.loads(port.state['properties']['RECEIPT_REVIEW_CONFIG_JSON'])
@@ -23,11 +26,20 @@ def setup(monkeypatch):
     metadata['parents']=[receiver['folder_id']]
     service.config.update(inbox_id=receiver['folder_id'],owner_digest=p.digest(receiver['owner_email']))
     service.read_metadata=lambda _:deepcopy(metadata)
-    service.item_capacity=40;entry=make_pdf_case(service,'pdf_accounting',uid);service.item_capacity=100
+    service.item_capacity=40
+    if unsigned_prepared:service.read_categories=None
+    entry=make_pdf_case(service,'pdf_accounting',uid);service.item_capacity=100;service.read_categories=pdf_db.categories
     request=dict(schema=SCHEMA,state='draft',phase='intake',kind=entry['kind'],purpose=entry['purpose'],case_id=entry['case_id'],
         native_ref=deepcopy(entry['native_ref']),entry_digest=p.digest(entry),snapshot_digest=entry['baseline_digest'])
     whole=deepcopy(native.value);whole['receipt_hosted_v1']['requests'][entry['request_id']]=request;native.save(whole)
     port.intake(entry,make_row(entry))
+    if unsigned_prepared:
+        col=port.state['column_grid'][0].index(entry['case_id'])
+        for key in (7,99):
+            at=next(i for i,(_,logical)in enumerate(p.layout.fields())if logical==key or key==99 and logical=='date')
+            value=edits['row'][key];port.state['column_grid'][at][col]=value
+            port.state['column_cells'].setdefault(f'{at+1}:{col+1}',{})['userEnteredValue']={'stringValue':value}
+        port.state['column_cells'][f'{next(i for i,(_,k)in enumerate(p.layout.fields())if k==7)+1}:{col+1}']['note']='Owner cell annotation'
     observation=port.call(dict(action='pdf_draft_refresh_observe',entry=entry))
     plan=p.prepare(service,entry,request,observation,capacity=100)
     port.flags.setdefault('drive_metadata_by_id',{})[source['source_file_id']]=metadata
@@ -73,3 +85,19 @@ def test_actual_same_uuid_refresh_exposes_all_42_items_and_preserves_all_other_d
     before=deepcopy((native.value,port.state,db.data));delivered=list(calls)
     assert hosted_run()['review_rows']==0
     assert calls==delivered and (native.value,port.state,db.data)==before
+
+
+def test_actual_script_unsigned_preparation_refresh_preserves_edits_and_never_registers(monkeypatch):
+    native,batch,args,calls,port,observer,plan,service,db,ai=setup(monkeypatch,unsigned_prepared=True)
+    registry=deepcopy(service.store.load());history=deepcopy(port.state['requests'])
+    assert plan['schema']==p.PREPARED_SCHEMA
+    result=operator.run(native,batch,**args)
+    assert result['review_rows']==1 and result['written']==0
+    assert port.lookup_case(plan['entry']['case_id'],plan['entry']['request_id'])==plan['entry']
+    col=port.state['column_grid'][0].index(plan['entry']['case_id'])
+    row=p.layout.from_column([values[col]for values in port.state['column_grid'][:len(p.layout.fields())]],plan['entry'])
+    assert row[7]=='Unsent owner progress'and row[99]=='2026-10-09'
+    assert row[9:12]==['Corrected original product',2,150]
+    assert port.state['requests']==history and service.store.load()==registry
+    assert not db.writes and ai.analyze_receipt.call_count==0
+    assert calls==['capacity_refresh_pause','capacity_refresh_apply','capacity_refresh_finish','capacity_refresh_resume']

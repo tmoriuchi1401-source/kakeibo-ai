@@ -413,17 +413,31 @@ function receiptCapacityRestorePlan_(plan,current) {
   }));
   return {structure,cells,new_uuids:0,financial_write_count:0};
 }
+function receiptPDFPreparedPreservedRow_(old,entry,before) {
+  const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),
+    baseline=receiptColumnExpand_(purposeReviewRow_(old),old),row=receiptColumnExpand_(purposeReviewRow_(entry),entry),
+    editable=new Set([7,99,100,101,103,107]);
+  if(!Array.isArray(before) || before.length!==REVIEW_COLUMN_LAYOUT.width || before.some((v,i)=>
+     !editable.has(i) && ![4,5,6].includes(i) && !same(v,baseline[i])))throw Error('receipt_pdf_draft_refresh_changed');
+  for(const i of editable) {
+    if(!purposeLiteral_(before[i]))throw Error('receipt_pdf_draft_refresh_changed');
+    if(!same(before[i],baseline[i]))row[i]=before[i];
+  }
+  return row;
+}
 function receiptPDFDraftRefreshPlan_(plan) {
   const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),fail=()=>{throw Error('receipt_pdf_draft_refresh_changed');};
   if(!purposeKeys_(plan,['schema','before_entry','before_request','before_row','before_input_digest','entry','request','row',
     'registry_digest','registry_file_id','registry_payload_sha256','unit_digest','unit_snapshot_digest','capacity','posting_authority','financial_write_count','digest']))fail();
   const body={...plan};delete body.digest;
-  if(plan.schema!=='receipt-pdf-held-draft-refresh-v1' || plan.digest!==receiptCapacitySnapshotDigest_(body) ||
+  const prepared=plan.schema==='receipt-pdf-unsigned-prepared-refresh-v1';
+  if(!['receipt-pdf-held-draft-refresh-v1','receipt-pdf-unsigned-prepared-refresh-v1'].includes(plan.schema) || plan.digest!==receiptCapacitySnapshotDigest_(body) ||
      plan.capacity!==100 || plan.posting_authority!==false || plan.financial_write_count!==0)fail();
   const old=purposeReviewCase_(plan.before_entry),entry=purposeReviewCase_(plan.entry),
     a=JSON.parse(old.native_snapshot_json),b=JSON.parse(entry.native_snapshot_json);
   if(old.kind!=='pdf_accounting' || entry.kind!=='pdf_accounting' ||
-     !['native_pdf_unit_item_capacity','native_pending_unknown_no_retry'].includes(old.hold_reason) || entry.hold_reason ||
+     prepared!==(old.hold_reason==='native_pdf_existing_confirmation_hold') ||
+     !['native_pdf_unit_item_capacity','native_pending_unknown_no_retry','native_pdf_existing_confirmation_hold'].includes(old.hold_reason) || entry.hold_reason ||
      ['schema','case_id','kind','purpose','source','original_url','display','request_id'].some(k=>!same(old[k],entry[k])) ||
      !entry.source || !['normal','unknown'].includes(entry.source.classification) ||
      entry.native_ref.namespace!=='pdf_registry' || old.native_ref.namespace!=='pdf_registry' || entry.native_ref.key!==old.native_ref.key ||
@@ -436,6 +450,11 @@ function receiptPDFDraftRefreshPlan_(plan) {
      b.page.source.source_content_hash!==entry.source.sha256)fail();
   if(old.hold_reason==='native_pdf_unit_item_capacity') {
     if((a.items_capacity || 40)!==40 || a.items_hold!==old.hold_reason || a.items_view!==null || b.items_view.item_ids.length<=40)fail();
+  } else if(prepared) {
+    if(a.items_hold!=='native_pdf_existing_confirmation_hold' || a.items_view!==null ||
+       b.items_view.schema!=='native-pdf-unit-items-view-v3' ||
+       !same(b.source_predecessor,Object.fromEntries(['page_key','page','unit_id','unit_digest','items_view','items_hold'].map(k=>[k,a[k]]))) ||
+       ['prepared_snapshot_digest','prepared_plan_digest'].some(k=>!/^[a-f0-9]{64}$/.test(b.items_view[k] || '')))fail();
   } else if(a.items_hold!=='' || !same(a.items_view?.item_ids,b.items_view.item_ids))fail();
   for(const [e,r]of [[old,plan.before_request],[entry,plan.request]]) {
     if(!purposeKeys_(r,['schema','state','phase','kind','purpose','case_id','native_ref','entry_digest','snapshot_digest']) ||
@@ -445,9 +464,9 @@ function receiptPDFDraftRefreshPlan_(plan) {
   }
   const inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
   if(!Array.isArray(plan.before_row) || plan.before_row.length!==REVIEW_COLUMN_LAYOUT.width ||
-     !same(inputs(plan.before_row),inputs(receiptColumnExpand_(purposeReviewRow_(old),old))) ||
+     (!prepared && !same(inputs(plan.before_row),inputs(receiptColumnExpand_(purposeReviewRow_(old),old)))) ||
      plan.before_input_digest!==receiptSheetsHash_(receiptCanonical_(inputs(plan.before_row))) ||
-     !same(plan.row,receiptColumnExpand_(purposeReviewRow_(entry),entry)) ||
+     !same(plan.row,prepared?receiptPDFPreparedPreservedRow_(old,entry,plan.before_row):receiptColumnExpand_(purposeReviewRow_(entry),entry)) ||
      !/^[A-Za-z0-9_-]{10,150}$/.test(plan.registry_file_id || '') ||
      ['registry_digest','registry_payload_sha256','unit_digest','unit_snapshot_digest'].some(k=>!/^[a-f0-9]{64}$/.test(plan[k] || '')))fail();
   return plan;
@@ -472,7 +491,7 @@ function receiptPDFDraftRefreshBundle_(batch) {
 }
 function receiptPDFDraftRefreshObserve_(entry,ports,c) {
   if(!receiptColumnActive_() || receiptColumnLayout_().digest!==REVIEW_COLUMN_LAYOUT.digest ||
-     entry.kind!=='pdf_accounting' || !['native_pdf_unit_item_capacity','native_pending_unknown_no_retry'].includes(entry.hold_reason))
+     entry.kind!=='pdf_accounting' || !['native_pdf_unit_item_capacity','native_pending_unknown_no_retry','native_pdf_existing_confirmation_hold'].includes(entry.hold_reason))
     throw Error('receipt_pdf_draft_refresh_changed');
   const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),catalog=receiptReviewCatalog_(ports),
     found=catalog.entries.filter(e=>e.case_id===entry.case_id || e.request_id===entry.request_id),history=receiptReviewRequests_(ports,catalog.entries);
@@ -554,21 +573,31 @@ function receiptPDFDraftRefreshCommand_(command,c,props) {
   const registry=JSON.parse(registryText);
   if(registry.schema!=='pdf-intake-current-v1' || !registry.pages || typeof registry.pages!=='object')fail('registry');
   for(const plan of plans) {
+    const prepared=plan.schema==='receipt-pdf-unsigned-prepared-refresh-v1';
     const native=JSON.parse(plan.before_entry.native_snapshot_json),record=registry.pages[native.page_key],unit=record?.units?.[native.unit_id],
       all=Object.values(registry.pages).filter(r=>r.page?.source?.source_file_id===plan.entry.source.source_id),s=native.page.source;
     if(!same(record?.page,native.page) || receiptCapacitySnapshotDigest_(unit)!==plan.unit_snapshot_digest ||
-       unit.intent!==null || unit.readback!==null || unit.posting_authority!==null || unit.candidate?.ui_projected || unit.candidate?.confirmation_journal ||
+       unit.intent!==null || unit.readback!==null || unit.posting_authority!==null ||
+       (!prepared && (unit.candidate?.ui_projected || unit.candidate?.posting!=null)) || unit.candidate?.confirmation_journal!=null ||
        all.length!==s.page_count || new Set(all.map(r=>r.page.page_number)).size!==s.page_count ||
        all.some(r=>!same(r.page.source,s) || r.page.page_number<1 || r.page.page_number>s.page_count ||
          r.page.automatic_classification!=='normal' || r.page.observation_complete!==true || r.page.clearly_sensitive!==false ||
          ['medical','payroll','unknown'].includes(r.page.human_page_kind) || r.status==='privacy_observation_changed'))fail('registry');
+    if(prepared) {
+      const saved=unit.candidate?.posting,view=JSON.parse(plan.entry.native_snapshot_json).items_view,
+        ids=unit.candidate?.record?.items?.map(i=>i.item_id);
+      if(!purposeKeys_(saved,['snapshot','parsed','plan_digest','unit_binding']) ||
+         saved.plan_digest!==view.prepared_plan_digest || receiptCapacitySnapshotDigest_(saved.snapshot)!==view.prepared_snapshot_digest ||
+         !same(saved.unit_binding,{receipt_unit_id:native.unit_id,segmentation_digest:unit.candidate.manifest.segmentation_digest,item_identities:ids}) ||
+         !same(ids,view.item_ids))fail('registry');
+    }
     // Refuse an oversized generated formula before pause or cell writes.
     // A capacity change must not leave a draft halfway through decoration.
     const generated=[...receiptColumnTotals_(plan.entry),receiptColumnResult_(plan.entry,
       !!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews'))];
     if(generated.some(f=>typeof f!=='string' || !f.startsWith('=') || f.length>REVIEW_COLUMN_LAYOUT.max_cell_text))fail('formula_capacity');
     const observation=receiptPDFDraftRefreshObserve_(plan.before_entry,ports,c);
-    if(!observation.untouched || observation.input_digest!==plan.before_input_digest ||
+    if((!prepared && !observation.untouched) || observation.formula_inputs!==0 || observation.input_digest!==plan.before_input_digest ||
        !same(observation.row.filter((_,i)=>![4,5,6].includes(i)),plan.before_row.filter((_,i)=>![4,5,6].includes(i))))fail('input');
     receiptReviewSourceAtRegistration_(plan.before_entry.source,c,plan.before_entry,true);
   }

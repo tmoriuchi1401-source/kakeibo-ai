@@ -17,9 +17,9 @@ from test_receipt_pdf_review import PDF_RAW
 from test_receipt_pdf_posting import financial
 
 
-def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None,blank_quantities=False,native_unprinted_quantities=False,register=True,capacity=None):
+def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=None,blank_quantities=False,native_unprinted_quantities=False,register=True,capacity=None,unsigned_prepared=False):
     if shared:
-        runtime,_,ai,old,accounting,_,parent,service,_,db,_,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
+        runtime,_,ai,old,accounting,_,parent,service,_,db,_,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal',unsigned_prepared=unsigned_prepared)
     else:
         from test_receipt_scan_pdf_reviews import rig
         runtime,_,ai,old,accounting,_,parent,service,db,_,_,_,_,_,_=rig(monkeypatch,'normal')
@@ -35,6 +35,21 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=No
         legacy.pop('candidate_digest');legacy['candidate_digest']=digest(legacy)
         unit['candidate']['record']=prepare(legacy,db.categories())
         unit['candidate']['view']=card(unit['candidate']['record'],categories=db.categories())
+        registry['generation']+=1;service.store.save(registry)
+    total=count*100
+    if unsigned_prepared and shared:total+=50
+    if unsigned_prepared and not shared:
+        from app import receipt_item_review as item_review
+        from app.pdf_intake_runner import PageIntake
+        registry=service.store.load();key,record=next((k,r)for k,r in registry['pages'].items()if uid in r['units'])
+        unit=record['units'][uid];current=item_review.fields(unit['candidate']['record']);total+=50
+        current.update(action='記帳する',amount=total,memo='Preserved unsigned input')
+        current['items'][0].update(name='Corrected original product',amount=150,quantity=2)
+        snapshot=item_review.snapshot(item_review.card(unit['candidate']['record'],categories=db.categories()),current)
+        denied=lambda *_:pytest.fail('no proof or AI while preparing input')
+        preparer=PageIntake(service.store,lambda _:PDF_RAW,db,SimpleNamespace(verify=denied),denied)
+        assert preparer.prepare_manual(key,uid,snapshot)['status']=='awaiting_authenticated_confirmation'
+        registry=service.store.load();registry['pages'][key]['units'][uid]['candidate']['ui_projected']=True
         registry['generation']+=1;service.store.save(registry)
     entry=make_pdf_case(service,'pdf_accounting',uid)
     bridge=ColumnScriptReview() if capacity is None else ColumnScriptReview(capacity)
@@ -55,10 +70,10 @@ def setup(monkeypatch,count=4,*,shared=True,other_queue_metadata=False,inputs=No
         cells=project(uid,unit)['cells']
         items={i:cells[i*9:i*9+9] for i in range(count)}
         for row in items.values():row[1]=''
-    if register:bridge.register_case(entry,dict(action='原本と全商品を確認',amount=count*100,**(inputs or {})),items)
+    if register:bridge.register_case(entry,dict(action='原本と全商品を確認',amount=total,**(inputs or {})),items)
     from app import receipt_review_layout as layout
     col=bridge.state['column_grid'][0].index(entry['case_id'])
-    for logical,value in ((4,count*100),(5,0)):
+    for logical,value in ((4,total),(5,0)):
         index=next(i for i,(_,key) in enumerate(layout.fields()) if key==logical)
         bridge.state['column_grid'][index][col]=value
     class Session:
@@ -104,6 +119,27 @@ def test_one_normal_registration_finishes_native_writer_seven_table_readback_and
     old=next(r['units'][entry['native_ref']['key']] for r in before['pages'].values() if entry['native_ref']['key'] in r['units'])
     unit=next(r['units'][entry['native_ref']['key']] for r in service.store.load()['pages'].values() if entry['native_ref']['key'] in r['units'])
     assert unit['candidate']==old['candidate'] and unit['status']=='imported' and unit['intent']['status']=='complete'
+    state=runtime.owner.store.transport.read();writes=deepcopy(db.writes)
+    with pytest.raises(StateError):runtime.register(entry['request_id'])
+    assert runtime.owner.store.transport.read()==state and db.writes==writes
+
+
+@pytest.mark.parametrize('shared',[False,True])
+def test_new_real_registration_posts_unsigned_prepared_values_once_without_adopting_old_proof(monkeypatch,shared):
+    runtime,bridge,entry,service,db,accounting,ai,_=setup(monkeypatch,shared=shared,unsigned_prepared=True)
+    assert json.loads(entry['native_snapshot_json'])['items_view']['schema']=='native-pdf-unit-items-view-v3'
+    old=deepcopy(service.store.load());result=runtime.register(entry['request_id'])
+    assert result['state']=='記帳済み'and result['exact_readback']is True
+    assert sum(row[4]for row in db.data['支出明細'])==entry['draft']['amount'] and len(db.writes)==3
+    before_unit=next(r['units'][entry['native_ref']['key']]for r in old['pages'].values()if entry['native_ref']['key']in r['units'])
+    unit=next(r['units'][entry['native_ref']['key']]for r in service.store.load()['pages'].values()if entry['native_ref']['key']in r['units'])
+    assert unit['candidate']==before_unit['candidate']and unit['status']=='imported'
+    from app.pdf_intake_runner import plan as native_plan
+    page=next(r['page']for r in old['pages'].values()if entry['native_ref']['key']in r['units'])
+    assert unit['intent']['plan']==native_plan(before_unit['candidate']['posting']['parsed'],entry['native_ref']['key'],
+        page,db.categories(),before_unit['candidate']['prepared_at'])
+    assert accounting.calls==ai.analyze_receipt.call_count==0
+    assert bridge.calls.count('claim')==bridge.calls.count('writing')==bridge.calls.count('finish')==1
     state=runtime.owner.store.transport.read();writes=deepcopy(db.writes)
     with pytest.raises(StateError):runtime.register(entry['request_id'])
     assert runtime.owner.store.transport.read()==state and db.writes==writes

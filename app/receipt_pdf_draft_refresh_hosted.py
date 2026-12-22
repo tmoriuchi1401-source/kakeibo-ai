@@ -20,7 +20,17 @@ def run(settings,env,native,config,selected,*,authority,observer,port,observe,ve
         if type(request)is not dict or request.get('state')!='draft'or request.get('phase')!='intake':
             owned+=1;continue
         observed=p.observation(before,entry)
-        if not observed['untouched']:edited+=1;continue
+        if entry['hold_reason']==p.PREPARED_HOLD:
+            from .receipt_pdf_prepared_items import fields as prepared_fields
+            matched=[record for record in service.store.load()['pages'].values()if entry['native_ref']['key']in record['units']]
+            if len(matched)!=1:owned+=1;continue
+            record=matched[0];uid=entry['native_ref']['key']
+            try:prepared_fields(uid,record['units'][uid],record['page'],service.read_categories())
+            except p.StateError:owned+=1;continue
+            if observed['formula_inputs']:edited+=1;continue
+            try:p.preserved_row(entry,entry,observed['row'])
+            except p.StateError:edited+=1;continue
+        elif not observed['untouched']:edited+=1;continue
         if len(targets)>=32:deferred+=1;continue
         targets.append(p.prepare(service,entry,request,observed,capacity=p.layout.MAX_ITEMS))
     if not targets:
