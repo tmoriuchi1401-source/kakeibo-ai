@@ -159,7 +159,7 @@ function receiptColumnResult_(e,tax,policy) {
 }
 function receiptColumnRead_(c,sheet,entries) {
   const m=receiptColumnLayout_(),height=m.fields.length,cells=new Map();
-  const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata,rowGroups,columnGroups,protectedRanges)'),
+  const probe=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?prettyPrint=false&ranges='+encodeURIComponent("'確認'!A1:A1")+'&fields='+encodeURIComponent('spreadsheetId,sheets(properties,developerMetadata,rowGroups,columnGroups,protectedRanges)'),
     {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
   if(probe.getResponseCode()!==200)throw Error(receiptReviewReadDiagnostic_(probe));
   const info=JSON.parse(probe.getContentText()),bound=info.sheets?.[0],limit=bound?.properties?.gridProperties?.columnCount;
@@ -170,7 +170,10 @@ function receiptColumnRead_(c,sheet,entries) {
   function get(range,start,width,rows,readBindings=false) {
     const fields='spreadsheetId,sheets(properties(sheetId,title,gridProperties),data(startRow,startColumn,'+
       (readBindings?'columnMetadata(developerMetadata),':'')+'rowData(values(effectiveValue,userEnteredValue,dataValidation))))';
-    const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
+    // Hundreds of item dropdowns can make pretty JSON approach the response
+    // limit even inside the existing cell bound. Preserve every field in a
+    // compact response; do not change the read or mutation retry policy.
+    const reply=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?prettyPrint=false&ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(reply.getResponseCode()!==200)throw Error(receiptReviewReadDiagnostic_(reply));
     const b=JSON.parse(reply.getContentText()),s=b.sheets?.[0],data=s?.data?.[0];

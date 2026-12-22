@@ -4,6 +4,15 @@ This is an evidence-bound maintenance operation, not receipt approval or a new
 financial path. It keeps the one-case-per-column review tab, original/item/case
 IDs, request UUIDs, owner inputs, notes and all catalog/request history.
 
+Routine column reads also request compact JSON for the metadata probe, header
+and complete controls/values ranges. With one hundred dropdowns per case, a
+cell-count bound alone can leave little response-size headroom. This preserves
+the existing fields, ranges, original/column identity and control comparisons;
+it adds no retry, omission or change to financial authority. Regression tests
+model a successful response truncated by a byte cap: compact forty- and
+hundred-slot reads retain all controls without mutation where pretty bodies
+would exceed that cap.
+
 The existing hosted production owner, shared workflow concurrency, review-only
 authority, native maintenance journal and ScriptLock are reused. A pinned private
 Drive backup holds the complete writable grid, dimension/object metadata and

@@ -8,7 +8,7 @@ const properties={...(input.properties_full_snapshot?{}:{RECEIPT_REVIEW_CONFIG_J
 if(input.config && !input.properties_full_snapshot)properties.RECEIPT_REVIEW_CONFIG_JSON=JSON.stringify(config);
 const props={getProperty:k=>properties[k]??null,getProperties:()=>clone(properties),setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
 let locked=false,writes=0,gateGets=0,driveGets=0,captures=0,decorations=0,validationCount=0,restGets=0,spreadsheetReads=0;
-const diagnostics=[],traces=[],cache=new Map(),gridReads=[],sleeps=[];
+const diagnostics=[],traces=[],cache=new Map(),gridReads=[],gridResponseSizes=[],sleeps=[];
 const formulas=[],batches=[],hiddenColumns=[],clearedValidations=[],notes=[],checkboxes=[];
 const formulaCells=input.formula_cells?clone(input.formula_cells):null;
 let cases=clone(input.cases || [['case_id','source_id','source_version','source_sha256','case_json','case_digest','request_id']]);
@@ -174,14 +174,26 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
           const value=columnGrid[firstRow+i]?.[start+j]??'',typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
           return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
         })}));
-        return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
+        const body={spreadsheetId:config.spreadsheet_id,
           sheets:[{properties:{sheetId:sheetId('確認'),title:input.grid_metadata_drift_after && gridReads.length>input.grid_metadata_drift_after?'Changed metadata':'確認',gridProperties:{rowCount:currentGridRows,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
             ...(input.column_tags_at_sheet?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
             data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),
               columnMetadata:columnColumnMetadata.slice(start,end).map((v,j)=>{
                 const tags=columnMetadata.filter(d=>d.location.dimensionRange.startIndex===start+j);
                 return {...clone(v),...(!input.column_tags_at_sheet && tags.length?{developerMetadata:clone(tags)}:{})};
-              })}]}]})};
+              })}]}]};
+        const compact=JSON.stringify(body);
+        let rendered=compact;
+        if(input.grid_render_pretty) {
+          const pretty=JSON.stringify(body,null,2);
+          rendered=query.get('prettyPrint')==='false'?compact:pretty;
+          const limit=input.grid_response_byte_limit;
+          const truncated=Number.isInteger(limit) && Buffer.byteLength(rendered)>limit;
+          if(truncated)rendered=Buffer.from(rendered).subarray(0,limit).toString('utf8');
+          gridResponseSizes.push({compact_bytes:Buffer.byteLength(compact),pretty_bytes:Buffer.byteLength(pretty),
+            delivered_bytes:Buffer.byteLength(rendered),truncated});
+        }
+        return {getResponseCode:()=>input.rest_status??200,getContentText:()=>rendered};
       }
       const manual=/^'確認'!E([2-9][0-9]*):G\1$/.exec(range || '');
       if(manual) {
@@ -527,4 +539,4 @@ for(const command of input.commands || []) {
 process.stdout.write(JSON.stringify({cases,requests,ui,protections,ui_width:uiWidth(),column_grid:columnGrid??undefined,column_cells:columnGrid?columnCells:undefined,column_metadata:columnGrid?columnMetadata:undefined,
   column_row_metadata:columnGrid?columnRowMetadata:undefined,column_column_metadata:columnGrid?columnColumnMetadata:undefined,column_grid_properties:columnGrid?columnGridProperties:undefined,column_row_groups:columnGrid?columnRowGroups:undefined,
   tax,policy,tax_exists:taxExists,policy_exists:policyExists,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
-  hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,gridReads,sleeps,formula_cells:formulaCells??undefined}));
+  hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,gridReads,gridResponseSizes,sleeps,formula_cells:formulaCells??undefined}));
