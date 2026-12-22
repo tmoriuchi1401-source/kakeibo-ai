@@ -16,14 +16,21 @@ local normalization, item corroboration and financial validator are reused.
 Each wire call first saves its reservation with the existing strong CAS store.
 Returned typed readings survive interruption. One cached reading needs one more
 call; two need none. Unanswered sends never retry. Explicit returned 429/503 and
-schema failures use bounded durable backoff, at most four wire attempts for the
-revision. The existing circuit breaker also counts revision API backoffs.
+schema failures use bounded durable backoff. Each execution allows at most four
+wire attempts, and total durable calls never reset. Returned 429/503s remain due
+after their deadline even after four historical failures; they do not become a
+permanent human-review hold. Historical budget reviews reopen only for those
+proved HTTP failures after at least six hours, with their readings and counters
+preserved. Schema-failure retries retain their existing four-attempt bound. The
+existing circuit breaker also counts revision API backoffs.
 
 A complete revision retains the normalized item records, manifest, predecessor
-digests and exact reading-pair binding. Transient typed reading checkpoints are
-compacted only after the final evidence is durable. A reading and the result
-each have a 512 KiB limit. Both readings plus the final result are reserved
-within the existing 4 MiB registry limit before sending. No limit is increased.
+digests and exact reading-pair binding. Validated final evidence atomically
+replaces the typed reading checkpoint. A reading and the result each have a
+512 KiB limit. Before sending, both possible durable postimages (the reading
+pair and the compacted result) must separately fit within the existing 4 MiB
+registry limit. Mutually exclusive payloads are not added together. No size
+limit is increased, and the final-result reservation remains mandatory.
 
 A corroborated whole-page singleton maps to its existing native Unit. Multiple
 receipts require the same count and a unique date, width-normalized merchant,

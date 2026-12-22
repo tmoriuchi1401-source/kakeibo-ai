@@ -33,7 +33,7 @@ def validate(value):
     try:
         require(type(value)is dict and set(value)=={'schema','policy','base','binding','checkpoint','phase','calls','result','failure'}
             and value['schema']==SCHEMA and value['policy']==result.POLICY and value['phase']in PHASES
-            and type(value['calls'])is int and 1<=value['calls']<=MAX_SENDS)
+            and type(value['calls'])is int and 1<=value['calls']<2**53)
         prior=value['base'];require(type(prior)is dict and set(prior)=={'page','manifest_digest','record_digests'})
         p=PageUnit.model_validate(prior['page'])
         require(p.automatic_classification=='normal'and p.observation_complete and not p.clearly_sensitive
@@ -96,7 +96,11 @@ def due(record,now):
     value=record.get(KEY)
     if value is None:return needs_revalidation(record)
     validate(value)
-    if value['phase']=='reading'or value['phase']in {'review','complete'}:return False
+    if value['phase']in {'reading','complete'}:return False
+    if value['phase']=='review':
+        # Earlier bounded revisions exhausted their lifetime budget even for
+        # returned 429/503s. Only that proved failure can become due again.
+        return value['failure']['kind']=='api_transient'and now>=max(value['failure']['retry_after'],value['failure']['finished_at']+6*3600)
     return value['phase']=='returned'or now>=value['failure']['retry_after']
 
 
@@ -104,6 +108,7 @@ class Checkpoint:
     def __init__(self,store,key,record):
         self.store,self.key,self.record=store,key,record
         self.before=base(record);self.binding=None
+        self.sends=0  # Finite per execution; total durable calls never reset.
 
     def save(self,replacement):
         latest=self.store.load();require(latest['pages'][self.key]==self.record)
@@ -119,8 +124,14 @@ class Checkpoint:
         self.binding.update(page_digest=digest(binding['page']),schema_digest=digest(binding['schema']))
         existing=self.record.get(KEY)
         if existing is None:return []
-        validate(existing);require(existing['phase']in {'returned','backoff'}and existing['base']==self.before and existing['binding']==self.binding
+        validate(existing)
+        require(existing['base']==self.before and existing['binding']==self.binding and existing['checkpoint']is not None
             and existing['checkpoint']['pending']is None)
+        if existing['phase']=='review'and existing['failure']['kind']=='api_transient':
+            replacement=deepcopy(self.record);replacement[KEY]['phase']='backoff'
+            failure=replacement[KEY]['failure'];failure['retry_after']=max(failure['retry_after'],failure['finished_at']+6*3600)
+            self.save(replacement);existing=self.record[KEY]
+        require(existing['phase']in {'returned','backoff'})
         return [PageReceiptExtraction.model_validate(v)for v in existing['checkpoint']['readings']]
 
     def reserve(self,index):
@@ -130,13 +141,17 @@ class Checkpoint:
             phase='returned',calls=0,result=None,failure=None))
         checkpoint=validate_checkpoint(value['checkpoint'])
         require(value['base']==self.before and value['binding']==self.binding and value['phase']in {'returned','backoff'}
-            and checkpoint['pending']is None and index==len(checkpoint['readings'])and index<2 and value['calls']<MAX_SENDS)
+            and checkpoint['pending']is None and index==len(checkpoint['readings'])and index<2 and self.sends<MAX_SENDS)
         checkpoint['pending']=index;value.update(phase='reading',calls=value['calls']+1,failure=None);validate(value)
         latest=self.store.load();require(latest['pages'][self.key]==self.record);latest['pages'][self.key]=replacement
-        # Reserve both returned readings AND the bounded normalized final result
-        # before the wire call. No successful result needs another model call.
-        require(len(canonical(latest))+(2-len(checkpoint['readings']))*MAX_READING_BYTES+result.MAX_RESULT_BYTES+8192<=MAX_BYTES)
+        # The two typed readings are atomically REPLACED by the final result.
+        # Bound both possible stored postimages, rather than adding mutually
+        # exclusive payloads and stopping ordinary pages prematurely.
+        require(len(canonical(latest))+(2-len(checkpoint['readings']))*MAX_READING_BYTES+8192<=MAX_BYTES)
+        compacted=deepcopy(latest);compacted['pages'][self.key][KEY].update(phase='complete',checkpoint=None,result=None,failure=None)
+        require(len(canonical(compacted))+result.MAX_RESULT_BYTES+8192<=MAX_BYTES)
         self.save(replacement)
+        self.sends+=1
 
     def received(self,index,reading):
         replacement=deepcopy(self.record);value=validate(replacement[KEY]);checkpoint=value['checkpoint']
@@ -178,8 +193,8 @@ class Checkpoint:
         else:return False
         require(type(now)is int and now>=0)
         replacement=deepcopy(self.record);value=replacement[KEY];value['checkpoint']['pending']=None
-        retry=kind in {'api_transient','response_schema'}and value['calls']<MAX_SENDS
-        delay=min(6*3600,3600*2**max(0,value['calls']-1))if retry else 0
+        retry=kind=='api_transient'or kind=='response_schema'and value['calls']<MAX_SENDS
+        delay=min(6*3600,3600*2**min(3,max(0,value['calls']-1)))if retry else 0
         server_delay=diagnostic.get('retry_after_seconds',0)
         if retry and type(server_delay)is int and server_delay>0:delay=max(delay,server_delay)
         value.update(phase='backoff'if retry else'review',failure=dict(kind=kind,finished_at=now,retry_after=now+delay,http_status=http if transient else None))
