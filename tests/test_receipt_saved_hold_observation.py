@@ -9,7 +9,7 @@ from app.receipt_item_review import prepare,card
 from test_receipt_all_pdf_work import many
 
 
-def held(monkeypatch):
+def held(monkeypatch,*,current_policy=True):
     context,runtime,runner,db,plans,units,projection=many(monkeypatch,first_kind='normal')
     key,uid=units[0];state=context.store.load()
     original=deepcopy(state['pages'][key]['units'][uid])
@@ -19,6 +19,9 @@ def held(monkeypatch):
     record=prepare(legacy,db.categories())
     unit=state['pages'][key]['units'][uid]
     unit['candidate'].update(record=record,view=card(record,categories=db.categories()))
+    if current_policy:
+        from app.pdf_saved_analysis_revision import INITIAL_POLICY
+        state['pages'][key]['analysis']['parser_policy']=INITIAL_POLICY
     unit['status']='needs_review';state['generation']+=1;context.store.save(state)
     return context,runtime,runner,db,plans,units,projection,original
 
@@ -43,6 +46,16 @@ def test_unchanged_structure_hold_skips_financial_preparation_while_two_other_or
     snapshot=deepcopy(db.data)
     assert production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)['written']==0
     assert db.data==snapshot and len(db.writes)==6
+
+
+def test_legacy_policy_hold_uses_analysis_admission_without_financial_shortcut_or_auto_approval(monkeypatch):
+    context,runtime,runner,db,plans,units,projection,_=held(monkeypatch,current_policy=False)
+    key,uid=units[0];before=deepcopy(context.store.load()['pages'][key])
+    runner.analyze.side_effect=None;runner.analyze.return_value=dict(status='units_observed',units=1)
+    result=production.process(context,None,plans,apply=True,financial_write=True,unified_runtime=runtime)
+    runner.analyze.assert_called_once();assert runner.analyze.call_args.args==(key,)
+    assert result['written']==2 and len(db.writes)==6 and context.store.load()['pages'][key]==before
+    projection.unit.assert_any_call(key,uid)
 
 
 def test_saved_hold_is_read_only_and_rechecks_the_exact_current_unit(monkeypatch):
