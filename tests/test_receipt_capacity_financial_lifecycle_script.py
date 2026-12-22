@@ -162,3 +162,16 @@ def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_finan
     if recover:expected=['capacity_pause','capacity_verify_no_effect','capacity_verify_no_effect','capacity_recovery_pause',*expected[1:]]
     assert calls==expected
     assert rpc_calls  # Exercise the actual public RPC allowlist in every phase.
+    if recover is False:
+        # A later display-only window starts from this actual completed100,
+        # normal-scope ON state, never from a review-only/off test fixture.
+        prior=deepcopy(native.value);prior_history=deepcopy(prior[c.HISTORY])
+        current=deepcopy(record);current.update(before_native_sha256=sha256(native.payload).hexdigest(),observations=observe(),
+            completed_capacity_digest=pause.digest(config),approval_reference='Synthetic completed100 subsequent display maintenance')
+        assert setting_run(current)['financial_write_count']==0
+        restored=deepcopy(current);restored.update(before_native_sha256=sha256(native.payload).hexdigest(),
+            financial_write_enabled=True,paused_record_digest=pause.digest(current),observations=observe())
+        assert setting_run(restored)['financial_write_count']==0
+        expected=deepcopy(prior);expected[pause.KEY]=deepcopy(native.value[pause.KEY])
+        assert native.value==expected and native.value[c.HISTORY]==prior_history
+        assert (db.rows,parent.payload)==financial and db.calls==ai.analyze_receipt.call_count==0
