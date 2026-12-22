@@ -631,6 +631,7 @@ function receiptReviewCapacityFinancialStatus() {
   });
 }
 function receiptCapacityCommand_(command,c,props) {
+  if(command?.action==='capacity_complete_derived')return receiptCapacityCompleteDerived_(command,c,props);
   if(typeof command?.action==='string' && command.action.startsWith('capacity_no_effect_'))return receiptCapacityNoEffectCommand_(command,c,props);
   if(typeof command?.action==='string' && command.action.startsWith('capacity_refresh_'))return receiptPDFDraftRefreshCommand_(command,c,props);
   if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
@@ -766,6 +767,70 @@ function receiptCapacityCommand_(command,c,props) {
   const verified=receiptCapacityVerifyInputs_(ss,ports,current);
   if(receiptColumnUpdateWarning_(ss,ports,verified)==='unconfirmed')throw Error('receipt_capacity_warning_unknown');
   return {record_digest:command.record_digest,cases:current.cases.length,financial_write_count:0};
+}
+/** New derived-only intent after a positively checked partial migration.
+ * Never sends the old structural/value batch. The original journal survives.
+ */
+function receiptCapacityCompleteDerived_(command,c,props) {
+  const fail=()=>{throw Error('receipt_capacity_derived_completion_changed');};
+  if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
+     !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
+     !/^[a-f0-9]{64}$/.test(command.payload_sha256) || !receiptColumnActive_() ||
+     receiptColumnLayout_().digest!==REVIEW_COLUMN_LAYOUT.digest || c.enabled ||
+     ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)) ||
+     props.getProperty(REVIEW_STOP)!=='capacity:'+command.record_digest || props.getProperty('RECEIPT_GITHUB_TOKEN')!==null)fail();
+  const response=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
+    {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+  if(response.getResponseCode()!==200)fail();
+  const text=response.getContentText();if(text.length>2000000 || receiptSheetsHash_(text)!==command.payload_sha256)fail();
+  const root=receiptStorageDecodeRoot_(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],
+    completion=operation?.completion,approval=completion?.approval,config=operation?.config,state=root.receipt_hosted_v1;
+  if(root.manifest?.owner_email!==c.owner_email || operation?.schema!=='receipt-review-capacity-cutover-v1' || operation.phase!=='started' ||
+     !purposeKeys_(operation,['schema','phase','config','native_before_sha256','unrelated_before_sha256','cases','completion']) ||
+     !purposeKeys_(completion,['schema','phase','approval','before_operation','partial_readback','readback']) ||
+     completion.schema!=='receipt-capacity-derived-completion-v1' || completion.phase!=='started' ||
+     !purposeKeys_(approval,['schema','record_digest','operation_digest','before_native_sha256','before_source_digest','failed_run_id','approval_reference']) ||
+     approval.schema!==completion.schema || approval.record_digest!==command.record_digest ||
+     !['operation_digest','before_native_sha256','before_source_digest'].every(k=>typeof approval[k]==='string' && /^[a-f0-9]{64}$/.test(approval[k])) ||
+     !/^[1-9][0-9]{0,19}$/.test(approval.failed_run_id) || typeof approval.approval_reference!=='string' || !approval.approval_reference || approval.approval_reference.length>1000 ||
+     receiptSheetsHash_(receiptCanonical_(config))!==command.record_digest || config.native_file_id!==command.file_id || config.spreadsheet_id!==c.spreadsheet_id ||
+     !purposeKeys_(config,['schema','source_layout','target_layout','native_file_id','spreadsheet_id','backup','source_digest','catalog_digest','requests_digest',
+       'cases_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle']) || config.schema!==operation.schema ||
+     config.source_layout!==REVIEW_COLUMN_LAYOUT_V1.digest || config.target_layout!==REVIEW_COLUMN_LAYOUT.digest ||
+     config.owner_quiescence_confirmed!==true || config.receiver_lifecycle!=='pause_and_resume' ||
+     state?.enabled!==true || state.financial_write_enabled!==false || state.stopped!==false ||
+     !state.records || Array.isArray(state.records) || !state.requests || Array.isArray(state.requests) ||
+     Object.values(state.requests).some(r=>r.state==='started' || r.posting && r.posting.phase!=='complete'))fail();
+  const original={...operation};delete original.completion;
+  if(receiptCanonical_(original)!==receiptCanonical_(completion.before_operation) ||
+     receiptSheetsHash_(receiptCanonical_(original))!==approval.operation_digest ||
+     receiptCanonical_(completion.readback)!=='{}' || completion.partial_readback?.inputs_verified!==true ||
+     completion.partial_readback.schema!==completion.schema || completion.partial_readback.partial_source_digest!==approval.before_source_digest)fail();
+  const archive=receiptCapacityLoadBackup_(config.backup,c),plan=receiptCapacityArchivePlan_(archive,c.spreadsheet_id);
+  if(config.source_digest!==archive.record.source_digest || config.catalog_digest!==archive.record.catalog_digest ||
+     config.requests_digest!==archive.record.requests_digest || config.cases_digest!==receiptCapacityCasesDigest_(plan) || operation.cases!==plan.cases.length ||
+     completion.partial_readback.cases!==plan.cases.length || completion.partial_readback.catalog_digest!==config.catalog_digest ||
+     completion.partial_readback.requests_digest!==config.requests_digest || completion.partial_readback.new_uuids!==0 || completion.partial_readback.financial_write_count!==0)fail();
+  const ss=SpreadsheetApp.openById(c.spreadsheet_id),ports=receiptReviewPorts_(c);
+  if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
+     receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) || receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))fail();
+  const fresh=receiptColumnGridBackup_(c,true),source={...fresh.source};delete source.spreadsheet_id;
+  if(receiptCapacitySourceDigest_(source)!==approval.before_source_digest || fresh.before.properties.sheetId!==archive.source.properties.sheetId ||
+     fresh.before.properties.gridProperties.rowCount!==archive.source.properties.gridProperties.rowCount+600 ||
+     fresh.before.properties.gridProperties.columnCount!==archive.source.properties.gridProperties.columnCount)fail();
+  const rows=receiptColumnRead_(c,ss.getSheetByName('確認'),plan.cases.map(item=>item.entry)),inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
+  if(rows.filter(row=>row[0]).length!==plan.cases.length || plan.cases.some(item=>
+     receiptCanonical_(inputs(rows[item.column-1] || []))!==receiptCanonical_(inputs(item.expanded))))fail();
+  const shared=receiptCapacityRows_(plan,plan.before,archive.request_rows);
+  for(const item of plan.cases)receiptColumnDecorate_(ss,0,item.entry,ports,false,shared);
+  const promoted=plan.cases.some(item=>item.entry.schema==='receipt-review-b1' && item.entry.candidate_rows.length>40 && item.entry.candidate_rows.length<=100);
+  if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) || props.getProperty(REVIEW_STOP)!=='capacity:'+command.record_digest ||
+     ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)))fail();
+  for(const batch of receiptCapacityBatches_(receiptCapacityDecorationRequests_(shared.decorationRequests,promoted),'requests'))receiptReviewSendRequests_(batch,c);
+  for(const batch of receiptCapacityBatches_(shared.formulaData,'formulas'))receiptColumnFilteredWrite_(c,batch,'USER_ENTERED');
+  const verified=receiptCapacityVerifyInputs_(ss,ports,plan);
+  if(receiptColumnUpdateWarning_(ss,ports,verified)==='unconfirmed')throw Error('receipt_capacity_warning_unknown');
+  return {record_digest:command.record_digest,cases:plan.cases.length,financial_write_count:0};
 }
 /** Positive no-effect closure only; never sends an old migration batch. */
 function receiptCapacityNoEffectCommand_(command,c,props) {

@@ -47,6 +47,8 @@ class ReceiptOwner:
         from .receipt_review_capacity_recovery import guard_history as capacity_recovery_history
         from .receipt_capacity_no_effect import resolved as capacity_resolved,HISTORY as capacity_reconciliations
         capacity_recovery_history(self.store.value)
+        from .receipt_capacity_completion import guard_history as capacity_completion_history
+        capacity_completion_history(self.store.value)
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
         if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not(resolved(self.store.value,k,r)or capacity_resolved(self.store.value,k,r)) for k,r in cutovers.items()):
             raise StateError('receipt_hosted_unknown_no_retry')
