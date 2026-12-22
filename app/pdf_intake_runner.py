@@ -330,7 +330,9 @@ class PageIntake:
         if page['automatic_classification']!='normal':return {'status':'posting_authority_required','write':0}
         if record['status']=='privacy_observation_changed':return {'status':'privacy_held','write':0}
         self.gate().authorize(page)
-        if unit['candidate'].get('ui_projected'):return {'status':'posting_authority_required','write':0}
+        if (unit['candidate'].get('ui_projected') or unit['candidate'].get('posting') is not None
+                or unit['candidate'].get('confirmation_journal') is not None or unit['posting_authority'] is not None):
+            return {'status':'posting_authority_required','write':0}
         from .pdf_saved_analysis_revision import evaluate_unit
         candidate=unit['candidate'];categories=self.db.categories()
         validation=evaluate_unit(record,uid,categories)

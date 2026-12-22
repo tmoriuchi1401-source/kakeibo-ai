@@ -29,7 +29,7 @@ class PDFReviews:
         if item_capacity not in (PRIOR_ITEMS,MAX_ITEMS):raise StateError('review_purpose_native_connection_unavailable')
         self.item_capacity=item_capacity
 
-    def source(self, native_source, *, native_ref=None):
+    def source(self, native_source, *, native_ref=None,native_snapshot=None):
         """Fresh Google checksum, exact version and existing owner/location.
 
         A missing provider checksum keeps the case held. Do not invent a Drive
@@ -60,7 +60,11 @@ class PDFReviews:
             # and the read-only native opener is not a grant to bypass it.
             if self.shared_sources is None or native_ref is None:
                 raise StateError('review_purpose_pdf_registration_owner_unbound')
-            proof=self.shared_sources.verify(native_ref,native_source,first_observation=before)
+            reference=native_ref
+            if native_snapshot is not None:
+                from .receipt_pdf_prepared_items import source_ref
+                reference=source_ref(native_ref,native_snapshot)
+            proof=self.shared_sources.verify(reference,native_source,first_observation=before)
             observed=proof['source']
             actual_version=proof['observation']['owner']['version'] if 'observation' in proof else observed['version']
             if actual_version!=before['version'] or observed['sha256']!=before['sha256Checksum']:
@@ -71,12 +75,14 @@ class PDFReviews:
 
     def observe(self, entry):
         from .receipt_purpose_owner import observe_pdf
+        frozen=json.loads(entry['native_snapshot_json'])
+        prepared=(frozen.get('items_view')or{}).get('schema')=='native-pdf-unit-items-view-v3'
         observed = observe_pdf(self.store, entry['kind'], entry['native_ref']['key'],
-            item_capacity=json.loads(entry['native_snapshot_json']).get('items_capacity',40))
+            item_capacity=frozen.get('items_capacity',40),prepared_categories=self.read_categories if prepared else None)
         if digest(observed) != entry['native_ref']['snapshot_digest']:
             raise StateError('review_purpose_native_snapshot_changed')
         native_source = observed['source'] if entry['kind'] == 'pdf_structure' else observed['page']['source']
-        try: source = self.source(native_source,native_ref=entry['native_ref'])
+        try: source = self.source(native_source,native_ref=entry['native_ref'],native_snapshot=observed)
         except StateError as error:
             if str(error) != 'review_purpose_pdf_registration_owner_unbound':raise
             raise StateError('review_purpose_native_source_changed') from None
@@ -113,10 +119,11 @@ class PDFReviews:
             from .receipt_pdf_items import to_native_snapshot
             if self.read_categories is None or not observed['items_view'] or observed['items_hold']:
                 raise StateError('review_purpose_native_connection_unavailable')
-            before=self.store.load();unit=before['pages'][observed['page_key']]['units'][observed['unit_id']]
+            before=self.store.load();record=before['pages'][observed['page_key']];unit=record['units'][observed['unit_id']]
             categories=self.read_categories()
             proposal=to_native_snapshot(observed['unit_id'],unit,observed['items_view']['digest'],inputs,categories,confirmation=confirmation,
-                capacity=observed.get('items_capacity',40))
+                capacity=observed.get('items_capacity',40),
+                prepared_page=record['page'] if observed['items_view']['schema']=='native-pdf-unit-items-view-v3' else None)
             if self.store.load()!=before or self.read_categories()!=categories:
                 raise StateError('review_purpose_native_snapshot_changed')
             self.observe(entry)

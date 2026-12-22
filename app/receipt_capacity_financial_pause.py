@@ -23,7 +23,7 @@ def checked(record):
     from .receipt_financial_setting import OBS,checked as legacy_checked,SCHEMA as LEGACY
     fields={'schema','native_file_id','before_native_sha256','financial_write_enabled','registration_probe',
         'intake_config_sha256','observations','approval_reference','capacity_configuration','resume_peer_sha256','paused_record_digest'}
-    require(type(record)is dict and set(record)==fields and record['schema']==SCHEMA
+    require(type(record)is dict and set(record)in (fields,fields|{'completed_capacity_digest'})and record['schema']==SCHEMA
         and type(record['observations'])is dict and set(record['observations'])==OBS|{'capacity_ui_sha256','capacity_preimage_sha256'}
         and all(type(record[k])is str and re.fullmatch('[a-f0-9]{64}',record[k])for k in ['resume_peer_sha256'])
         and all(type(record['observations'][k])is str and re.fullmatch('[a-f0-9]{64}',record['observations'][k])
@@ -31,6 +31,7 @@ def checked(record):
     old={k:deepcopy(record[k])for k in fields-{'capacity_configuration','resume_peer_sha256','paused_record_digest'}}
     old['schema']=LEGACY;old['observations']={k:record['observations'][k]for k in OBS};legacy_checked(old)
     config=c.validate_configuration(record['capacity_configuration'])
+    if 'completed_capacity_digest'in record:require(record['completed_capacity_digest']==digest(config))
     require(config['native_file_id']==record['native_file_id']and config['owner_quiescence_confirmed']is True
         and config['receiver_lifecycle']=='pause_and_resume')
     prior=record['paused_record_digest']
@@ -40,13 +41,14 @@ def checked(record):
 
 def legacy_record(record):
     from .receipt_financial_setting import OBS,SCHEMA as LEGACY
-    old={k:deepcopy(v)for k,v in record.items()if k not in {'capacity_configuration','resume_peer_sha256','paused_record_digest'}}
+    old={k:deepcopy(v)for k,v in record.items()if k not in {'capacity_configuration','resume_peer_sha256','paused_record_digest','completed_capacity_digest'}}
     old['schema']=LEGACY;old['observations']={k:record['observations'][k]for k in OBS}
     return old
 
 
 def restored_preimage(root,paused):
     """Reverse only the positively verified metadata deltas in a comparison copy."""
+    if 'completed_capacity_digest'in paused['record']:return restored_current_preimage(root,paused)
     from . import receipt_pdf_draft_refresh as refresh,receipt_pdf_draft_refresh_operator as operator
     value=deepcopy(root);config=paused['record']['capacity_configuration'];key=digest(config)
     history=value.get(c.HISTORY,{})
@@ -86,6 +88,36 @@ def restored_preimage(root,paused):
     return expected
 
 
+def restored_current_preimage(root,paused):
+    """An already100 display window cannot reverse an older migration/posting."""
+    from . import receipt_pdf_draft_refresh as refresh,receipt_pdf_draft_refresh_operator as operator
+    value=deepcopy(root);config=paused['record']['capacity_configuration'];history=value[c.HISTORY]
+    keys=paused['column_history_keys']
+    require(type(keys)is list and keys==sorted(set(keys))and set(keys)<=set(history)
+        and digest({key:history[key]for key in keys})==paused['before_column_history_digest'])
+    expected=paused['record']['observations']['capacity_ui_sha256'];pending=[];seen=set()
+    for key in set(history)-set(keys):
+        record=history[key]
+        require(record.get('schema')==refresh.BATCH_SCHEMA and record.get('phase')=='complete'
+            and record.get('config')==config and record.get('readback',{}).get('verified')is True)
+        targets=operator.plans(record['batch'])
+        require(record['batch']['config']==config and record['batch']['digest']==key
+            and record['readback']['catalog_digest']==record['batch']['catalog_digest']
+            and record['readback']['requests_digest']==record['batch']['requests_digest'])
+        for plan in targets:
+            rid=plan['entry']['request_id'];require(rid not in seen and value['receipt_hosted_v1']['requests'].get(rid)==plan['request'])
+            seen.add(rid);value['receipt_hosted_v1']['requests'][rid]=deepcopy(plan['before_request'])
+        pending.append(record);history.pop(key)
+    while pending:
+        matches=[record for record in pending if record['batch']['before_source_digest']==expected]
+        require(len(matches)==1);record=matches[0];pending.remove(record);expected=record['readback']['postimage_digest']
+    own=value[KEY];own.pop(digest(paused['record']))
+    if not own and not paused['history_existed']:value.pop(KEY)
+    value['receipt_hosted_v1']['financial_write_enabled']=True
+    require(digest(value)==paused['before_root_digest'])
+    return expected
+
+
 def preflight(native,record):
     from .receipt_financial_setting import preflight as legacy_preflight
     from .receipt_normal_scope import completed
@@ -98,23 +130,33 @@ def preflight(native,record):
     require(type(history)is dict)
     if not record['financial_write_enabled']:
         key=digest(record)
-        require(key not in history and digest(config)not in proposed.get(c.HISTORY,{})
-            and all(type(v)is dict and v.get('phase')=='complete'for v in history.values())
-            and record['observations']['capacity_preimage_sha256']==config['source_digest'])
+        require(key not in history and all(type(v)is dict and v.get('phase')=='complete'for v in history.values()))
+        current='completed_capacity_digest'in record
+        if current:
+            operation=proposed.get(c.HISTORY,{}).get(digest(config))
+            require(type(operation)is dict and operation.get('schema')==c.SCHEMA and operation.get('phase')=='complete'
+                and operation.get('config')==config and operation.get('readback',{}).get('verified')is True
+                and 'restoration'not in operation)
+        else:require(digest(config)not in proposed.get(c.HISTORY,{})and record['observations']['capacity_preimage_sha256']==config['source_digest'])
         history[key]=dict(schema=SCHEMA,phase='paused',record=deepcopy(record),before_root_digest=digest(native.value),
             history_existed=KEY in native.value,column_history_existed=c.HISTORY in native.value)
+        if current:history[key].update(column_history_keys=sorted(native.value[c.HISTORY]),
+            before_column_history_digest=digest(native.value[c.HISTORY]))
     else:
         paused=history.get(record['paused_record_digest'])
-        require(type(paused)is dict and set(paused)=={'schema','phase','record','before_root_digest','history_existed','column_history_existed'}
+        fields={'schema','phase','record','before_root_digest','history_existed','column_history_existed'}
+        if 'completed_capacity_digest'in record:fields|={'column_history_keys','before_column_history_digest'}
+        require(type(paused)is dict and set(paused)==fields
             and paused['schema']==SCHEMA and paused['phase']=='paused'and checked(paused['record'])['financial_write_enabled']is False
             and type(paused['history_existed'])is type(paused['column_history_existed'])is bool
             and digest(paused['record'])==record['paused_record_digest']and paused['record']['capacity_configuration']==config
             and paused['record']['intake_config_sha256']==record['intake_config_sha256']
             and paused['record']['registration_probe']==record['registration_probe']
             and paused['record']['resume_peer_sha256']==record['resume_peer_sha256'])
+        require(paused['record'].get('completed_capacity_digest')==record.get('completed_capacity_digest'))
         for key in record['observations'].keys()-{'ui_sha256','peer_sha256','capacity_ui_sha256','capacity_preimage_sha256'}:
             require(record['observations'][key]==paused['record']['observations'][key])
-        original_layout=is_original_layout(native.value,config)
+        original_layout=False if 'completed_capacity_digest'in record else is_original_layout(native.value,config)
         require(restored_preimage(native.value,paused)==record['observations']['capacity_ui_sha256']
             and record['observations']['peer_sha256']==(paused['record']['observations']['peer_sha256']if original_layout else record['resume_peer_sha256']))
         history[record['paused_record_digest']]=dict(paused,phase='complete',restoration=dict(record_digest=digest(record),
@@ -128,7 +170,7 @@ def operate(native,record,*,intake_raw,guard,observe,port,apply):
     before=native.payload
     def inspect():
         status=port.status();registration=port.registration_status(record['registration_probe']);peers=port.capacity_financial_status()
-        original_layout=not record['financial_write_enabled']or is_original_layout(native.value,record['capacity_configuration'])
+        original_layout=False if 'completed_capacity_digest'in record else(not record['financial_write_enabled']or is_original_layout(native.value,record['capacity_configuration']))
         require(status.get('enabled')is True and status.get('stopped')is False and status.get('processing_count')==0
             and port.pending()==[]and registration['registration_enabled']is True
             and registration['backend_enabled']is True and registration['stopped']is False

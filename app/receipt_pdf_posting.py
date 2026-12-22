@@ -498,7 +498,9 @@ class RegisteredPDFExecution:
             and status.get('binding')=={k:v for k,v in binding.items() if k!='deployment_id'}
             and all(status.get(k)==v for k,v in self.bound.receiver_binding().items())
             and self.port.read(self.request_id)==dict(entry=self.plan['entry'],row=intent['writing_row']))
-        observed=self.bound.verify(self.plan['entry']['native_ref'],self.plan['page']['source'])
+        from .receipt_pdf_prepared_items import source_ref
+        entry=self.plan['entry']
+        observed=self.bound.verify(source_ref(entry['native_ref'],json.loads(entry['native_snapshot_json'])),self.plan['page']['source'])
         require(observed['source']==self.plan['entry']['source'] and observed['binding_digest']==self.scope['source_binding_digest'])
 
     def authorize(self,runner,key,uid,record,expected):
