@@ -98,24 +98,24 @@ function receiptColumnFrom_(values,e,m=receiptColumnLayout_()) {
     throw Error('review_layout_binding');
   return row;
 }
-function receiptColumnAt_(logical) {
+function receiptColumnAt_(logical,m=receiptColumnLayout_()) {
   const key=({98:'purpose',99:'date',100:'merchant',101:'amount'})[logical]??logical;
-  const i=receiptColumnLayout_().fields.findIndex(f=>f[1]===key);
+  const i=m.fields.findIndex(f=>f[1]===key);
   if(i<0)throw Error('review_layout_field');
   const at='INDEX($'+(i+1)+':$'+(i+1)+',1,COLUMN())';
-  return key==='purpose'?'SWITCH('+at+','+Object.entries(receiptColumnLayout_().purpose_labels).map(([code,label])=>JSON.stringify(label)+','+JSON.stringify(code)).join(',')+',"")':at;
+  return key==='purpose'?'SWITCH('+at+','+Object.entries(m.purpose_labels).map(([code,label])=>JSON.stringify(label)+','+JSON.stringify(code)).join(',')+',"")':at;
 }
-function receiptColumnTotals_(e) {
-  const m=receiptColumnLayout_(),compact=m.max_items>40;
+function receiptColumnTotals_(e,m=receiptColumnLayout_()) {
+  const compact=m.max_items>40;
   const at=compact?n=>{
     const key=({98:'purpose',99:'date',100:'merchant',101:'amount'})[n]??n;
-    if(key==='purpose')return receiptColumnAt_(n);
+    if(key==='purpose')return receiptColumnAt_(n,m);
     const r=m.fields.findIndex(f=>f[1]===key);
     if(r<0)throw Error('review_layout_field');
     return 'INDEX(v,'+(r+1)+')';
-  }:receiptColumnAt_;
+  }:n=>receiptColumnAt_(n,m);
   const terms=Array.from({length:m.max_items},(_,i)=>{
-    const n=receiptColumnOffset_(i);
+    const n=receiptColumnOffset_(i,m);
     return 'IF(AND('+at(n)+'<>"",'+at(n+7)+'="採用"),'+at(n+2)+',0)';
   });
   const sum=terms.join('+'),sumRef=compact?'itemsum':sum;let total='='+sumRef;
@@ -125,16 +125,16 @@ function receiptColumnTotals_(e) {
     const legacy=receiptHostedManualTotalFormulas_(n=>at(n-1))[0].slice(1);
     const oldSum=terms.slice(0,m.legacy_items).join('+');
     const empty=Array.from({length:m.max_items-m.legacy_items},(_,j)=>{
-      const n=receiptColumnOffset_(m.legacy_items+j);
+      const n=receiptColumnOffset_(m.legacy_items+j,m);
       return 'AND('+at(n)+'="",'+at(n+1)+'="",'+at(n+2)+'="")';
     });
     total+='+'+'IF(AND('+empty.join(',')+'),('+legacy+')-('+oldSum+'),0)';
   }
   if(e.kind==='pdf_accounting') {
-    const first=receiptColumnOffset_(0),major=compact?'ma':at(first+3),minor=compact?'mi':at(first+4),
+    const first=receiptColumnOffset_(0,m),major=compact?'ma':at(first+3),minor=compact?'mi':at(first+4),
       checks=[major+'<>""',minor+'<>""'],count=[];
     for(let i=0;i<m.max_items;i++) {
-      const n=receiptColumnOffset_(i),a=at(n+2),blank=Array.from({length:8},(_,j)=>at(n+j)+'=""');
+      const n=receiptColumnOffset_(i,m),a=at(n+2),blank=Array.from({length:8},(_,j)=>at(n+j)+'=""');
       count.push('IF('+at(n)+'<>"",1,0)');
       checks.push('OR(AND('+blank.join(',')+'),AND('+at(n)+'<>"",ISNUMBER('+a+'),MOD('+a+',1)=0,'+
         'OR(AND('+at(n+5)+'="商品",'+a+'>=0),AND('+at(n+5)+'="値引き",'+a+'<0)),'+
@@ -144,18 +144,18 @@ function receiptColumnTotals_(e) {
     total+='+'+receiptHostedPrintedTaxExtra_(n=>at(n-1),sumRef,checks,[at(1)+'="PDF明細"',at(98)+'="ACCOUNTING_POST"']);
   }
   const amount=e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())';
-  const categoryBindings=compact && e.kind==='pdf_accounting'?',ma,'+at(receiptColumnOffset_(0)+3)+',mi,'+at(receiptColumnOffset_(0)+4):'';
+  const categoryBindings=compact && e.kind==='pdf_accounting'?',ma,'+at(receiptColumnOffset_(0,m)+3)+',mi,'+at(receiptColumnOffset_(0,m)+4):'';
   const bind=f=>compact?'=LET(v,INDEX($1:$'+m.fields.length+',0,COLUMN()),itemsum,'+sum+categoryBindings+','+f.slice(1)+')':f;
   return [bind(total),bind('=IF('+amount+'="","",'+amount+'-'+at(4)+')')];
 }
-function receiptColumnResult_(e,tax,policy) {
-  if(e.schema==='receipt-review-b1' && e.candidate_rows.length>receiptColumnLayout_().max_items)
-    return '="保留：商品数上限'+receiptColumnLayout_().max_items+'件（欠落・集約・部分記帳なし）"';
+function receiptColumnResult_(e,tax,policy,m=receiptColumnLayout_()) {
+  if(e.schema==='receipt-review-b1' && e.candidate_rows.length>m.max_items)
+    return '="保留：商品数上限'+m.max_items+'件（欠落・集約・部分記帳なし）"';
   if(e.schema==='receipt-review-b1')return receiptReviewFormulas_(tax,policy,col=>{
-    let n=0;for(const ch of col)n=n*26+ch.charCodeAt(0)-64;return receiptColumnAt_(n-1);
+    let n=0;for(const ch of col)n=n*26+ch.charCodeAt(0)-64;return receiptColumnAt_(n-1,m);
   })[2];
-  return e.kind==='legacy_manual'?receiptHostedDraftResultFormula_(e,n=>receiptColumnAt_(n-1)):
-    purposeReviewResultFormula_(e,n=>receiptColumnAt_(n-1));
+  return e.kind==='legacy_manual'?receiptHostedDraftResultFormula_(e,n=>receiptColumnAt_(n-1,m)):
+    purposeReviewResultFormula_(e,n=>receiptColumnAt_(n-1,m));
 }
 function receiptColumnRead_(c,sheet,entries) {
   const m=receiptColumnLayout_(),height=m.fields.length,cells=new Map();
@@ -318,12 +318,12 @@ function receiptColumnLiteral_(v) {
   if(typeof v==='string')return {stringValue:v};
   throw Error('review_cell_invalid');
 }
-function receiptColumnEditable_(e,registered=false) {
-  if(registered || e.hold_reason || e.schema==='receipt-review-b1' && e.candidate_rows.length>receiptColumnLayout_().max_items)return new Set();
+function receiptColumnEditable_(e,registered=false,m=receiptColumnLayout_()) {
+  if(registered || e.hold_reason || e.schema==='receipt-review-b1' && e.candidate_rows.length>m.max_items)return new Set();
   const out=new Set([7,8]);
   if(e.schema==='receipt-review-b1')out.add(103);
   if(e.schema==='receipt-review-b1' || ['legacy_manual','pdf_accounting'].includes(e.kind)) {
-    for(let i=0;i<receiptColumnLayout_().max_items;i++)for(let j=0;j<8;j++)out.add(receiptColumnOffset_(i)+j);
+    for(let i=0;i<m.max_items;i++)for(let j=0;j<8;j++)out.add(receiptColumnOffset_(i,m)+j);
     if(e.kind!=='pdf_accounting')out.add(96);
   }
   if(e.schema===PURPOSE_SCHEMA)for(const key of PURPOSE_KINDS[e.kind][3])out.add(98+PURPOSE_FIELDS.indexOf(key));
@@ -487,7 +487,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   const capacity=shared?.capacityOnly===true;
   const refreshing=shared?.refreshCaseIds?.has(e.case_id)===true;
   const promoted=capacity && e.schema==='receipt-review-b1' && e.candidate_rows.length>40 && e.candidate_rows.length<=100;
-  const registered=shared?shared.registered.has(e.request_id):base.readRequests().slice(1).some(r=>r[0]===e.request_id),editable=receiptColumnEditable_(e,registered),requests=capacity?[]:[
+  const registered=shared?shared.registered.has(e.request_id):base.readRequests().slice(1).some(r=>r[0]===e.request_id),editable=receiptColumnEditable_(e,registered,m),requests=capacity?[]:[
     {updateDimensionProperties:{range:{sheetId:sheet.getSheetId(),dimension:'COLUMNS',startIndex:col,endIndex:col+1},properties:{hiddenByUser:false},fields:'hiddenByUser'}}];
   const cell=(r)=>({sheetId:sheet.getSheetId(),startRowIndex:r,endRowIndex:r+1,startColumnIndex:col,endColumnIndex:col+1});
   const rule=values=>({condition:{type:'ONE_OF_LIST',values:values.map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true});
@@ -498,7 +498,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     const inserted=r>=388 && r<928 || r>=968 && r<1028;
     if(refreshing && !editable.has(logical))return;
     const promotedField=(promoted && !inserted || refreshing) && editable.has(logical);
-    const oldTarget=capacity && !promotedField && r<388 && product>=0 && logical-receiptColumnOffset_(product)===6 && editable.has(logical);
+    const oldTarget=capacity && !promotedField && r<388 && product>=0 && logical-receiptColumnOffset_(product,m)===6 && editable.has(logical);
     if(capacity && !inserted && !oldTarget && !promotedField)return;
     if(oldTarget) {
       const previous={condition:{type:'ONE_OF_LIST',values:['指定なし',...Array.from({length:40},(_,n)=>'商品'+(n+1))].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true};
@@ -518,8 +518,8 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
         e.kind==='pdf_metadata'?['一般（非医療）','医療','給与','判断不可']:['一般（非医療）','医療','判断不可']);
       if(logical===102)value.dataValidation=rule(e.categories);
       if(logical===107 && e.choices.length)value.dataValidation=rule(e.choices);
-      for(let i=0;i<m.max_items;i++) {
-        const j=logical-receiptColumnOffset_(i);
+      if(product>=0 && product<m.max_items) {
+        const j=logical-receiptColumnOffset_(product,m);
         if(j===3)value.dataValidation=rule([...new Set(e.categories.map(c=>Array.isArray(c)?c[0]:c.split('｜')[0]))]);
         if(j===4)value.dataValidation=rule([...new Set(e.categories.map(c=>Array.isArray(c)?c[1]:c.split('｜')[1]))]);
         if(j===5)value.dataValidation=rule(['商品','外税','値引き']);
@@ -530,7 +530,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     if(promotedField && logical!==8) {
       const existing=rows.columnCells.get(r+':'+col)?.dataValidation;
       const priorTarget={condition:{type:'ONE_OF_LIST',values:['指定なし',...Array.from({length:40},(_,n)=>'商品'+(n+1))].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true};
-      const generatedTarget=product>=0 && logical-receiptColumnOffset_(product)===6 && receiptCanonical_(existing || null)===receiptCanonical_(priorTarget);
+      const generatedTarget=product>=0 && logical-receiptColumnOffset_(product,m)===6 && receiptCanonical_(existing || null)===receiptCanonical_(priorTarget);
       if(existing && !generatedTarget)value.dataValidation=existing; // Keep an owner's custom rule verbatim.
     }
     if(refreshing) {
@@ -550,11 +550,11 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   });
   const putFormula=(logical,formula)=>{formulaValues[m.fields.findIndex(f=>f[1]===logical)]=[formula];};
   if(e.schema==='receipt-review-b1' || ['legacy_manual','pdf_accounting'].includes(e.kind)) {
-    const totals=receiptColumnTotals_(e);putFormula(4,totals[0]);putFormula(5,totals[1]);
+    const totals=receiptColumnTotals_(e,m);putFormula(4,totals[0]);putFormula(5,totals[1]);
   }
-  putFormula(6,receiptColumnResult_(e,!!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews')));
+  putFormula(6,receiptColumnResult_(e,!!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews'),m));
   {
-    const terms=Array.from({length:m.max_items},(_,i)=>'N('+receiptColumnAt_(receiptColumnOffset_(i))+'<>"")');
+    const terms=Array.from({length:m.max_items},(_,i)=>'N('+receiptColumnAt_(receiptColumnOffset_(i,m),m)+'<>"")');
     putFormula('item_count','=MAX('+(e.schema==='receipt-review-b1'?e.candidate_rows.length:0)+','+terms.join('+')+')');
   }
   if(!shared)requests.push(...receiptColumnGroups_(sheet.getSheetId(),rows,false));

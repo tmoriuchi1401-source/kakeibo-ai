@@ -184,14 +184,16 @@ def check_readback(plan,current,catalog,requests):
             expected=entered(original);actual=entered(current['cells'][mapped][col]);key=prior_fields[row][1]if row<len(prior_fields)else None
             if col==0 and key=='layout':expected['userEnteredValue']=literal(new_fields[-1][0])
             if col in by_column:
-                if key in {4,5,6,'item_count'}:
+                entry=by_column[col]['entry']
+                totals=entry['schema']=='receipt-review-b1'or entry.get('kind')in {'legacy_manual','pdf_accounting'}
+                if key in {6,'item_count'}or totals and key in {4,5}:
                     value=actual.get('userEnteredValue',{})
                     require(set(value)=={'formulaValue'}and type(value['formulaValue'])is str and value['formulaValue'].startswith('=')and len(value['formulaValue'])<=48000)
                     expected['userEnteredValue']=value
                 elif key in {'legend','section','layout'}:
                     index=next(i for i,(_,k)in enumerate(new_fields)if k==key)
                     expected['userEnteredValue']=literal(layout.to_column(by_column[col]['expanded'],by_column[col]['entry'])[index])
-                entry=by_column[col]['entry'];promoted=entry['schema']=='receipt-review-b1'and 40<len(entry['candidate_rows'])<=100
+                promoted=entry['schema']=='receipt-review-b1'and 40<len(entry['candidate_rows'])<=100
                 if promoted and type(key)is int and key in allowed_by_col[col]:expected=promoted_decoration(entry,key,expected)
                 elif row<388 and type(key)is int and key in allowed_by_col[col]and expected.get('dataValidation')==target40:
                     product=(key-9)//9 if 9<=key<81 else 8+(key-112)//9 if key>=112 else -1

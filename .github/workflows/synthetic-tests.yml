@@ -115,7 +115,7 @@ jobs:
       - name: Run isolated synthetic suite
         env:
           TEST_SELECTION: ${{ matrix.selection }}
-        run: python -m pytest -q -x --durations=25 --tb=short -k "$TEST_SELECTION"
+        run: python .github/scripts/run_synthetic_tests.py
       - name: Check final cache run selection without credentials
         run: node --test .github/scripts/verify-state-cache-runs.test.cjs
       - name: Check category checkbox submission without credentials

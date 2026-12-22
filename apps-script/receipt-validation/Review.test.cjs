@@ -6,7 +6,8 @@ const config={enabled:true,folder_id:'synthetic-folder-b',owner_email:'owner@syn
 const properties={...(input.properties_full_snapshot?{}:{RECEIPT_REVIEW_CONFIG_JSON:JSON.stringify(config),
   RECEIPT_REVIEW_REGISTER_ENABLED:'true'}),...input.properties};
 if(input.config && !input.properties_full_snapshot)properties.RECEIPT_REVIEW_CONFIG_JSON=JSON.stringify(config);
-const props={getProperty:k=>properties[k]??null,getProperties:()=>clone(properties),setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
+let propertyGets=0;
+const props={getProperty:k=>{propertyGets++;return properties[k]??null;},getProperties:()=>clone(properties),setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
 let locked=false,writes=0,gateGets=0,driveGets=0,captures=0,decorations=0,validationCount=0,restGets=0,spreadsheetReads=0;
 const diagnostics=[],traces=[],cache=new Map(),gridReads=[],gridResponseSizes=[],sleeps=[];
 const formulas=[],batches=[],hiddenColumns=[],clearedValidations=[],notes=[],checkboxes=[];
@@ -412,6 +413,13 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
     return {getResponseCode:()=>input.gate_status??200,getContentText:()=>JSON.stringify({name:'RECEIPT_VALIDATION_ENABLED',value:input.gate??'true'})};
   }}});
 for(const name of ['Columns.gs','Code.gs','Sheets.gs','Purposes.gs','Review.gs','ReviewSetup.gs','TaxCorrection.gs','PolicyRecheck.gs','Hosted.gs','ColumnPorts.gs','ColumnCutover.gs'])vm.runInContext(fs.readFileSync('apps-script/receipt-validation/'+name,'utf8'),ctx);
+if(input.capacity_fail_before_decoration) {
+  const real=ctx.receiptColumnDecorate_;
+  ctx.receiptColumnDecorate_=(...args)=>{
+    if(args[5]?.capacityOnly===true)throw Error('Synthetic interruption after initial structure');
+    return real(...args);
+  };
+}
 if(input.legacy_spreadsheet_reader) {
   // The PR205 reader, over the real REST writer and real command/comparison.
   const real=ctx.receiptReviewPorts_;
@@ -477,6 +485,7 @@ for(const command of input.commands || []) {
     else if(command.action==='review_batch')outputs.push(ctx.receiptReviewSendRequests_(command.requests,ctx.receiptReviewConfig_()));
     else if(command.action==='column_groups')outputs.push(ctx.receiptColumnGroups_(1,command.rows || [],!!command.create));
     else if(command.action==='column_cutover_target')outputs.push(ctx.receiptColumnCutoverTarget_(command.archive,JSON.parse(command.archive.source_json)));
+    else if(command.action==='column_property_get_count')outputs.push(propertyGets);
     else if(command.action==='capacity_initial_requests')outputs.push(ctx.receiptCapacityCompactInitial_(command.requests));
     else if(command.action==='capacity_prepare')outputs.push(ctx.receiptCapacityPrepare_(command.before,command.entries));
     else if(command.action==='capacity_styles')outputs.push(ctx.receiptCapacityStyleRequests_(1,command.columns || 3));

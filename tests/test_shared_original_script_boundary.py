@@ -12,7 +12,7 @@ from app.receipt_purpose_owner import NativePurposeServices,make_pdf_case
 from app.receipt_reimport_production import digest as manifest_digest
 from app.page_receipt_model import digest
 from app.drive_run_state import StateError
-from test_receipt_pdf_review import setup_pdf
+from test_receipt_pdf_review import setup_pdf,PDF_RAW
 from test_receipt_shared_sources import fixture,ACTOR,SA,OWNER
 from test_receipt_purpose_owner import register
 from test_receipt_hosted import restored
@@ -67,8 +67,23 @@ def owned_rig(monkeypatch,kind):
     return runtime,transport,ai,port,accounting,args,parent,service,entry,key,bindings
 
 
-def rig(monkeypatch,kind='pdf_metadata',item_count=None,classification='unknown'):
+def rig(monkeypatch,kind='pdf_metadata',item_count=None,classification='unknown',unsigned_prepared=False):
     runtime,transport,ai,port,accounting,args,parent,old,original,db,meta=setup_pdf(monkeypatch,kind,item_count=item_count,classification=classification)
+    if unsigned_prepared:
+        from app import receipt_item_review as native_items
+        from app.pdf_intake_runner import PageIntake
+        assert kind=='pdf_accounting'and classification=='normal'
+        key,record=next((k,r)for k,r in old.store.load()['pages'].items()if r['units']);uid=next(iter(record['units']))
+        unit=record['units'][uid];current=native_items.fields(unit['candidate']['record'])
+        current.update(action='記帳する',amount=item_count*100+50,memo='Preserved unsigned input')
+        current['items'][0].update(name='Corrected original product',amount=150,quantity=2)
+        frozen=native_items.snapshot(native_items.card(unit['candidate']['record'],categories=db.categories()),current)
+        denied=lambda *_:pytest.fail('no AI or issuer in input preparation')
+        runner=PageIntake(old.store,lambda _:PDF_RAW,db,SimpleNamespace(verify=denied),denied)
+        assert runner.prepare_manual(key,uid,frozen)['status']=='awaiting_authenticated_confirmation'
+        state=old.store.load();state['pages'][key]['units'][uid]['candidate']['ui_projected']=True
+        state['generation']+=1;old.store.save(state)
+        original=make_pdf_case(old,kind,uid)
     metadata=deepcopy(meta);metadata['owners']=[dict(emailAddress=OWNER)]
     metadata['permissions']=[dict(type='user',emailAddress=mail,role=role) for mail,role in ((OWNER,'owner'),(ACTOR,'writer'),(SA,'writer'))]
     native=runtime.owner.store;value=deepcopy(native.value);value['manifest']['owner_email']=ACTOR
@@ -114,8 +129,14 @@ def test_same_existing_registration_and_backend_validate_shared_source_without_b
 
 
 @pytest.mark.parametrize('change',['digest','native_pointer','missing_plan','metadata_owner','metadata_acl','metadata_version','metadata_hash'])
-def test_binding_or_original_drift_is_denied_before_native_intake_or_registration(monkeypatch,change):
-    runtime,transport,_,port,accounting,_,_,_,entry,db,meta,flags=rig(monkeypatch)
+@pytest.mark.parametrize('unsigned_prepared',[False,True])
+def test_binding_or_original_drift_is_denied_before_native_intake_or_registration(monkeypatch,change,unsigned_prepared):
+    runtime,transport,_,port,accounting,_,_,service,entry,db,meta,flags=rig(monkeypatch,
+        'pdf_accounting'if unsigned_prepared else'pdf_metadata',item_count=2 if unsigned_prepared else None,
+        classification='normal'if unsigned_prepared else'unknown',unsigned_prepared=unsigned_prepared)
+    if unsigned_prepared:
+        service.read_categories=db.categories
+        entry=make_pdf_case(service,'pdf_accounting',entry['native_ref']['key'])
     if change in {'digest','native_pointer'}:
         cfg=json.loads(port.state['properties']['RECEIPT_REVIEW_SHARED_SOURCES_JSON'])
         cfg['digest' if change=='digest' else 'native_file_id']='0'*64 if change=='digest' else 'different-native-file'
@@ -131,6 +152,28 @@ def test_binding_or_original_drift_is_denied_before_native_intake_or_registratio
     with pytest.raises((StateError,KeyError)):runtime.stage_native(entry)
     assert runtime.owner.store.value==before and port.calls.count('intake')==0
     assert not db.writes and accounting.calls==0
+
+
+@pytest.mark.parametrize('fault',['missing','key','unit_digest','page'])
+def test_prepared_presentation_cannot_rebind_a_different_native_predecessor(monkeypatch,fault):
+    from app.receipt_pdf_prepared_items import source_ref
+    runtime,_,_,_,accounting,_,_,service,old,db,_,_=rig(monkeypatch,'pdf_accounting',item_count=2,
+        classification='normal',unsigned_prepared=True)
+    service.read_categories=db.categories;entry=make_pdf_case(service,'pdf_accounting',old['native_ref']['key'])
+    observed=json.loads(entry['native_snapshot_json']);reference=deepcopy(entry['native_ref'])
+    assert source_ref(reference,observed)==old['native_ref']
+    before=deepcopy((runtime.owner.store.value,service.store.load(),db.data))
+    if fault=='missing':observed.pop('source_predecessor')
+    elif fault=='key':reference['key']='different-native-unit'
+    elif fault=='unit_digest':
+        observed['unit_digest']=observed['source_predecessor']['unit_digest']=observed['items_view']['unit_digest']='0'*64
+    else:
+        observed['page']['page_number']=observed['source_predecessor']['page']['page_number']=1
+    reference['snapshot_digest']=digest(observed)
+    with pytest.raises(StateError):
+        translated=source_ref(reference,observed)
+        service.shared_sources.verify(translated,observed['page']['source'])
+    assert (runtime.owner.store.value,service.store.load(),db.data)==before and not db.writes and accounting.calls==0
 
 
 def test_shared_source_owner_does_not_become_an_authorized_sheet_editor(monkeypatch):

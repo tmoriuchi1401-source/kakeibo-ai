@@ -11,8 +11,11 @@ NAME='Mask structured credentials before workflow output'
 
 
 def without_synthetic_runtime_delta(source):
-    # Two CI-only changes, reversed byte-for-byte to deployed main324. No test
+    # CI-only changes, reversed byte-for-byte to deployed main324. No test
     # selection, permissions, credentials, masks or production workflow changes.
+    command='python .github/scripts/run_synthetic_tests.py'
+    assert source.count(command)==1
+    source=source.replace(command,'python -m pytest -q -x --durations=25 --tb=short -k "$TEST_SELECTION"',1)
     assert hashlib.sha256(source.encode()).hexdigest()=='4142c44bd3dfb9b22e3cb84f50b0901b82f627bac39400bc4765a8b46f6aaacd'
     for after,before in [
         ('    timeout-minutes: 60\n','    timeout-minutes: 45\n'),

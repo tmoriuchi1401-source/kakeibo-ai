@@ -127,19 +127,28 @@ def test_only_verified_exact_original_grid_rollback_can_restore_original_on(monk
 
 
 @pytest.mark.parametrize('tamper',[False,True])
-def test_resume_reconstructs_same_uuid_refresh_predecessor_without_ignoring_other_request_changes(monkeypatch,tamper):
+@pytest.mark.parametrize('already100',[False,True])
+def test_resume_reconstructs_same_uuid_refresh_predecessor_without_ignoring_other_request_changes(monkeypatch,tamper,already100):
     from app import receipt_pdf_draft_refresh as refresh
     from test_receipt_pdf_draft_refresh import rig as pdf_rig
     native,record,args,flags,*_=rig(monkeypatch)
     service,entry,request,observation,_=pdf_rig(monkeypatch)
     plan=refresh.prepare(service,entry,request,observation,capacity=100)
     whole=deepcopy(native.value);whole['receipt_hosted_v1']['requests'][entry['request_id']]=request;native.save(whole)
+    if already100:
+        whole=deepcopy(native.value);key=pause.digest(record['capacity_configuration'])
+        whole.setdefault(capacity.HISTORY,{})[key]=dict(schema=capacity.SCHEMA,phase='complete',config=deepcopy(record['capacity_configuration']),
+            readback=dict(verified=True,postimage_digest='d'*64))
+        native.save(whole);record['completed_capacity_digest']=key
+        record['observations'].update(peer_sha256='b'*64,capacity_ui_sha256='d'*64,capacity_preimage_sha256='f'*64)
+        flags.update(capacity=100,peer='b'*64);args['observe']=lambda:deepcopy(record['observations'])
     record['before_native_sha256']=sha256(native.payload).hexdigest()
     setting.operate(native,record,**args)
     config=record['capacity_configuration'];key=pause.digest(config)
     selected=dict(record_digest=key,approval_reference='Synthetic same-UUID refresh',owner_quiescence_confirmed=True,receiver_lifecycle='pause_and_resume')
     batch=refresh.bundle([plan],config,selected,catalog_rows=[['header'],refresh.case_row(entry)],request_rows=[['header']],source_digest='d'*64)
-    whole=deepcopy(native.value);whole.setdefault(capacity.HISTORY,{})[key]=dict(schema=capacity.SCHEMA,phase='complete',config=deepcopy(config),
+    whole=deepcopy(native.value)
+    if not already100:whole.setdefault(capacity.HISTORY,{})[key]=dict(schema=capacity.SCHEMA,phase='complete',config=deepcopy(config),
         readback=dict(verified=True,postimage_digest='d'*64))
     whole[capacity.HISTORY][batch['digest']]=dict(schema=refresh.BATCH_SCHEMA,phase='complete',config=deepcopy(config),batch=batch,
         readback=dict(verified=True,catalog_digest=batch['catalog_digest'],requests_digest=batch['requests_digest'],postimage_digest='e'*64))
@@ -155,6 +164,65 @@ def test_resume_reconstructs_same_uuid_refresh_predecessor_without_ignoring_othe
     else:
         assert setting.operate(native,resume,**args)['financial_write_count']==0
         assert native.value['receipt_hosted_v1']['requests'][entry['request_id']]==plan['request']
+
+
+def current100(monkeypatch):
+    native,old,resume,args,flags,db,parent,ai,_=completed(monkeypatch)
+    setting.operate(native,resume,**args)
+    record=deepcopy(old);record.update(before_native_sha256=sha256(native.payload).hexdigest(),
+        completed_capacity_digest=pause.digest(old['capacity_configuration']))
+    record['observations'].update(peer_sha256='b'*64,capacity_ui_sha256='d'*64,capacity_preimage_sha256='f'*64)
+    args['observe']=lambda:deepcopy(record['observations'])
+    return native,record,args,flags,db,parent,ai
+
+
+def test_current100_noop_window_restores_exact_prior_on_and_preserves_completed_migration(monkeypatch):
+    native,record,args,flags,db,parent,ai=current100(monkeypatch)
+    before=deepcopy(native.value);history=deepcopy(before[capacity.HISTORY]);parent_before=deepcopy(parent.value)
+    assert setting.operate(native,record,**args)['financial_write_count']==0
+    paused=deepcopy(native.value);key=pause.digest(record)
+    assert paused[pause.KEY][key]['column_history_keys']==sorted(history)
+    assert pause.restored_preimage(paused,paused[pause.KEY][key])=='d'*64
+    resume=deepcopy(record);resume.update(before_native_sha256=sha256(native.payload).hexdigest(),financial_write_enabled=True,paused_record_digest=key)
+    args['observe']=lambda:deepcopy(resume['observations'])
+    assert setting.operate(native,resume,**args)['financial_write_count']==0
+    expected=deepcopy(before);expected[pause.KEY][key]=deepcopy(native.value[pause.KEY][key])
+    assert native.value==expected and native.value[capacity.HISTORY]==history and parent.value==parent_before
+    assert not db.calls and ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('fault',['missing','unfinished','unverified','rollback','wrong_config','physical40','not_prior_ON'])
+def test_current100_pause_requires_completed_migration_and_current100_receiver(monkeypatch,fault):
+    native,record,args,flags,db,parent,ai=current100(monkeypatch)
+    whole=deepcopy(native.value);key=record['completed_capacity_digest']
+    if fault=='missing':whole[capacity.HISTORY].pop(key)
+    elif fault=='unfinished':whole[capacity.HISTORY][key]['phase']='started'
+    elif fault=='unverified':whole[capacity.HISTORY][key]['readback']['verified']=False
+    elif fault=='rollback':whole[capacity.HISTORY][key]['restoration']={}
+    elif fault=='wrong_config':record['completed_capacity_digest']='0'*64
+    elif fault=='physical40':flags['capacity']=40
+    else:whole['receipt_hosted_v1']['financial_write_enabled']=False
+    if whole!=native.value:native.save(whole);record['before_native_sha256']=sha256(native.payload).hexdigest()
+    before=deepcopy(native.value);save=Mock(wraps=native.save);native.save=save
+    with pytest.raises(StateError):setting.operate(native,record,**args)
+    assert native.value==before and not save.call_count and not db.calls and ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('fault',['old_history','extra_history','extra_root','wrong_ui','downgrade'])
+def test_current100_resume_never_ignores_old_history_or_unrelated_changes(monkeypatch,fault):
+    native,record,args,flags,db,parent,ai=current100(monkeypatch)
+    setting.operate(native,record,**args);whole=deepcopy(native.value)
+    if fault=='old_history':whole[capacity.HISTORY][record['completed_capacity_digest']]['readback']['postimage_digest']='9'*64
+    elif fault=='extra_history':whole[capacity.HISTORY]['extra-new-record']={'phase':'complete'}
+    elif fault=='extra_root':whole['unexpected_prior_input_change']='preserve'
+    if whole!=native.value:native.save(whole)
+    resume=deepcopy(record);resume.update(before_native_sha256=sha256(native.payload).hexdigest(),financial_write_enabled=True,paused_record_digest=pause.digest(record))
+    if fault=='wrong_ui':resume['observations']['capacity_ui_sha256']='9'*64
+    if fault=='downgrade':resume.pop('completed_capacity_digest')
+    args['observe']=lambda:deepcopy(resume['observations']);before=deepcopy(native.value);save=Mock(wraps=native.save);native.save=save
+    with pytest.raises(StateError):setting.operate(native,resume,**args)
+    assert native.value==before and native.value['receipt_hosted_v1']['financial_write_enabled']is False
+    assert not save.call_count and not db.calls and ai.analyze_receipt.call_count==0
 
 
 def test_script_peer_projection_is_get_only_and_exact_for_the_one_layout_property():

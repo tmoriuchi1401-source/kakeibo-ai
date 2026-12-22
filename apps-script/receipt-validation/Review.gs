@@ -466,6 +466,19 @@ function receiptIdentityVerify_(record,read) {
      REVIEW_IDENTITY_PINS.has(key) && !same(REVIEW_IDENTITY_PINS.get(key),proof))throw Error('review_source_identity_changed');
   REVIEW_IDENTITY_PINS.set(key,proof);return proof;
 }
+function receiptPDFPreparedSourceReference_(e) {
+  const snapshot=JSON.parse(e.native_snapshot_json),view=snapshot.items_view;
+  if(view?.schema!=='native-pdf-unit-items-view-v3')return e.native_ref;
+  const old=snapshot.source_predecessor,same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),
+    core=['page_key','page','unit_id','unit_digest','items_view','items_hold'];
+  if(e.kind!=='pdf_accounting' || e.native_ref.namespace!=='pdf_registry' || e.native_ref.key!==snapshot.unit_id ||
+     !purposeKeys_(old,core) || ![core.concat(['source_predecessor']),core.concat(['source_predecessor','items_capacity'])].some(keys=>purposeKeys_(snapshot,keys)) ||
+     old.items_view!==null || old.items_hold!=='native_pdf_existing_confirmation_hold' || snapshot.items_hold!=='' ||
+     ['page_key','page','unit_id','unit_digest'].some(k=>!same(old[k],snapshot[k])) ||
+     ![40,100].includes(view.capacity) || (snapshot.items_capacity || 40)!==view.capacity ||
+     view.unit_id!==snapshot.unit_id || view.unit_digest!==snapshot.unit_digest)throw Error('review_shared_source_binding_changed');
+  return {...e.native_ref,snapshot_digest:receiptSheetsHash_(receiptCanonical_(old))};
+}
 function receiptReviewSharedSource_(e,c,observeOnly) {
   if(e?.schema!==PURPOSE_SCHEMA || !['medical','intake','pdf_structure','pdf_metadata','pdf_accounting'].includes(e.kind))return false;
   const observed=receiptReviewSharedPlan_(c);if(!observed)return false;
@@ -473,7 +486,8 @@ function receiptReviewSharedSource_(e,c,observeOnly) {
   const source=e.source,b=all(observed.plan).find(b=>b.metadata?.id===source?.source_id);
   if(!b)return false;
   const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b);
-  const snapshot=JSON.parse(e.native_snapshot_json),native=snapshot.source || snapshot.page?.source;
+  const snapshot=JSON.parse(e.native_snapshot_json),native=snapshot.source || snapshot.page?.source,
+    reference=receiptPDFPreparedSourceReference_(e);
   const verify=(current)=>{
     const binding=all(current.plan).find(b=>b.metadata?.id===source.source_id),request=current.root.receipt_hosted_v1.requests?.[e.request_id];
     const own=(current.plan.owned_bindings || []).some(x=>same(x,b));
@@ -490,7 +504,7 @@ function receiptReviewSharedSource_(e,c,observeOnly) {
       request.snapshot_digest===receiptSheetsHash_(receiptCanonical_(request.automatic.snapshot));
     if(automatic)receiptAutomaticSnapshotBinding_(request.automatic.snapshot,e);
     if(!binding || !same(binding,b) || !Array.isArray(binding.native_refs) || !binding.native_refs.some(r=>
-       r.namespace===e.native_ref.namespace && r.key===e.native_ref.key && r.snapshot_digest===e.native_ref.snapshot_digest &&
+       r.namespace===reference.namespace && r.key===reference.key && r.snapshot_digest===reference.snapshot_digest &&
        r.source_digest===receiptSheetsHash_(receiptCanonical_(native))) ||
        !request || request.schema!=='receipt-native-review-request-v1' || !(complete || automatic ||
          ['started','draft'].includes(request.state) && request.phase==='intake') ||

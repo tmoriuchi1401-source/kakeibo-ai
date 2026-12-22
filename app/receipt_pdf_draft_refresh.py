@@ -13,13 +13,28 @@ from .page_receipt_model import digest
 from . import receipt_review_layout as layout,receipt_review_purposes as purposes
 
 SCHEMA='receipt-pdf-held-draft-refresh-v1'
+PREPARED_SCHEMA='receipt-pdf-unsigned-prepared-refresh-v1'
 BATCH_SCHEMA='receipt-pdf-held-draft-refresh-batch-v1'
-TECHNICAL={'native_pdf_unit_item_capacity','native_pending_unknown_no_retry'}
+PREPARED_HOLD='native_pdf_existing_confirmation_hold'
+TECHNICAL={'native_pdf_unit_item_capacity','native_pending_unknown_no_retry',PREPARED_HOLD}
 SELECTION='review_column_refresh'
 
 
 def require(value):
     if not value:raise StateError('receipt_pdf_draft_refresh_changed')
+
+
+def preserved_row(old,new,before):
+    """Retain same-case common edits; item/fixed-field edits stop refresh."""
+    from .receipt_normal_candidate import default_row
+    require(type(before)is list and len(before)==layout.WIDTH)
+    baseline=default_row(old,layout.WIDTH);result=default_row(new,layout.WIDTH)
+    editable={7}|{purposes.COLUMNS[name]for name in purposes.KINDS['pdf_accounting'][3]}
+    require(all(value==baseline[i]for i,value in enumerate(before)if i not in editable|{4,5,6}))
+    for i in editable:
+        require(purposes.literal(before[i]))
+        if before[i]!=baseline[i]:result[i]=deepcopy(before[i])
+    return result
 
 
 def signature(value):
@@ -62,11 +77,13 @@ def validate(plan):
     try:
         require(type(plan)is dict and set(plan)=={'schema','before_entry','before_request','before_row','before_input_digest',
             'entry','request','row','registry_digest','registry_file_id','registry_payload_sha256','unit_digest','unit_snapshot_digest','capacity',
-            'posting_authority','financial_write_count','digest'}and plan['schema']==SCHEMA
+            'posting_authority','financial_write_count','digest'}and plan['schema']in {SCHEMA,PREPARED_SCHEMA}
             and plan['digest']==signature({k:v for k,v in plan.items()if k!='digest'})
             and plan['posting_authority']is False and type(plan['financial_write_count'])is int and plan['financial_write_count']==0
             and type(plan['capacity'])is int and plan['capacity']==layout.MAX_ITEMS)
         old,new=plan['before_entry'],plan['entry'];purposes.check_case(old);purposes.check_case(new)
+        prepared=plan['schema']==PREPARED_SCHEMA
+        require(prepared is (old['hold_reason']==PREPARED_HOLD))
         require(old['kind']==new['kind']=='pdf_accounting'and old['hold_reason']in TECHNICAL and not new['hold_reason']
             and all(old[k]==new[k]for k in ('schema','case_id','kind','purpose','source','original_url','display','request_id'))
             and new['source']is not None and new['source']['classification']in {'normal','unknown'}
@@ -80,6 +97,11 @@ def validate(plan):
         if old['hold_reason']=='native_pdf_unit_item_capacity':
             require(a.get('items_capacity',40)==40 and a['items_hold']==old['hold_reason']and a['items_view']is None
                 and len(b['items_view']['item_ids'])>40)
+        elif prepared:
+            require(a['items_hold']==PREPARED_HOLD and a['items_view']is None
+                and b['items_view']['schema']=='native-pdf-unit-items-view-v3'
+                and b['source_predecessor']=={k:a[k]for k in ('page_key','page','unit_id','unit_digest','items_view','items_hold')}
+                and all(re.fullmatch('[a-f0-9]{64}',b['items_view'].get(k,''))for k in ('prepared_snapshot_digest','prepared_plan_digest')))
         else:require(a['items_hold']==''and a['items_view']['item_ids']==b['items_view']['item_ids'])
         for entry,request in ((old,plan['before_request']),(new,plan['request'])):
             check_request(request,entry['request_id'])
@@ -89,10 +111,12 @@ def validate(plan):
                 and request['snapshot_digest']==entry['baseline_digest'])
         inputs=lambda row:[v for i,v in enumerate(row)if i not in {4,5,6}]
         require(type(plan['before_row'])is list and len(plan['before_row'])==layout.WIDTH
-            and inputs(plan['before_row'])==inputs(default_row(old,layout.WIDTH))
-            and plan['before_input_digest']==digest(inputs(plan['before_row']))and plan['row']==default_row(new,layout.WIDTH)
+            and (prepared or inputs(plan['before_row'])==inputs(default_row(old,layout.WIDTH)))
+            and plan['before_input_digest']==digest(inputs(plan['before_row']))
+            and (prepared or plan['row']==default_row(new,layout.WIDTH))
             and type(plan['registry_file_id'])is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',plan['registry_file_id'])
             and all(type(plan[k])is str and re.fullmatch('[a-f0-9]{64}',plan[k])for k in ('registry_digest','registry_payload_sha256','unit_digest','unit_snapshot_digest')))
+        if prepared:require(plan['row']==preserved_row(old,new,plan['before_row']))
     except (KeyError,ValueError,TypeError,AttributeError):raise StateError('receipt_pdf_draft_refresh_changed')from None
     return plan
 
@@ -155,13 +179,15 @@ def prepare(service,entry,request,observation,*,capacity):
     """Fresh native source evidence may repair a display hold, never item errors.
 
     Keep the predecessor entry/request/row in the plan so its eventual durable
-    owner can retain that full history before any effect. Every input must still
-    match the old generated default; an owner's edit or formula blocks refresh.
+    owner can retain that full history before any effect. Capacity refreshes
+    require untouched defaults. Unsigned preparation refreshes retain common
+    edits, while item/fixed edits and input formulas still block refresh.
     """
     from .receipt_pdf_review import PDFReviews
     from .receipt_purpose_owner import check_request,observe_pdf,make_pdf_case
     from .receipt_normal_candidate import default_row
     purposes.check_case(entry);check_request(request,entry['request_id'])
+    prepared=entry['hold_reason']==PREPARED_HOLD
     require(type(service)is PDFReviews and type(capacity)is int and capacity==layout.MAX_ITEMS
         and service.item_capacity==capacity and entry['kind']=='pdf_accounting'
         and entry['hold_reason']in TECHNICAL and entry['source']is not None
@@ -171,12 +197,15 @@ def prepare(service,entry,request,observation,*,capacity):
         and request['entry_digest']==digest(entry)and request['snapshot_digest']==entry['baseline_digest'])
     require(type(observation)is dict and set(observation)=={'entry','row','entry_digest','input_digest','untouched','formula_inputs','financial_write_count'}
         and observation['entry']==entry and observation['entry_digest']==digest(entry)
-        and observation['untouched']is True and type(observation['formula_inputs'])is int and observation['formula_inputs']==0
+        and type(observation['untouched'])is bool and (prepared or observation['untouched']is True)
+        and type(observation['formula_inputs'])is int and observation['formula_inputs']==0
         and type(observation['financial_write_count'])is int and observation['financial_write_count']==0
         and type(observation['row'])is list and len(observation['row'])==layout.WIDTH)
     inputs=lambda row:[value for i,value in enumerate(row)if i not in {4,5,6}]
     expected=default_row(entry,layout.WIDTH)
-    require(inputs(observation['row'])==inputs(expected)and observation['input_digest']==digest(inputs(expected)))
+    require((prepared or inputs(observation['row'])==inputs(expected))
+        and observation['input_digest']==digest(inputs(observation['row'])))
+    if prepared:preserved_row(entry,entry,observation['row'])
     uid=entry['native_ref']['key'];before=service.store.load()
     registry_file_id=getattr(service.store.io,'config',{}).get('file_id')
     require(type(registry_file_id)is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',registry_file_id))
@@ -185,7 +214,7 @@ def prepare(service,entry,request,observation,*,capacity):
     records=[r for r in before['pages'].values()if r['page']['source']['source_file_id']==entry['source']['source_id']]
     require(complete_pdf_privacy(entry['source'],records))
     units=[r['units'][uid]for r in before['pages'].values()if uid in r['units']]
-    require(len(units)==1 and not units[0]['candidate'].get('ui_projected')
+    require(len(units)==1 and (prepared or not units[0]['candidate'].get('ui_projected'))
         and not units[0]['candidate'].get('confirmation_journal'))
     old=json.loads(entry['native_snapshot_json']);old_capacity=old.get('items_capacity',layout.PRIOR_ITEMS)
     require(old_capacity in {layout.PRIOR_ITEMS,layout.MAX_ITEMS}
@@ -203,13 +232,17 @@ def prepare(service,entry,request,observation,*,capacity):
     if entry['hold_reason']=='native_pdf_unit_item_capacity':
         require(old_capacity==layout.PRIOR_ITEMS and old['items_hold']=='native_pdf_unit_item_capacity'
             and old['items_view']is None and layout.PRIOR_ITEMS<len(new['items_view']['item_ids'])<=capacity)
+    elif prepared:
+        require(old['items_hold']==PREPARED_HOLD and old['items_view']is None
+            and new['items_view']['schema']=='native-pdf-unit-items-view-v3')
     else:
         require(old['items_hold']=='')
     require(service.store.load()==before)
     successor=deepcopy(request);successor.update(native_ref=deepcopy(fresh['native_ref']),entry_digest=digest(fresh),snapshot_digest=fresh['baseline_digest'])
     check_request(successor,entry['request_id'])
-    result=dict(schema=SCHEMA,before_entry=deepcopy(entry),before_request=deepcopy(request),before_row=deepcopy(observation['row']),
-        before_input_digest=observation['input_digest'],entry=fresh,request=successor,row=default_row(fresh,layout.WIDTH),
+    result=dict(schema=PREPARED_SCHEMA if prepared else SCHEMA,before_entry=deepcopy(entry),before_request=deepcopy(request),before_row=deepcopy(observation['row']),
+        before_input_digest=observation['input_digest'],entry=fresh,request=successor,
+        row=preserved_row(entry,fresh,observation['row'])if prepared else default_row(fresh,layout.WIDTH),
         registry_digest=digest(before),registry_file_id=registry_file_id,registry_payload_sha256=registry_payload_sha256,
         unit_digest=old['unit_digest'],unit_snapshot_digest=signature(units[0]),capacity=capacity,
         posting_authority=False,financial_write_count=0)

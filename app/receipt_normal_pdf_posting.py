@@ -150,7 +150,8 @@ def source_fingerprint(runtime,entry):
         require(type(bound) is SharedSourceBindings and bound.stage_enabled is False
             and bound.native_file_id==runtime.owner.store.transport.binding.file_id)
         observed=json.loads(entry['native_snapshot_json'])
-        require(bound.verify(entry['native_ref'],observed['page']['source'])['source']==entry['source'])
+        from .receipt_pdf_prepared_items import source_ref
+        require(bound.verify(source_ref(entry['native_ref'],observed),observed['page']['source'])['source']==entry['source'])
         return bound.expected_digest
     require(service.source(json.loads(entry['native_snapshot_json'])['page']['source'],native_ref=entry['native_ref'])==entry['source'])
     runtime._fresh(entry['source'])

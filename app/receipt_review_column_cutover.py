@@ -429,12 +429,16 @@ def prepare_scan(env):
         require(not reconciliation)
         from .receipt_review_capacity_recovery import selection as recovery_selection
         from . import receipt_capacity_no_effect as capacity_no_effect
+        from . import receipt_capacity_completion
+        completing=receipt_capacity_completion.selection(env,config)
         closing=capacity_no_effect.selection(env,config)
         recovering=recovery_selection(env,config)
         restore=restoration_configuration(env,config)
         require(closing is None or not(refreshing or restore or recovering))
         require(recovering is None or not(refreshing or restore))
-        if closing:capacity_no_effect.preflight(native,config,closing)
+        require(completing is None or not(closing or refreshing or restore or recovering))
+        if completing:receipt_capacity_completion.preflight(native,config,completing)
+        elif closing:capacity_no_effect.preflight(native,config,closing)
         elif refreshing:refresh.preflight(native,config,refreshing)
         elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
@@ -492,11 +496,15 @@ def run_from_environment(settings,env,*,apply):
         require(not reconciliation)
         from .receipt_review_capacity_recovery import selection as recovery_selection
         from . import receipt_capacity_no_effect as capacity_no_effect
+        from . import receipt_capacity_completion
+        completing=receipt_capacity_completion.selection(env,config)
         closing=capacity_no_effect.selection(env,config)
         recovering=recovery_selection(env,config)
         require(closing is None or not(refreshing or restore or recovering))
         require(recovering is None or not(refreshing or restore))
-        if closing:capacity_no_effect.preflight(native,config,closing)
+        require(completing is None or not(closing or refreshing or restore or recovering))
+        if completing:receipt_capacity_completion.preflight(native,config,completing)
+        elif closing:capacity_no_effect.preflight(native,config,closing)
         elif refreshing:refresh.preflight(native,config,refreshing)
         elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
@@ -533,7 +541,7 @@ def run_from_environment(settings,env,*,apply):
         other_sheets=[s for s in book['sheets'] if s['properties']['title']!='確認']
         result=dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,
             review_auxiliary_sha256=digest(observer.catalog()['valueRanges'][2:]),review_book_properties=book.get('properties',{}))
-        if config['schema']==capacity.SCHEMA and (recovering is not None or closing is not None):
+        if config['schema']==capacity.SCHEMA and (recovering is not None or closing is not None or completing is not None):
             from .pdf_intake_production import open_ownership_registry
             result['registry_sha256']=digest(open_ownership_registry(env,settings).load())
         return result
@@ -556,6 +564,11 @@ def run_from_environment(settings,env,*,apply):
             value=observer.registration_status(entries[0]['request_id'])
             return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
         load_backup=lambda ref:capacity.backup.load(ref,owner=manifest['owner_email'],account=manifest['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID'])
+        if completing:
+            from .receipt_review_capacity_restore import current as capacity_restore_current
+            return receipt_capacity_completion.complete(native,config,completing,load_backup=load_backup,
+                capture=lambda:capacity_restore_current(observer,after=True),observe=observe,guard=authority.check,port=port,
+                verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply)
         if closing:
             def verify_preimage():
                 archive=load_backup(config['backup']);plan=capacity.capture(observer)
