@@ -347,6 +347,83 @@ function receiptCapacityBatches_(items,kind) {
   }
   if(batch.length)out.push(batch);return out;
 }
+/** One derived-only transaction, bounded by payload AND affected cells.
+ * Large repeatCell regions cost server time even when their JSON is small.
+ * The caller journals this exact new delta before sending; it never replays
+ * a previous unknown batch. No literals, notes, structure or IDs are accepted.
+ */
+function receiptCapacityDerivedBatch_(requests) {
+  if(!Array.isArray(requests) || requests.length>50000)throw Error('receipt_capacity_derived_batch');
+  const out=[],limit=4096,bytes=1048576;let count=0,size=2;
+  for(const request of requests) {
+    const b=request.repeatCell,r=b?.range;
+    if(!purposeKeys_(request,['repeatCell']) || !purposeKeys_(b,['range','cell','fields']) ||
+       !purposeKeys_(r,['sheetId','startRowIndex','endRowIndex','startColumnIndex','endColumnIndex']) ||
+       !Object.values(r).every(Number.isInteger) || r.sheetId<0 || r.startRowIndex<0 || r.endRowIndex>2000 ||
+       r.startRowIndex>=r.endRowIndex || r.startColumnIndex<1 || r.endColumnIndex>512 || r.startColumnIndex>=r.endColumnIndex ||
+       !['dataValidation','userEnteredFormat.backgroundColor,dataValidation'].includes(b.fields) ||
+       !b.cell || Object.keys(b.cell).some(k=>!['dataValidation','userEnteredFormat'].includes(k)) ||
+       b.cell.userEnteredFormat && Object.keys(b.cell.userEnteredFormat).some(k=>k!=='backgroundColor'))throw Error('receipt_capacity_derived_batch');
+    const width=r.endColumnIndex-r.startColumnIndex;
+    for(let start=r.startRowIndex;start<r.endRowIndex;) {
+      const rows=Math.min(r.endRowIndex-start,Math.floor((limit-count)/width));
+      if(!rows)return out;
+      const part={repeatCell:{...b,range:{...r,startRowIndex:start,endRowIndex:start+rows}}};
+      const length=Utilities.newBlob(JSON.stringify(part)).getBytes().length;
+      if(length+2>bytes)throw Error('receipt_capacity_derived_batch');
+      if(size+length+(out.length?1:0)>bytes)return out;
+      out.push(part);size+=length+(out.length>1?1:0);count+=rows*width;start+=rows;
+      if(count===limit)return out;
+    }
+  }
+  return out;
+}
+function receiptCapacityColorEqual_(actual,generated) {
+  if(!actual || !generated)return receiptCanonical_(actual??null)===receiptCanonical_(generated??null);
+  // Sheets returns generated RGB channels quantized to 8 bits. This tolerance
+  // applies ONLY to cosmetic generated background channels, never money/input.
+  return Object.keys(actual).every(k=>['red','green','blue','alpha'].includes(k)) &&
+    Object.keys(generated).every(k=>['red','green','blue','alpha'].includes(k)) &&
+    ['red','green','blue'].every(k=>Math.abs((actual[k]??0)-(generated[k]??0))<1/255+1e-7) &&
+    (actual.alpha??1)===(generated.alpha??1);
+}
+function receiptCapacityDerivedNext_(plan,fresh,archive,ss,ports) {
+  const shared=receiptCapacityRows_(plan,plan.before,archive.request_rows),m=REVIEW_COLUMN_LAYOUT;
+  for(const item of plan.cases)receiptColumnDecorate_(ss,0,item.entry,ports,false,shared);
+  const pending=shared.decorationRequests.filter(request=>{
+    const b=request.updateCells,r=b.range,wanted=b.rows[0].values[0],actual=fresh.before.cells[r.startRowIndex][r.startColumnIndex];
+    if(receiptCanonical_(actual.dataValidation??null)!==receiptCanonical_(wanted.dataValidation??null))return true;
+    return b.fields!=='dataValidation' && !receiptCapacityColorEqual_(actual.userEnteredFormat?.backgroundColor,wanted.userEnteredFormat?.backgroundColor);
+  });
+  const decoration=receiptCapacityDerivedBatch_(receiptCapacityDecorationRequests_(pending,true));
+  if(decoration.length)return receiptCapacityDerivedProposal_('decoration',decoration);
+  const formulas=[];let size=2;
+  for(const [i,item]of plan.cases.entries()) {
+    const original=shared.formulaData[i],values=original.values.map((v,row)=>v[0]!==null &&
+      fresh.before.cells[row][item.column].userEnteredValue?.formulaValue!==v[0]?v:[null]);
+    if(!values.some(v=>v[0]!==null))continue;
+    const update={...original,values},length=Utilities.newBlob(JSON.stringify(update)).getBytes().length;
+    if(length+2>1048576)throw Error('receipt_capacity_derived_batch');
+    if(size+length+(formulas.length?1:0)>1048576)break;
+    formulas.push(update);size+=length+(formulas.length>1?1:0);
+  }
+  if(formulas.length)return receiptCapacityDerivedProposal_('formulas',formulas);
+  const description='KakeiboAI 確認: 固定項目・原本・計算結果の誤編集警告',rules=fresh.before.sheet_metadata.protectedRanges || [],managed=rules.filter(r=>r.description===description);
+  if(managed.length>1 || managed.some(r=>r.warningOnly!==true || !Number.isInteger(r.protectedRangeId) || r.protectedRangeId<=0 ||
+    receiptCanonical_(r.range)!==receiptCanonical_({sheetId:fresh.before.properties.sheetId})))throw Error('receipt_capacity_derived_warning');
+  if(managed.length) {
+    const mask=receiptColumnWarningMask_(fresh.before.properties.sheetId,shared.rows,plan.cases.map(i=>i.entry),archive.request_rows),rule=managed[0];
+    const normalize=values=>values.map(receiptCanonical_).sort();
+    if(receiptCanonical_(normalize(mask))!==receiptCanonical_(normalize(rule.unprotectedRanges || [])))return receiptCapacityDerivedProposal_('warning',[
+      {updateProtectedRange:{protectedRange:{protectedRangeId:rule.protectedRangeId,unprotectedRanges:mask},fields:'unprotectedRanges'}}]);
+  }
+  return receiptCapacityDerivedProposal_('done',[]);
+}
+function receiptCapacityDerivedProposal_(kind,payload) {
+  const cells=kind==='decoration'?payload.reduce((n,x)=>n+(x.repeatCell.range.endRowIndex-x.repeatCell.range.startRowIndex)*
+    (x.repeatCell.range.endColumnIndex-x.repeatCell.range.startColumnIndex),0):kind==='formulas'?payload.reduce((n,x)=>n+x.values.filter(v=>v[0]!==null).length,0):0;
+  return {kind,payload,cells,digest:receiptCapacitySnapshotDigest_({kind,payload,cells})};
+}
 function receiptCapacityRows_(plan,before,requests) {
   const rows=Array.from({length:before.properties.gridProperties.columnCount-1},()=>Array(REVIEW_COLUMN_LAYOUT.width).fill(''));
   rows.columnBindings=new Map();rows.columnCells=new Map();
@@ -368,21 +445,55 @@ function receiptCapacityVerifyInputs_(ss,ports,plan) {
     receiptCanonical_(inputs(rows[c.column-1] || []))!==receiptCanonical_(inputs(c.expanded))))throw Error('receipt_capacity_input_changed');
   return rows;
 }
+function receiptCapacityVerifyCapturedInputs_(before,plan) {
+  // The complete current CellData has ALREADY been read under this ScriptLock
+  // and its full writable digest checked. Reuse that same fresh observation;
+  // a second network reader is neither a newer ownership grant nor necessary.
+  const m=REVIEW_COLUMN_LAYOUT,cells=before.cells,g=before.properties.gridProperties;
+  const scalar=cell=>{
+    const value=cell.effectiveValue || cell.userEnteredValue || {},keys=Object.keys(value);
+    if(!keys.length)return '';
+    if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]))throw Error('receipt_capacity_captured_input');
+    return value[keys[0]];
+  };
+  if(cells.length!==g.rowCount || cells.some(row=>row.length!==g.columnCount) ||
+     receiptCanonical_(before.column_metadata)!==receiptCanonical_(plan.before.column_metadata) ||
+     m.fields.some(([label],row)=>scalar(cells[row][0])!==label) ||
+     cells.slice(m.fields.length).some(row=>row.some(cell=>scalar(cell)!=='')))throw Error('receipt_capacity_captured_input');
+  const cases=new Map(plan.cases.map(item=>[item.column,item]));
+  for(let col=1;col<g.columnCount;col++) {
+    const values=m.fields.map((_,row)=>scalar(cells[row][col])),item=cases.get(col);
+    if(!item){if(values.some(v=>v!==''))throw Error('receipt_capacity_captured_input');continue;}
+    const row=receiptColumnFrom_(values,item.entry,m),inputs=v=>v.filter((_,i)=>![4,5,6].includes(i));
+    if(receiptCanonical_(inputs(row))!==receiptCanonical_(inputs(item.expanded)))throw Error('receipt_capacity_captured_input');
+  }
+  return true;
+}
 function receiptCapacitySnapshotDigest_(value) {
+  // Serialize the SAME typed canonical bytes directly. Materializing a second
+  // object tree and recursively canonicalizing it triples large-grid memory.
+  // Immutable primitive memoization is local to THIS digest. Preserve -0 bits.
+  const strings=new Map(),numbers=new Map(),view=new DataView(new ArrayBuffer(8));
+  const quote=value=>{
+    if(strings.has(value))return strings.get(value);
+    const result=receiptCanonical_(value);if(strings.size<4096)strings.set(value,result);return result;
+  };
   const typed=v=>{
-    if(v===null)return ['null'];
-    if(typeof v==='boolean')return ['bool',v?'true':'false'];
-    if(typeof v==='string')return ['string',v];
+    if(v===null)return '["null"]';
+    if(typeof v==='boolean')return '["bool","'+(v?'true':'false')+'"]';
+    if(typeof v==='string')return '["string",'+quote(v)+']';
     if(typeof v==='number') {
       if(!Number.isFinite(v) || Number.isInteger(v) && !Number.isSafeInteger(v))throw Error('receipt_capacity_snapshot_number');
-      const view=new DataView(new ArrayBuffer(8));view.setFloat64(0,v,false);
-      return ['number',Array.from({length:8},(_,i)=>view.getUint8(i).toString(16).padStart(2,'0')).join('')];
+      const key=Object.is(v,-0)?'negative-zero':v;if(numbers.has(key))return numbers.get(key);
+      view.setFloat64(0,v,false);
+      const result='["number","'+Array.from({length:8},(_,i)=>view.getUint8(i).toString(16).padStart(2,'0')).join('')+'"]';
+      if(numbers.size<4096)numbers.set(key,result);return result;
     }
-    if(Array.isArray(v))return ['array',v.map(typed)];
+    if(Array.isArray(v))return '["array",['+v.map(typed).join(',')+']]';
     if(!v || typeof v!=='object')throw Error('receipt_capacity_snapshot_type');
-    return ['object',Object.keys(v).sort().map(k=>[k,typed(v[k])])];
+    return '["object",['+Object.keys(v).sort().map(k=>'['+quote(k)+','+typed(v[k])+']').join(',')+']]';
   };
-  return receiptSheetsHash_(receiptCanonical_(typed(value)));
+  return receiptSheetsHash_(typed(value));
 }
 function receiptCapacitySourceShape_(source) {
   const metadata={...source.sheet_metadata},compare=(a,b)=>{const x=receiptCanonical_(a),y=receiptCanonical_(b);return x<y?-1:x>y?1:0;};
@@ -660,6 +771,7 @@ function receiptReviewCapacityFinancialStatus() {
   });
 }
 function receiptCapacityCommand_(command,c,props) {
+  if(['capacity_plan_derived_step','capacity_apply_derived_step'].includes(command?.action))return receiptCapacityDerivedStep_(command,c,props);
   if(command?.action==='capacity_complete_derived')return receiptCapacityCompleteDerived_(command,c,props);
   if(typeof command?.action==='string' && command.action.startsWith('capacity_no_effect_'))return receiptCapacityNoEffectCommand_(command,c,props);
   if(typeof command?.action==='string' && command.action.startsWith('capacity_refresh_'))return receiptPDFDraftRefreshCommand_(command,c,props);
@@ -765,10 +877,17 @@ function receiptCapacityCommand_(command,c,props) {
     return {record_digest:command.record_digest,receiver_paused:true,financial_write_count:0};
   }
   if(after) {
+    if(operation.derived_steps) {
+      const record=receiptCapacityDerivedRecord_(operation,command.record_digest);
+      if(record.phase!=='running' || record.steps.some(s=>s.phase!=='verified') || record.readback?.verified!==true ||
+         receiptCanonical_(record.readback)!==receiptCanonical_(operation.readback) || record.current_source_digest!==operation.readback.postimage_digest)
+        throw Error('receipt_capacity_derived_step_readback');
+    }
     if(operation.readback?.verified!==true || !/^[a-f0-9]{64}$/.test(operation.readback.postimage_digest))throw Error('receipt_capacity_readback_missing');
     const read=receiptColumnGridBackup_(c,true),actual={...read.source};delete actual.spreadsheet_id;
     if(receiptCapacitySourceDigest_(actual)!==operation.readback.postimage_digest)throw Error('receipt_capacity_postimage_changed');
-    receiptCapacityVerifyInputs_(ss,ports,plan);
+    if(operation.derived_steps)receiptCapacityVerifyCapturedInputs_(read.before,plan);
+    else receiptCapacityVerifyInputs_(ss,ports,plan);
     if(resume) {
       receiptReviewRegistrationEnableCore_(true);receiptHostedStartCore_();
       return {record_digest:command.record_digest,receiver_resumed:true,financial_write_count:0};
@@ -800,7 +919,7 @@ function receiptCapacityCommand_(command,c,props) {
 /** New derived-only intent after a positively checked partial migration.
  * Never sends the old structural/value batch. The original journal survives.
  */
-function receiptCapacityCompleteDerived_(command,c,props) {
+function receiptCapacityDerivedContext_(command,c,props,stepping=false) {
   const fail=()=>{throw Error('receipt_capacity_derived_completion_changed');};
   if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
      !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
@@ -815,7 +934,7 @@ function receiptCapacityCompleteDerived_(command,c,props) {
   const root=receiptStorageDecodeRoot_(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],
     completion=operation?.completion,approval=completion?.approval,config=operation?.config,state=root.receipt_hosted_v1;
   if(root.manifest?.owner_email!==c.owner_email || operation?.schema!=='receipt-review-capacity-cutover-v1' || operation.phase!=='started' ||
-     !purposeKeys_(operation,['schema','phase','config','native_before_sha256','unrelated_before_sha256','cases','completion']) ||
+     !purposeKeys_(operation,['schema','phase','config','native_before_sha256','unrelated_before_sha256','cases','completion',...(stepping?['derived_steps']:[])]) ||
      !purposeKeys_(completion,['schema','phase','approval','before_operation','partial_readback','readback']) ||
      completion.schema!=='receipt-capacity-derived-completion-v1' || completion.phase!=='started' ||
      !purposeKeys_(approval,['schema','record_digest','operation_digest','before_native_sha256','before_source_digest','failed_run_id','approval_reference']) ||
@@ -830,11 +949,12 @@ function receiptCapacityCompleteDerived_(command,c,props) {
      state?.enabled!==true || state.financial_write_enabled!==false || state.stopped!==false ||
      !state.records || Array.isArray(state.records) || !state.requests || Array.isArray(state.requests) ||
      Object.values(state.requests).some(r=>r.state==='started' || r.posting && r.posting.phase!=='complete'))fail();
-  const original={...operation};delete original.completion;
+  const original={...operation};delete original.completion;delete original.derived_steps;
   if(receiptCanonical_(original)!==receiptCanonical_(completion.before_operation) ||
      receiptSheetsHash_(receiptCanonical_(original))!==approval.operation_digest ||
      receiptCanonical_(completion.readback)!=='{}' || completion.partial_readback?.inputs_verified!==true ||
      completion.partial_readback.schema!==completion.schema || completion.partial_readback.partial_source_digest!==approval.before_source_digest)fail();
+  const steps=stepping?receiptCapacityDerivedRecord_(operation,command.record_digest):null;
   const archive=receiptCapacityLoadBackup_(config.backup,c),plan=receiptCapacityArchivePlan_(archive,c.spreadsheet_id);
   if(config.source_digest!==archive.record.source_digest || config.catalog_digest!==archive.record.catalog_digest ||
      config.requests_digest!==archive.record.requests_digest || config.cases_digest!==receiptCapacityCasesDigest_(plan) || operation.cases!==plan.cases.length ||
@@ -843,14 +963,23 @@ function receiptCapacityCompleteDerived_(command,c,props) {
   const ss=SpreadsheetApp.openById(c.spreadsheet_id),ports=receiptReviewPorts_(c);
   if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
      receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) || receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))fail();
+  receiptHostedTrace_('column_cutover','derived_grid_start');
   const fresh=receiptColumnGridBackup_(c,true),source={...fresh.source};delete source.spreadsheet_id;
-  if(receiptCapacitySourceDigest_(source)!==approval.before_source_digest || fresh.before.properties.sheetId!==archive.source.properties.sheetId ||
+  receiptHostedTrace_('column_cutover','derived_grid_read');
+  if(receiptCapacitySourceDigest_(source)!==(steps?steps.current_source_digest:approval.before_source_digest) || fresh.before.properties.sheetId!==archive.source.properties.sheetId ||
      fresh.before.properties.gridProperties.rowCount!==archive.source.properties.gridProperties.rowCount+600 ||
      fresh.before.properties.gridProperties.columnCount!==archive.source.properties.gridProperties.columnCount)fail();
-  const rows=receiptColumnRead_(c,ss.getSheetByName('確認'),plan.cases.map(item=>item.entry)),inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
-  if(rows.filter(row=>row[0]).length!==plan.cases.length || plan.cases.some(item=>
-     receiptCanonical_(inputs(rows[item.column-1] || []))!==receiptCanonical_(inputs(item.expanded))))fail();
-  const shared=receiptCapacityRows_(plan,plan.before,archive.request_rows);
+  receiptHostedTrace_('column_cutover','derived_source_verified');
+  if(stepping)receiptCapacityVerifyCapturedInputs_(fresh.before,plan);
+  else {
+    const rows=receiptColumnRead_(c,ss.getSheetByName('確認'),plan.cases.map(item=>item.entry)),inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
+    if(rows.filter(row=>row[0]).length!==plan.cases.length || plan.cases.some(item=>
+       receiptCanonical_(inputs(rows[item.column-1] || []))!==receiptCanonical_(inputs(item.expanded))))fail();
+  }
+  return {root,operation,steps,archive,plan,ss,ports,fresh};
+}
+function receiptCapacityCompleteDerived_(command,c,props) {
+  const {archive,plan,ss,ports}=receiptCapacityDerivedContext_(command,c,props),shared=receiptCapacityRows_(plan,plan.before,archive.request_rows);
   for(const item of plan.cases)receiptColumnDecorate_(ss,0,item.entry,ports,false,shared);
   const promoted=plan.cases.some(item=>item.entry.schema==='receipt-review-b1' && item.entry.candidate_rows.length>40 && item.entry.candidate_rows.length<=100);
   if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) || props.getProperty(REVIEW_STOP)!=='capacity:'+command.record_digest ||
@@ -860,6 +989,139 @@ function receiptCapacityCompleteDerived_(command,c,props) {
   const verified=receiptCapacityVerifyInputs_(ss,ports,plan);
   if(receiptColumnUpdateWarning_(ss,ports,verified)==='unconfirmed')throw Error('receipt_capacity_warning_unknown');
   return {record_digest:command.record_digest,cases:plan.cases.length,financial_write_count:0};
+}
+function receiptCapacityDerivedRecord_(operation,key) {
+  const fail=()=>{throw Error('receipt_capacity_derived_step_binding');},record=operation.derived_steps,a=record?.approval,
+    before={...operation};delete before.derived_steps;delete before.readback;before.phase='started';
+  const fields=['schema','phase','approval','before_operation','current_source_digest','steps','readback','resumptions'];
+  if(!(purposeKeys_(record,fields) || purposeKeys_(record,[...fields,'values'])) ||
+     record.schema!=='receipt-capacity-derived-steps-v1' || !['running','complete'].includes(record.phase) ||
+     !purposeKeys_(a,['schema','record_digest','operation_digest','before_native_sha256','before_source_digest','failed_run_id','approval_reference']) ||
+     a.schema!==record.schema || a.record_digest!==key || !/^[1-9][0-9]{0,19}$/.test(a.failed_run_id) ||
+     typeof a.approval_reference!=='string' || !a.approval_reference || a.approval_reference.length>1000 ||
+     !['operation_digest','before_native_sha256','before_source_digest'].every(k=>typeof a[k]==='string' && /^[a-f0-9]{64}$/.test(a[k])) ||
+     receiptCanonical_(record.before_operation)!==receiptCanonical_(before) || receiptSheetsHash_(receiptCanonical_(before))!==a.operation_digest ||
+     !Array.isArray(record.steps) || record.steps.length>64 || !Array.isArray(record.resumptions) || record.resumptions.length>64)fail();
+  const values=Object.hasOwn(record,'values')?record.values:{},used=new Set();
+  for(const step of record.steps)for(const key of ['proposal','preimage'])
+    for(const reference of receiptCapacityDerivedReferences_(receiptCapacityDerivedUnpack_(step?.[key],null,true)))used.add(reference);
+  if(!values || typeof values!=='object' || Array.isArray(values) || receiptCanonical_(Object.keys(values).sort())!==receiptCanonical_([...used].sort()))fail();
+  const cache=new Map();for(const key of used)receiptCapacityDerivedValue_(values,key,cache);
+  let current=a.before_source_digest;
+  record.steps.forEach((step,index)=>{
+    const p=receiptCapacityDerivedUnpack_(step?.proposal,values);
+    const inverse=receiptCapacityDerivedUnpack_(step?.preimage,values);
+    if(!receiptCapacityDerivedPreimage_(inverse) ||
+       !purposeKeys_(step,['phase','before_source_digest','proposal','after_source_digest','preimage']) || step.before_source_digest!==current ||
+       !['started','verified'].includes(step.phase) || step.phase==='started' && (record.phase!=='running' || index!==record.steps.length-1) ||
+       !purposeKeys_(p,['kind','payload','cells','digest']) || !['decoration','formulas','warning'].includes(p.kind) ||
+       !Array.isArray(p.payload) || !Number.isInteger(p.cells) || p.cells<0 || p.cells>4096 ||
+       receiptCapacitySnapshotDigest_({kind:p.kind,payload:p.payload,cells:p.cells})!==p.digest)fail();
+    if(step.phase==='verified') {
+      if(typeof step.after_source_digest!=='string' || !/^[a-f0-9]{64}$/.test(step.after_source_digest))fail();current=step.after_source_digest;
+    } else if(step.after_source_digest!=='')fail();
+  });
+  if(current!==record.current_source_digest)fail();
+  for(const [index,proof]of record.resumptions.entries()) {
+    const a=proof?.approval;
+    if(!purposeKeys_(proof,['approval','effect','step','after_source_digest','phase']) || !['no_effect','delivered','read_only'].includes(proof.effect) ||
+       !['started','verified','restart_started'].includes(proof.phase) ||
+       !Number.isInteger(proof.step) || proof.step<0 || proof.step>record.steps.length ||
+       !purposeKeys_(a,['schema','record_digest','operation_digest','before_native_sha256','before_source_digest','failed_run_id','approval_reference']) ||
+       a.schema!=='receipt-capacity-derived-steps-reconcile-v1' || a.record_digest!==key || !/^[1-9][0-9]{0,19}$/.test(a.failed_run_id) ||
+       typeof a.approval_reference!=='string' || !a.approval_reference || a.approval_reference.length>1000 ||
+       !['operation_digest','before_native_sha256','before_source_digest'].every(k=>typeof a[k]==='string' && /^[a-f0-9]{64}$/.test(a[k])) ||
+       a.before_source_digest!==proof.after_source_digest || proof.effect!=='read_only' &&
+       (proof.step===0 || record.steps[proof.step-1].phase!=='verified' || record.steps[proof.step-1].after_source_digest!==proof.after_source_digest))fail();
+    const checkpoint=JSON.parse(JSON.stringify(operation)),prior=checkpoint.derived_steps;checkpoint.phase=proof.phase;
+    prior.phase='running';prior.steps=prior.steps.slice(0,proof.step);prior.resumptions=prior.resumptions.slice(0,index);
+    if(Object.hasOwn(prior,'values')) {
+      const keep=new Set();for(const step of prior.steps)for(const key of ['proposal','preimage'])
+        for(const ref of receiptCapacityDerivedReferences_(receiptCapacityDerivedUnpack_(step[key],null,true)))keep.add(ref);
+      prior.values=Object.fromEntries([...keep].sort().map(key=>[key,values[key]]));
+    }
+    if(proof.effect!=='read_only')Object.assign(prior.steps.at(-1),{phase:'started',after_source_digest:''});
+    const last=prior.steps.at(-1);prior.current_source_digest=last?(last.phase==='verified'?last.after_source_digest:last.before_source_digest):record.approval.before_source_digest;
+    if(proof.phase==='started'){delete checkpoint.readback;prior.readback={};}
+    if(receiptSheetsHash_(receiptCanonical_(checkpoint))!==a.operation_digest)fail();
+  }
+  return record;
+}
+function receiptCapacityDerivedStep_(command,c,props) {
+  const apply=command.action==='capacity_apply_derived_step',context=receiptCapacityDerivedContext_(command,c,props,true),record=context.steps,last=record.steps.at(-1);
+  if(record.phase!=='running' || (apply?last?.phase!=='started':last && last.phase!=='verified'))throw Error('receipt_capacity_derived_step_unknown_no_retry');
+  receiptHostedTrace_('column_cutover','derived_plan_start');
+  const proposal=receiptCapacityDerivedNext_(context.plan,context.fresh,context.archive,context.ss,context.ports);
+  receiptHostedTrace_('column_cutover','derived_plan_returned');
+  if(!apply)return proposal;
+  if(receiptCanonical_(proposal)!==receiptCanonical_(receiptCapacityDerivedUnpack_(last.proposal,record.values || {})) || proposal.kind==='done' ||
+     receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) || props.getProperty(REVIEW_STOP)!=='capacity:'+command.record_digest ||
+     ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)))throw Error('receipt_capacity_derived_step_changed');
+  receiptHostedTrace_('column_cutover','derived_step_send');
+  if(proposal.kind==='formulas')receiptColumnFilteredWrite_(c,proposal.payload,'USER_ENTERED');
+  else receiptReviewSendRequests_(proposal.payload,c);
+  receiptHostedTrace_('column_cutover','derived_step_returned');
+  return {record_digest:command.record_digest,delta_digest:proposal.digest,financial_write_count:0};
+}
+function receiptCapacityDerivedUnpack_(packed,values=null,raw=false) {
+  const fail=()=>{throw Error('receipt_capacity_derived_proposal_changed');};
+  if(!(purposeKeys_(packed,['schema','length','sha256','archives']) || purposeKeys_(packed,['schema','length','sha256','typed_sha256','archives'])) || packed.schema!=='receipt-capacity-derived-proposal-v1' ||
+     !Number.isInteger(packed.length) || packed.length<=0 || packed.length>4000000 ||
+     typeof packed.sha256!=='string' || !/^[a-f0-9]{64}$/.test(packed.sha256) ||
+     !Array.isArray(packed.archives) || !packed.archives.length || packed.archives.length>20)fail();
+  const text=packed.archives.map(archive=>{
+    const value=receiptColumnArchiveUnpack_(archive);
+    if(!purposeKeys_(value,['derived_fragment']) || typeof value.derived_fragment!=='string' || !value.derived_fragment.length ||
+       value.derived_fragment.length>200000 || /[^\x00-\x7f]/.test(value.derived_fragment))fail();
+    return value.derived_fragment;
+  }).join('');
+  if(text.length!==packed.length || receiptSheetsHash_(text)!==packed.sha256)fail();
+  const value=JSON.parse(text);
+  if(packed.typed_sha256!==undefined?receiptCapacitySnapshotDigest_(value)!==packed.typed_sha256:receiptCanonical_(value)!==text)fail();
+  return values && !raw?receiptCapacityDerivedExpand_(value,values):value;
+}
+function receiptCapacityDerivedValue_(values,key,cache=new Map()) {
+  if(!values || Array.isArray(values) || typeof key!=='string' || !/^[a-f0-9]{64}$/.test(key) || !Object.hasOwn(values,key))throw Error('receipt_capacity_derived_value');
+  if(cache.has(key))return cache.get(key);
+  const packet=receiptCapacityDerivedUnpack_(values[key],null,true),value=packet?.derived_value;
+  if(!purposeKeys_(packet,['derived_value']) || !(typeof value==='string' && value.length>1000 ||
+     value && typeof value==='object' && !Array.isArray(value) && Object.hasOwn(value,'condition')) ||
+     receiptCapacitySnapshotDigest_(value)!==key)throw Error('receipt_capacity_derived_value');
+  cache.set(key,value);return value;
+}
+function receiptCapacityDerivedExpand_(value,values) {
+  const cache=new Map(),visit=v=>{
+    if(purposeKeys_(v,['derived_value_sha256']))return receiptCapacityDerivedValue_(values,v.derived_value_sha256,cache);
+    if(Array.isArray(v))return v.map(visit);
+    if(v && typeof v==='object')return Object.fromEntries(Object.entries(v).map(([key,item])=>[key,visit(item)]));
+    return v;
+  };
+  return visit(value);
+}
+function receiptCapacityDerivedReferences_(value) {
+  const keys=new Set(),visit=v=>{
+    if(purposeKeys_(v,['derived_value_sha256'])) {
+      if(typeof v.derived_value_sha256!=='string' || !/^[a-f0-9]{64}$/.test(v.derived_value_sha256))throw Error('receipt_capacity_derived_value');
+      keys.add(v.derived_value_sha256);
+    } else if(Array.isArray(v))v.forEach(visit);
+    else if(v && typeof v==='object')Object.values(v).forEach(visit);
+  };visit(value);return keys;
+}
+function receiptCapacityDerivedPreimage_(value) {
+  if(!Array.isArray(value?.templates))return false;
+  if(value.schema==='receipt-capacity-derived-preimage-v1')return purposeKeys_(value,['schema','templates','cells','warning']) && Array.isArray(value.cells) && value.cells.length<=4096;
+  if(value.schema!=='receipt-capacity-derived-preimage-v2' || !purposeKeys_(value,['schema','templates','ranges','cells_count','warning']) ||
+     !Array.isArray(value.ranges) || value.ranges.length>4096 || !Number.isInteger(value.cells_count) || value.cells_count<0 || value.cells_count>4096)return false;
+  let count=0;const seen=new Set();
+  for(const r of value.ranges) {
+    if(!Array.isArray(r) || r.length!==5 || !r.every(Number.isInteger) || r[0]<0 || r[0]>=r[1] || r[1]>2000 ||
+       r[2]<1 || r[2]>=r[3] || r[3]>512 || r[4]<0 || r[4]>=value.templates.length)return false;
+    count+=(r[1]-r[0])*(r[3]-r[2]);if(count>4096)return false;
+    for(let row=r[0];row<r[1];row++)for(let col=r[2];col<r[3];col++) {
+      const key=row+':'+col;if(seen.has(key))return false;seen.add(key);
+    }
+  }
+  return count===value.cells_count;
 }
 /** Positive no-effect closure only; never sends an old migration batch. */
 function receiptCapacityNoEffectCommand_(command,c,props) {
@@ -959,14 +1221,22 @@ function receiptColumnEntered_(cell) {
   return Object.fromEntries(REVIEW_COLUMN_CELL_FIELDS.filter(k=>Object.prototype.hasOwnProperty.call(cell,k)).map(k=>[k,cell[k]]));
 }
 function receiptColumnCellRuns_(cells,sheetId) {
-  const out=[],mask=REVIEW_COLUMN_CELL_FIELDS.join(',');
+  const out=[],mask=REVIEW_COLUMN_CELL_FIELDS.join(','),signatures=new Map();
+  const canonical=cell=>{
+    // Key by immutable complete JSON, never object identity or a stale sheet.
+    // Equal keys necessarily have equal old canonical signatures. Different
+    // property order only misses this optimization; no comparison is omitted.
+    const key=JSON.stringify(cell);if(signatures.has(key))return signatures.get(key);
+    const value=receiptCanonical_(cell);if(signatures.size<4096)signatures.set(key,value);return value;
+  };
   for(let col=0;col<cells[0].length;col++) {
-    let start=0,prior=receiptColumnEntered_(cells[0][col]);
+    let start=0,prior=receiptColumnEntered_(cells[0][col]),priorKey=canonical(prior);
     for(let row=1;row<=cells.length;row++) {
       const current=row<cells.length?receiptColumnEntered_(cells[row][col]):null;
-      if(receiptCanonical_(current)!==receiptCanonical_(prior)) {
+      const currentKey=canonical(current);
+      if(currentKey!==priorKey) {
         out.push({repeatCell:{range:{sheetId,startRowIndex:start,endRowIndex:row,startColumnIndex:col,endColumnIndex:col+1},cell:prior,fields:mask}});
-        start=row;prior=current;
+        start=row;prior=current;priorKey=currentKey;
       }
     }
   }

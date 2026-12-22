@@ -39,3 +39,7 @@ identity/metadata changes, a new preview without effects, actual Script repair
 without structural replay, receiver restart, restoration of previously enabled
 financial processing and no ledger/AI effects. Synthetic success is separate
 from the actual Google migration and iPhone acceptance.
+
+For a completion that itself exceeds one Script execution, use the separately
+bound [bounded missing-control lane](receipt-capacity-derived-steps.md). Its
+ordered intents retain this failed completion and never resend it.

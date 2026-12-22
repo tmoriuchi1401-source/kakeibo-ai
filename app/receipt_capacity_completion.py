@@ -115,7 +115,18 @@ def preflight(native,config,approval):
 def guard_history(root):
     """A derived completion never hides an in-flight migration or its preimage."""
     for key,operation in root.get(c.HISTORY,{}).items():
-        if type(operation)is not dict or 'completion'not in operation:continue
+        if type(operation)is not dict:continue
+        if 'restoration'in operation and ('completion'in operation or 'derived_steps'in operation):
+            restored=operation['restoration']
+            c.require(type(restored)is dict and restored.get('complete')is True and operation.get('phase')=='complete'
+                and restored.get('readback',{}).get('verified')is True and restored.get('approval',{}).get('record_digest')==key
+                and restored.get('postimage_digest')==operation.get('readback',{}).get('postimage_digest'))
+            operation={k:v for k,v in operation.items()if k!='restoration'}
+        if 'derived_steps'in operation:
+            from .receipt_capacity_derived_steps import guard_record
+            guard_record(operation,complete=True)
+            continue
+        if 'completion'not in operation:continue
         record=operation['completion'];config=operation.get('config')
         c.require(type(record)is dict and set(record)=={'schema','phase','approval','before_operation','partial_readback','readback'}
             and record['schema']==SCHEMA and record['phase']=='complete'and operation['phase']=='complete')

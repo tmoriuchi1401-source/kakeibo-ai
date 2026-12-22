@@ -52,6 +52,10 @@ function patchCellMasked(cell,patch,mask) {
     const last=path.at(-1);if(from && Object.hasOwn(from,last))target[last]=clone(from[last]);else delete target[last];
   }
   if(cell.dataValidation?.condition?.type==='BOOLEAN')delete cell.dataValidation.showCustomUi;
+  // Optional real-API representation observed after a generated background
+  // update: the RGB style alias follows that background. No other mask grows.
+  if(input.model_color_alias && mask.split(',').includes('userEnteredFormat.backgroundColor') && cell.userEnteredFormat?.backgroundColor)
+    cell.userEnteredFormat.backgroundColorStyle={rgbColor:clone(cell.userEnteredFormat.backgroundColor)};
   if(mask.split(',').some(k=>['textFormatRuns','chipRuns'].includes(k)) && cell.userEnteredFormat?.textFormat)
     delete cell.userEnteredFormat.textFormat.link;
   return cell;
@@ -420,6 +424,32 @@ if(input.capacity_fail_before_decoration) {
     return real(...args);
   };
 }
+if(input.capacity_derived_fail_after_batch) {
+  const real=ctx.receiptReviewSendRequests_;let sent=0;
+  ctx.receiptReviewSendRequests_=(requests,...args)=>{
+    const result=real(requests,...args);
+    if(requests.some(r=>r.repeatCell?.fields==='userEnteredFormat.backgroundColor,dataValidation') && ++sent===input.capacity_derived_fail_after_batch)
+      throw Error('Synthetic lost derived batch response');
+    return result;
+  };
+}
+if(input.capacity_derived_step_lost_response || input.capacity_derived_step_fail_before_write || input.capacity_derived_lifecycle_lost) {
+  const real=ctx.receiptCapacityDerivedStep_;
+  ctx.receiptCapacityDerivedStep_=(command,...args)=>{
+    if(input.capacity_derived_step_fail_before_write && command.action==='capacity_apply_derived_step')throw Error('Synthetic before derived step delivery');
+    const result=real(command,...args);
+    if(input.capacity_derived_step_lost_response && command.action==='capacity_apply_derived_step')throw Error('Synthetic lost derived step response');
+    return result;
+  };
+  if(input.capacity_derived_lifecycle_lost) {
+    const invoke=ctx.receiptCapacityCommand_;
+    ctx.receiptCapacityCommand_=(command,...args)=>{
+      const result=invoke(command,...args);
+      if(command.action===input.capacity_derived_lifecycle_lost)throw Error('Synthetic lost derived lifecycle reply');
+      return result;
+    };
+  }
+}
 if(input.legacy_spreadsheet_reader) {
   // The PR205 reader, over the real REST writer and real command/comparison.
   const real=ctx.receiptReviewPorts_;
@@ -520,12 +550,68 @@ for(const command of input.commands || []) {
       outputs.push({requests:plan.requests,cases:plan.cases,cases_digest:ctx.receiptCapacityCasesDigest_(plan)});
     }
     else if(command.action==='capacity_batches')outputs.push(ctx.receiptCapacityBatches_(command.items,command.kind));
+    else if(command.action==='capacity_derived_batch')outputs.push(ctx.receiptCapacityDerivedBatch_(command.requests));
+    else if(command.action==='capacity_color_equal')outputs.push(ctx.receiptCapacityColorEqual_(command.actual,command.generated));
+    else if(command.action==='capacity_derived_unpack')outputs.push(ctx.receiptCapacityDerivedUnpack_(command.value,command.values || null));
+    else if(command.action==='capacity_derived_unpack_digest')outputs.push(ctx.receiptCapacitySnapshotDigest_(ctx.receiptCapacityDerivedUnpack_(command.value,command.values || null)));
+    else if(command.action==='capacity_cell_runs')outputs.push(ctx.receiptColumnCellRuns_(command.cells,command.sheet_id));
+    else if(command.action==='capacity_derived_model') {
+      // Offline planner/model only: never fabricates a Root/authority response.
+      const c=ctx.receiptReviewConfig_(),archive=ctx.receiptCapacityLoadBackup_(command.reference,c),plan=ctx.receiptCapacityArchivePlan_(archive,c.spreadsheet_id),
+        ss=ctx.SpreadsheetApp.openById(c.spreadsheet_id),ports=ctx.receiptReviewPorts_(c),steps=[];
+      let done=false;
+      for(let i=0;i<64;i++) {
+        // The large workload model can read current mock-port CellData
+        // directly. Full RPC/freshness is tested separately by the lifecycle
+        // tests; the model always finishes with an independent full capture.
+        const fresh=input.model_reuse_capture?{before:{properties:{...input.column_sheet_properties,sheetId:sheetId('確認')},
+          cells:Array.from({length:currentGridRows},(_,r)=>Array.from({length:uiWidth()},(_,col)=>columnCells[(r+1)+':'+(col+1)] || {})),
+          sheet_metadata:{protectedRanges:clone(protections)}}}:ctx.receiptColumnGridBackup_(c,true);
+        const proposal=ctx.receiptCapacityDerivedNext_(plan,fresh,archive,ss,ports);
+        if(input.model_progress)process.stderr.write(JSON.stringify({step:i,kind:proposal.kind,cells:proposal.cells,bytes:Buffer.byteLength(JSON.stringify(proposal.payload))})+'\n');
+        if(proposal.kind==='done'){done=true;break;}
+        steps.push({kind:proposal.kind,cells:proposal.cells,bytes:Buffer.byteLength(JSON.stringify(proposal.payload)),
+          ...(input.model_capture_proposals?{proposal}: {})});
+        if(proposal.kind==='formulas')ctx.receiptColumnFilteredWrite_(c,proposal.payload,'USER_ENTERED');
+        else ctx.receiptReviewSendRequests_(proposal.payload,c);
+      }
+      if(!done)throw Error('Synthetic derived model did not finish');
+      outputs.push({model_only:true,steps});
+    }
     else if(command.action==='pdf_draft_refresh_plan')outputs.push(ctx.receiptPDFDraftRefreshPlan_(command.value));
     else if(command.action==='pdf_draft_refresh_bundle')outputs.push(ctx.receiptPDFDraftRefreshBundle_(command.value));
     else if(command.action==='pdf_draft_refresh_observe')outputs.push(ctx.receiptPDFDraftRefreshObserve_(command.entry,
       ctx.receiptReviewPorts_(ctx.receiptReviewConfig_()),ctx.receiptReviewConfig_()));
     else if(command.action==='capacity_financial_status')outputs.push(ctx.receiptReviewCapacityFinancialStatus());
     else if(command.action==='capacity_snapshot_digest')outputs.push(ctx.receiptCapacitySnapshotDigest_(command.value));
+    else if(command.action==='capacity_snapshot_reference') {
+      const typed=v=>{
+        if(v===null)return ['null'];if(typeof v==='boolean')return ['bool',v?'true':'false'];if(typeof v==='string')return ['string',v];
+        if(typeof v==='number') {
+          if(!Number.isFinite(v) || Number.isInteger(v) && !Number.isSafeInteger(v))throw Error('reference number');
+          const b=new DataView(new ArrayBuffer(8));b.setFloat64(0,v,false);
+          return ['number',Array.from({length:8},(_,i)=>b.getUint8(i).toString(16).padStart(2,'0')).join('')];
+        }
+        if(Array.isArray(v))return ['array',v.map(typed)];
+        return ['object',Object.keys(v).sort().map(k=>[k,typed(v[k])])];
+      };
+      outputs.push(ctx.receiptSheetsHash_(ctx.receiptCanonical_(typed(command.value))));
+    }
+    else if(command.action==='capacity_cell_runs_reference') {
+      const result=[],cells=command.cells;
+      for(let col=0;col<cells[0].length;col++) {
+        let start=0,prior=ctx.receiptColumnEntered_(cells[0][col]);
+        for(let row=1;row<=cells.length;row++) {
+          const current=row<cells.length?ctx.receiptColumnEntered_(cells[row][col]):null;
+          if(ctx.receiptCanonical_(current)!==ctx.receiptCanonical_(prior)) {
+            result.push({repeatCell:{range:{sheetId:command.sheet_id,startRowIndex:start,endRowIndex:row,startColumnIndex:col,endColumnIndex:col+1},
+              cell:prior,fields:'userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns'}});
+            start=row;prior=current;
+          }
+        }
+      }
+      outputs.push(result);
+    }
     else if(command.action==='capacity_source_digest')outputs.push(ctx.receiptCapacitySourceDigest_(command.value));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));
     else if(command.action==='column_cutover_backup')outputs.push(ctx.receiptColumnLegacyBackup_(ctx.receiptReviewConfig_()));
