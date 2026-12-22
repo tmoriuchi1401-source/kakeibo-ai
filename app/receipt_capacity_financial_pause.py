@@ -51,13 +51,18 @@ def restored_preimage(root,paused):
     value=deepcopy(root);config=paused['record']['capacity_configuration'];key=digest(config)
     history=value.get(c.HISTORY,{})
     operation=history.pop(key,None)
-    require(type(operation)is dict and operation.get('schema')==c.SCHEMA and operation.get('phase')=='complete'
-        and operation.get('config')==config and operation.get('readback',{}).get('verified')is True)
+    from .receipt_capacity_no_effect import resolved,HISTORY as NO_EFFECT
+    unchanged=resolved(root,key,operation)
+    if unchanged:
+        value[NO_EFFECT].pop(key)
+        if not value[NO_EFFECT]:value.pop(NO_EFFECT)
+    require(unchanged or (type(operation)is dict and operation.get('schema')==c.SCHEMA and operation.get('phase')=='complete'
+        and operation.get('config')==config and operation.get('readback',{}).get('verified')is True))
     rollback=operation.get('restoration')
     if rollback is not None:
         require(type(rollback)is dict and rollback.get('complete')is True and rollback.get('readback',{}).get('verified')is True
             and rollback.get('approval',{}).get('record_digest')==key)
-    expected=paused['record']['observations']['capacity_ui_sha256']if rollback is not None else operation['readback']['postimage_digest']
+    expected=paused['record']['observations']['capacity_ui_sha256']if rollback is not None or unchanged else operation['readback']['postimage_digest']
     pending=[];seen=set()
     for rid,record in list(history.items()):
         if record.get('schema')!=refresh.BATCH_SCHEMA or record.get('config')!=config:continue
@@ -69,7 +74,7 @@ def restored_preimage(root,paused):
             uid=plan['entry']['request_id'];require(uid not in seen and value['receipt_hosted_v1']['requests'].get(uid)==plan['request'])
             seen.add(uid);value['receipt_hosted_v1']['requests'][uid]=deepcopy(plan['before_request'])
         pending.append(record);history.pop(rid)
-    require(rollback is None or not pending)
+    require(not(rollback is not None or unchanged)or not pending)
     while pending:
         matches=[r for r in pending if r['batch']['before_source_digest']==expected]
         require(len(matches)==1);record=matches[0];pending.remove(record);expected=record['readback']['postimage_digest']
@@ -109,7 +114,7 @@ def preflight(native,record):
             and paused['record']['resume_peer_sha256']==record['resume_peer_sha256'])
         for key in record['observations'].keys()-{'ui_sha256','peer_sha256','capacity_ui_sha256','capacity_preimage_sha256'}:
             require(record['observations'][key]==paused['record']['observations'][key])
-        original_layout=native.value[c.HISTORY][digest(config)].get('restoration')is not None
+        original_layout=is_original_layout(native.value,config)
         require(restored_preimage(native.value,paused)==record['observations']['capacity_ui_sha256']
             and record['observations']['peer_sha256']==(paused['record']['observations']['peer_sha256']if original_layout else record['resume_peer_sha256']))
         history[record['paused_record_digest']]=dict(paused,phase='complete',restoration=dict(record_digest=digest(record),
@@ -123,7 +128,7 @@ def operate(native,record,*,intake_raw,guard,observe,port,apply):
     before=native.payload
     def inspect():
         status=port.status();registration=port.registration_status(record['registration_probe']);peers=port.capacity_financial_status()
-        original_layout=not record['financial_write_enabled']or native.value[c.HISTORY][digest(record['capacity_configuration'])].get('restoration')is not None
+        original_layout=not record['financial_write_enabled']or is_original_layout(native.value,record['capacity_configuration'])
         require(status.get('enabled')is True and status.get('stopped')is False and status.get('processing_count')==0
             and port.pending()==[]and registration['registration_enabled']is True
             and registration['backend_enabled']is True and registration['stopped']is False
@@ -135,3 +140,9 @@ def operate(native,record,*,intake_raw,guard,observe,port,apply):
         c.save(native,proposed);guard();inspect()
         require(native.value==proposed and native.transport.read()==native.payload and observe()==record['observations'])
     return dict(found=1,written=0,needs_review=0,financial_write_count=0)
+
+
+def is_original_layout(root,config):
+    from .receipt_capacity_no_effect import resolved
+    key=digest(config);operation=root[c.HISTORY][key]
+    return operation.get('restoration')is not None or resolved(root,key,operation)

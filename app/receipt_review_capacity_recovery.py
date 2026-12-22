@@ -85,6 +85,8 @@ def guard_history(root):
     require(type(history)is dict)
     for key,operation in history.items():
         if not isinstance(operation,dict)or 'recovery'not in operation:continue
+        from .receipt_capacity_no_effect import resolved
+        if resolved(root,key,operation):continue
         value=operation['recovery'];config=operation.get('config')
         require(operation.get('schema')==CAPACITY and type(value)is dict
             and set(value)=={'schema','phase','approval','before_operation','no_effect_readback'}

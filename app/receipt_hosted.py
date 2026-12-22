@@ -45,12 +45,16 @@ class ReceiptOwner:
         lookup(self.store.value,{})  # Validate every installed baseline, even before intake.
         from .receipt_review_column_reconciliation import resolved,HISTORY as reconciliation_history
         from .receipt_review_capacity_recovery import guard_history as capacity_recovery_history
+        from .receipt_capacity_no_effect import resolved as capacity_resolved,HISTORY as capacity_reconciliations
         capacity_recovery_history(self.store.value)
         cutovers=self.store.value.get('receipt_review_column_cutover_history',{})
-        if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not resolved(self.store.value,k,r) for k,r in cutovers.items()):
+        if type(cutovers) is not dict or any(type(r) is not dict or r.get('phase')!='complete' and not(resolved(self.store.value,k,r)or capacity_resolved(self.store.value,k,r)) for k,r in cutovers.items()):
             raise StateError('receipt_hosted_unknown_no_retry')
         reconciliations=self.store.value.get(reconciliation_history,{})
         if type(reconciliations) is not dict or any(not resolved(self.store.value,k,cutovers.get(k)) for k in reconciliations):
+            raise StateError('receipt_hosted_unknown_no_retry')
+        capacity_proofs=self.store.value.get(capacity_reconciliations,{})
+        if type(capacity_proofs)is not dict or any(not capacity_resolved(self.store.value,k,cutovers.get(k))for k in capacity_proofs):
             raise StateError('receipt_hosted_unknown_no_retry')
         value = self.store.value.get(KEY)
         fields={'schema', 'enabled', 'financial_write_enabled', 'records', 'requests', 'stopped'}

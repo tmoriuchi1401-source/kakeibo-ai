@@ -6,7 +6,15 @@ page. Retrying the run therefore reproduced old hard reread errors indefinitely.
 
 The existing Page registry now retains one bounded policy revision beside the
 immutable original Units. Only old, automatically normal, fully observed saved
-pages with `reread_item_structure_changed` qualify. New initial results record
+pages with `reread_item_structure_changed`, or the old producer's specific blank
+gross-total failure with no other hard error, qualify. The latter required the
+item amounts to equal the gross total before allowing prefill, so a legitimate
+external-tax receipt could remain blank even after arithmetic handling improved.
+It must have the exact `field_validation_failed` amount reason and a net/gross
+gap; an explicit amount disagreement is not reopened by this condition. The last
+saved total and an inferred tax rate never supply missing evidence. The existing
+fresh independent pair, normalization and every item/tax/discount/quantity gate
+must succeed. Old inputs, totals and errors stay unchanged. New initial results record
 their parser policy; genuine disagreement under the current policy does not
 trigger an endless new analysis loop. Historical unanswered initial calls and
 medical, payroll, privacy holds and native financial intents remain fenced.

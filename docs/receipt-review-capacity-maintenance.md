@@ -4,6 +4,15 @@ This is an evidence-bound maintenance operation, not receipt approval or a new
 financial path. It keeps the one-case-per-column review tab, original/item/case
 IDs, request UUIDs, owner inputs, notes and all catalog/request history.
 
+Routine column reads also request compact JSON for the metadata probe, header
+and complete controls/values ranges. With one hundred dropdowns per case, a
+cell-count bound alone can leave little response-size headroom. This preserves
+the existing fields, ranges, original/column identity and control comparisons;
+it adds no retry, omission or change to financial authority. Regression tests
+model a successful response truncated by a byte cap: compact forty- and
+hundred-slot reads retain all controls without mutation where pretty bodies
+would exceed that cap.
+
 The existing hosted production owner, shared workflow concurrency, review-only
 authority, native maintenance journal and ScriptLock are reused. A pinned private
 Drive backup holds the complete writable grid, dimension/object metadata and
@@ -161,3 +170,51 @@ This read-only subdivision never retries a mutation or clears delivery fences.
 Synthetic tests cover dense wide/hundred-slot tabs, preserved last cells and
 metadata, oversized/truncated responses, concurrent structural changes, HTTP
 rejection and the finite subdivision bound. Live Google acceptance is separate.
+
+### Closing an unchanged failed continuation
+
+A capacity apply or its continuation can fail after pausing the receiver. Neither its
+HTTP error nor its `started` journal permits replay. The explicitly selected
+`receipt-capacity-no-effect-v1` lane instead records a separate append-only
+reconciliation in the existing Root. It preserves the original failed operation
+and any entire failed continuation verbatim. It does not send a migration batch,
+restore a stale snapshot, replace a UUID, register a case or write accounting.
+
+The existing hosted metadata owner reconstructs the exact pre-pause Root in a
+comparison copy and verifies current financial/registry/source observations. It
+compares the complete writable tab, catalog and request history to the pinned
+backup twice before writing its reconciliation intent. Under the same existing
+ScriptLock, both finish and resume independently repeat the pinned backup and
+full-tab comparison. A different STOP, changed input, new request, corrupt backup,
+unrelated Root change or lost response blocks. Each mutation is sent once.
+An additional owner-only verify command performs those reads without changing
+any property and grants no recovery or posting authority.
+
+Only a completed typed reconciliation can resolve this maintenance fence. The
+failed journals remain `started` and immutable. A separate restoration of a
+previously ON financial setting may recognize this unchanged **40-slot** result,
+but must reconstruct the same original ON Root, compare the original peer
+properties and independently observe all protected state. It cannot claim a
+100-slot migration or restore ON for a previously OFF setting.
+
+The lane uses the existing Actions owner, common concurrency, Root, private
+backup and owner-only Script deployment. There is no new service or permission.
+Synthetic tests and retained-data replay are not live Google acceptance. The
+Google [503 troubleshooting guidance](https://developers.google.com/workspace/sheets/api/troubleshoot-api-errors)
+identifies both service unavailability and request/spreadsheet complexity as
+possible causes; an unchanged readback alone does not distinguish them.
+
+The initial insertion batch now joins disjoint literal-only column updates into
+fully covered rectangles. It preserves every targeted cell, including explicit
+empty clears, string/number/boolean distinctions, and all nonvalue requests and
+their order. Holes and nonvalue operations remain boundaries; formula, note,
+broader-mask, overlapping or oversized input is rejected. If compaction would
+increase the request count or encoded size, the original plan is retained.
+The same one-send atomic mutation, full preimage/postimage checks, 2 MB bound,
+native journal and STOP/UNKNOWN behavior remain in place.
+
+An offline replay of a retained complete plan reduced its initial batch from
+1,315 operations / 1,737,052 bytes to 438 operations / 1,414,791 bytes. All 95,917
+literal cells and every nonvalue request matched exactly. This is a planning
+measurement, not a proven 503 cause or a live migration success. It introduces
+no extra API call and does not authorize replay of the failed operation.
