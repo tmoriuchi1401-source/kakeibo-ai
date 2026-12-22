@@ -77,8 +77,12 @@ def check_plan(plan,archive,config):
         and not any(row[7]in {'検証中','記帳照合中','結果不明・照合待ち'}for row in plan['request_rows'][1:]))
 
 
-def preflight(native,config):
+def preflight(native,config,*,recovery=None):
     from .receipt_hosted import ReceiptOwner
+    if recovery is not None:
+        from .receipt_review_capacity_recovery import original
+        original(native,config,recovery)
+        return
     validate_configuration(config);ReceiptOwner(native).read()
     require(native.transport.binding.file_id==config['native_file_id'] and native.spreadsheet_id!=config['spreadsheet_id']
         and native.value['manifest']['owner_email']==config['backup']['owner_email']
@@ -250,30 +254,43 @@ def save(native,whole):
     native.save(whole)
 
 
-def cutover(native,config,*,load_backup,capture,observe,guard,port,verify,status,apply):
+def cutover(native,config,*,load_backup,capture,observe,guard,port,verify,status,apply,recovery=None):
     """One apply with existing pause/finish/resume. Never resend an unknown RPC.
 
     All callbacks except the existing native store and Script port are GET-only.
     `verify` must independently compare the same-tab result and all retained
     inputs/IDs/histories, not merely the visible totals or a migration marker.
     """
-    require(type(apply)is bool);preflight(native,config);guard()
+    require(type(apply)is bool);preflight(native,config,recovery=recovery);guard()
     archive=load_backup(config['backup']);plan=capture();check_plan(plan,archive,config)
     managed=config['receiver_lifecycle']=='pause_and_resume'
     require(status(managed,False))
     before=observe();guard();again=capture();check_plan(again,archive,config)
     require(cases_digest(again)==cases_digest(plan));guard()
+    key=digest(config)
+    if recovery is not None:
+        from . import receipt_review_capacity_recovery as recover
+        recover.observe(before,recovery)
+        for _ in range(2):
+            proof=port.cutover_columns('capacity_verify_no_effect',key,native.transport.binding.file_id,sha256(native.payload).hexdigest())
+            require(proof==dict(record_digest=key,no_effect_verified=True,cases=len(plan['cases']),financial_write_count=0))
+            require(status(True,False)and observe()==before);guard()
     counts=dict(found=len(plan['cases']),written=0,needs_review=len(plan['cases']),unchanged=0,failure=0)
     if not apply:return counts
-    key=digest(config);whole=deepcopy(native.value)
-    whole.setdefault(HISTORY,{})[key]=dict(schema=SCHEMA,phase='started',config=deepcopy(config),
-        native_before_sha256=sha256(native.payload).hexdigest(),unrelated_before_sha256=digest(before),cases=len(plan['cases']))
+    whole=deepcopy(native.value)
+    if recovery is None:
+        whole.setdefault(HISTORY,{})[key]=dict(schema=SCHEMA,phase='started',config=deepcopy(config),
+            native_before_sha256=sha256(native.payload).hexdigest(),unrelated_before_sha256=digest(before),cases=len(plan['cases']))
+    else:
+        original=recover.original(native,config,recovery)
+        whole[HISTORY][key]['recovery']=dict(schema=recover.SCHEMA,phase='started',approval=deepcopy(recovery),
+            before_operation=original,no_effect_readback=deepcopy(proof))
     save(native,whole);guard()
     def invoke(action,**expected):
         require(port.cutover_columns('capacity_'+action,key,native.transport.binding.file_id,sha256(native.payload).hexdigest())
             ==dict(record_digest=key,financial_write_count=0,**expected))
     if managed:
-        invoke('pause',receiver_paused=True);require(status(False,False));guard()
+        invoke('recovery_pause'if recovery is not None else'pause',receiver_paused=True);require(status(False,False));guard()
     invoke('apply',cases=len(plan['cases']));require(status(False,True));guard()
     require(observe()==before)
     proof=verify(plan,False,True);require(proof['verified']is True);guard()
@@ -283,5 +300,7 @@ def cutover(native,config,*,load_backup,capture,observe,guard,port,verify,status
         whole=deepcopy(native.value);whole[HISTORY][key]['phase']='restart_started';save(native,whole);guard()
         invoke('resume',receiver_resumed=True);require(status(True,False) and verify(plan,True,False)==proof);guard()
     require(observe()==before);guard()
-    whole=deepcopy(native.value);whole[HISTORY][key]['phase']='complete';save(native,whole);guard()
+    whole=deepcopy(native.value);whole[HISTORY][key]['phase']='complete'
+    if recovery is not None:whole[HISTORY][key]['recovery']['phase']='complete'
+    save(native,whole);guard()
     return counts

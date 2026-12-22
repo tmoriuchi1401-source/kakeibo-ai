@@ -121,3 +121,42 @@ def test_output_limit_rejects_a_decompression_bomb_before_json_parsing(monkeypat
     ref.update(compressed_bytes=len(packed),compressed_sha256=sha256(packed).hexdigest(),raw_bytes=100,raw_sha256=sha256(raw).hexdigest())
     monkeypatch.setattr(backup,'MAX_RAW',100)
     with pytest.raises(StateError):backup.decode(packed,ref)
+
+
+def test_large_complete_backup_decodes_under_bounded_heap_without_expanded_byte_array():
+    """A wide real tab can exceed thirty MiB while its gzip is quite small."""
+    from pathlib import Path
+    import subprocess
+    value=archive();source=value['source'];rows,columns=512,2
+    source['properties']['gridProperties'].update(rowCount=rows,columnCount=columns)
+    source['row_metadata']=[{}for _ in range(rows)]
+    source['column_metadata']=[{}for _ in range(columns)]
+    source['cells']=[dict(repeatCell=dict(range=dict(sheetId=source['properties']['sheetId'],
+        startRowIndex=row,endRowIndex=row+1,startColumnIndex=column,endColumnIndex=column+1),
+        cell=dict(note='Synthetic preserved note '+str(row)+'x'*32768),
+        fields='userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns'))
+        for column in range(columns)for row in range(rows)]
+    value['record']['source_digest']=digest(source)
+    packed,ref=encoded(value)
+    assert 32*1024*1024<ref['raw_bytes']<backup.MAX_RAW
+    payload=dict(commands=[dict(action='capacity_backup_summary',bytes=list(packed),reference=ref)])
+    result=subprocess.run(['node','--max-old-space-size=256','apps-script/receipt-validation/Review.test.cjs'],
+        cwd=Path(__file__).resolve().parents[1],input=json.dumps(payload).encode(),
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60)
+    assert result.returncode==0
+    reply=json.loads(result.stdout)
+    assert reply['errors']==[]and reply['writes']==0
+    assert reply['outputs']==[dict(record=value['record'],rows=rows,columns=columns,
+        catalog_rows=len(value['catalog_rows']),request_rows=len(value['request_rows']))]
+
+
+def test_non_ascii_archive_cannot_substitute_character_count_for_raw_byte_count():
+    from test_receipt_hosted_connection import script
+    value=archive();value['source']['cells'][0]['repeatCell']['cell']['note']='保全するメモ'
+    value['record']['source_digest']=digest(value['source'])
+    raw=json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+    packed=gzip.compress(raw,mtime=0);_,ref=encoded(value)
+    ref.update(raw_bytes=len(raw),raw_sha256=sha256(raw).hexdigest(),
+        compressed_bytes=len(packed),compressed_sha256=sha256(packed).hexdigest())
+    reply=script([dict(action='capacity_backup_decode',bytes=list(packed),reference=ref)])
+    assert reply['errors']and reply['writes']==0
