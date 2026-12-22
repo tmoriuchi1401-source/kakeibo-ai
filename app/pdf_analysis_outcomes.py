@@ -6,6 +6,7 @@ Historical exact reservations remain reconstructable and unchanged. New
 transient failures use a bounded latest-retry cursor, never financial authority.
 """
 from copy import deepcopy
+import re
 from .drive_run_state import StateError
 from .page_receipt_model import digest
 
@@ -14,13 +15,14 @@ RETRY_KEY='analysis_retry'
 MAX_ATTEMPTS=4 # retain the bounded history, including one revised-policy evaluation
 RETRY_DELAY=3600
 SEGMENTATION_POLICY_VERSION=3
+RESPONSE_SCHEMA_POLICY_VERSION=2
 SPATIAL_REJECTIONS={'item_outside_receipt','receipt_positions_changed'}
 CAUSES={'api_503','response_schema','segmentation_review'}
 REASONS={'separation_incomplete','mixed_page_kind','cross_page_continuation','receipt_count_changed',
     'item_positions_missing','item_outside_receipt','receipt_bbox_overlap','item_shared_between_receipts',
     'receipt_positions_changed','duplicate_receipt_result','item_ownership_changed','saved_segmentation_changed','posted_result_changed'}
 ERROR_TYPES={'missing','int_type','int_parsing','float_type','literal_error','string_type','list_type','bool_type',
-    'value_error','less_than_equal','greater_than_equal','too_long','too_short','extra_forbidden','finite_number','json_invalid','validation_error'}
+    'value_error','less_than_equal','greater_than_equal','too_long','too_short','string_too_long','string_too_short','extra_forbidden','finite_number','json_invalid','validation_error'}
 FIELDS={'receipts','receipt','bbox','item_boxes','left','top','right','bottom','date','total','merchant',
     'payment_method','items','name','quantity','amount','major_category','minor_category','note','confidence',
     'transaction_kind','separation_complete','mixed_page_kind_suspected','cross_page_continuation_suspected','field'}
@@ -46,6 +48,24 @@ def due(record,now):
         last=history[-1]if history else {}
         diagnostic=last.get('diagnostics',{})
         reasons=set(diagnostic.get('reason_codes',[]))
+        version=diagnostic.get('response_schema_policy_version',1)
+        # A returned rejection from the old adapter is different from an
+        # unanswered reservation. Preserve its complete history and allow one
+        # bounded evaluation by the current bounded, nullable-quantity adapter.
+        # New returned failures are tagged below, so they cannot loop here.
+        if last.get('cause')=='response_schema':
+            calls,responses=last.get('calls'),last.get('responses');provenance=last.get('provenance')
+            returned=(type(calls)is int and type(responses)is int and 1<=responses<=calls<=6)
+            historical=(calls is responses is None and type(provenance)is dict
+                and set(provenance)=={'run_id','sha','evidence_digest'}
+                and type(provenance['run_id'])is int and provenance['run_id']>0
+                and type(provenance['sha'])is str and re.fullmatch('[a-f0-9]{40}',provenance['sha'])
+                and type(provenance['evidence_digest'])is str and re.fullmatch('[a-f0-9]{64}',provenance['evidence_digest']))
+            return bool(not record['analysis']and not record['units']
+                and not record.get('analysis_checkpoint',{}).get('pending')
+                and 0<len(history)<MAX_ATTEMPTS and (returned or historical)
+                and type(version)is int and 1<=version<RESPONSE_SCHEMA_POLICY_VERSION
+                and now>=record.get(RETRY_KEY,{}).get('retry_after',0))
         # One new-policy evaluation of an explicitly returned spatial failure.
         # Missing evidence, completed Units and old unknown delivery stay held.
         return bool(not record['analysis']and not record['units']
@@ -107,6 +127,7 @@ def finish(record,report,now,*,provenance=None):
         responses=report.get('gemini_responses',0),provenance=provenance)
     reasons=report.get('reason_codes',[])
     details={}
+    if cause=='response_schema':details['response_schema_policy_version']=RESPONSE_SCHEMA_POLICY_VERSION
     if cause=='segmentation_review' and report.get('segmentation_policy_version')==SEGMENTATION_POLICY_VERSION:
         details['segmentation_policy_version']=SEGMENTATION_POLICY_VERSION
     if type(reasons)is list:details['reason_codes']=[r for r in reasons[:16]if type(r)is str and r in REASONS]
@@ -172,7 +193,10 @@ def validate(record):
                     or not re.fullmatch('[a-f0-9]{40}',p['sha'])or not re.fullmatch('[a-f0-9]{64}',p['evidence_digest'])):raise ValueError()
         if 'diagnostics'in e:
             d=e['diagnostics']
-            if type(d)is not dict or set(d)-{'reason_codes','schema_issues','segmentation_policy_version'}:raise ValueError()
+            if type(d)is not dict or set(d)-{'reason_codes','schema_issues','segmentation_policy_version','response_schema_policy_version'}:raise ValueError()
+            if 'response_schema_policy_version'in d and (e['cause']!='response_schema'
+                    or type(d['response_schema_policy_version'])is not int
+                    or not 1<=d['response_schema_policy_version']<=RESPONSE_SCHEMA_POLICY_VERSION):raise ValueError()
             if 'segmentation_policy_version'in d and (e['cause']!='segmentation_review'
                     or type(d['segmentation_policy_version'])is not int
                     or not 1<=d['segmentation_policy_version']<=SEGMENTATION_POLICY_VERSION):raise ValueError()
