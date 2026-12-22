@@ -311,15 +311,15 @@ def _unchanged_saved_hold(context,runner,key,uid,unit):
     if (unit['intent']is not None or unit['readback']is not None or unit['posting_authority']is not None
             or candidate.get('ui_projected')or candidate.get('posting')or candidate.get('confirmation_journal')):
         return None
-    from .receipt_item_review import evaluate,fields
     from .pdf_saved_analysis_revision import evaluate_unit
+    categories=runner.db.categories()
+    # One fresh Page snapshot, after category IO, binds both the Unit and its
+    # optional revision. The following evaluator is pure and can only defer;
+    # actual accounting always performs its independent current checks.
     record=context.store.load()['pages'][key]
     if record['units'][uid]!=unit:return None
-    validation=evaluate_unit(record,uid,runner.db.categories())
+    validation=evaluate_unit(record,uid,categories)
     if validation['status'] not in {'needs_review','needs_human_completion'}:return None
-    # Do not turn a planning observation into an effect or miss a new intent.
-    # A changed Unit falls through to the unchanged fresh financial safeguards.
-    if context.store.load()['pages'][key]['units'][uid]!=unit:return None
     return dict(status=validation['status'],write=0)
 
 
