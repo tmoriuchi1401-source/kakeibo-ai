@@ -141,3 +141,23 @@ deleted or silently treated as complete, and an uncertain continuation cannot be
 selected again. No permission, financial validator, UNKNOWN fence or writer limit
 is relaxed. Completion still requires independent exact postimage and unrelated
 state readback before restoring the previously ON financial setting.
+
+Full writable-grid reads also require a response-size boundary. A dense tab's
+49,000-cell response can be far larger than a values-only response; an actual
+owner-only verification reached JSON parsing failure around 51 million
+characters without changing any tab, property or accounting record. An independent
+complete GET of that same range returned valid JSON of about 56.8 MB. Apps Script
+[documents a 50 MB URL Fetch response limit](https://developers.google.com/apps-script/guides/services/quotas).
+That limit does not itself prove the exact cause of a malformed response.
+
+The same reader now requests compact JSON in at most 16,000-cell row ranges.
+A successful but oversized or malformed multi-row response is subdivided into
+two complete smaller reads. No response fragment is repaired or accepted. Each
+accepted range retains the full field mask and must match the same sheet and
+structure; the final full preimage/postimage comparison remains mandatory.
+A malformed single row, HTTP rejection or network failure stops. The operation
+has a finite 96-read budget and paces its read starts, preserving quota headroom.
+This read-only subdivision never retries a mutation or clears delivery fences.
+Synthetic tests cover dense wide/hundred-slot tabs, preserved last cells and
+metadata, oversized/truncated responses, concurrent structural changes, HTTP
+rejection and the finite subdivision bound. Live Google acceptance is separate.
