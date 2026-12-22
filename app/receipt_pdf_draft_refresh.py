@@ -33,12 +33,35 @@ def case_row(entry):
         json.dumps(entry,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False),digest(entry),entry['request_id']]
 
 
+def observation(before,entry):
+    """GET-only full REST input observation; not update or posting authority."""
+    from .receipt_review_column_migration import scalar,METADATA_KEY
+    from .receipt_normal_candidate import default_row
+    purposes.check_case(entry);fields=layout.fields();cells=before['cells']
+    require(len(cells)>=len(fields)and all(scalar(cells[r][0])==label for r,(label,_)in enumerate(fields)))
+    columns=[c for c,cell in enumerate(cells[0])if scalar(cell)==entry['case_id']]
+    require(len(columns)==1 and columns[0]>0);col=columns[0]
+    tags=[d for meta in before['column_metadata']for d in meta.get('developerMetadata',[])
+        if d.get('metadataKey')==METADATA_KEY and d.get('metadataValue')==entry['case_id']]
+    require(len(tags)==1 and tags[0].get('visibility')=='DOCUMENT'and tags[0].get('location')==dict(locationType='COLUMN',
+        dimensionRange=dict(sheetId=before['properties']['sheetId'],dimension='COLUMNS',startIndex=col,endIndex=col+1)))
+    values=[];formula_inputs=0
+    for r,(_,key)in enumerate(fields):
+        cell=cells[r][col];formula='formulaValue'in cell.get('userEnteredValue',{})
+        if formula and key not in {4,5,6,'item_count'}:formula_inputs+=1
+        values.append(''if formula and key in {4,5,6}and not cell.get('effectiveValue')else scalar(cell))
+    row=layout.from_column(values,entry);inputs=lambda row:[v for i,v in enumerate(row)if i not in {4,5,6}]
+    return dict(entry=deepcopy(entry),row=row,entry_digest=digest(entry),input_digest=digest(inputs(row)),
+        untouched=not formula_inputs and inputs(row)==inputs(default_row(entry,layout.WIDTH)),
+        formula_inputs=formula_inputs,financial_write_count=0)
+
+
 def validate(plan):
     from .receipt_purpose_owner import check_request
     from .receipt_normal_candidate import default_row
     try:
         require(type(plan)is dict and set(plan)=={'schema','before_entry','before_request','before_row','before_input_digest',
-            'entry','request','row','registry_digest','registry_file_id','registry_payload_sha256','unit_digest','capacity',
+            'entry','request','row','registry_digest','registry_file_id','registry_payload_sha256','unit_digest','unit_snapshot_digest','capacity',
             'posting_authority','financial_write_count','digest'}and plan['schema']==SCHEMA
             and plan['digest']==signature({k:v for k,v in plan.items()if k!='digest'})
             and plan['posting_authority']is False and type(plan['financial_write_count'])is int and plan['financial_write_count']==0
@@ -69,7 +92,7 @@ def validate(plan):
             and inputs(plan['before_row'])==inputs(default_row(old,layout.WIDTH))
             and plan['before_input_digest']==digest(inputs(plan['before_row']))and plan['row']==default_row(new,layout.WIDTH)
             and type(plan['registry_file_id'])is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',plan['registry_file_id'])
-            and all(type(plan[k])is str and re.fullmatch('[a-f0-9]{64}',plan[k])for k in ('registry_digest','registry_payload_sha256','unit_digest')))
+            and all(type(plan[k])is str and re.fullmatch('[a-f0-9]{64}',plan[k])for k in ('registry_digest','registry_payload_sha256','unit_digest','unit_snapshot_digest')))
     except (KeyError,ValueError,TypeError,AttributeError):raise StateError('receipt_pdf_draft_refresh_changed')from None
     return plan
 
@@ -104,8 +127,9 @@ def selection(env,config):
     value=info.get(SELECTION)if type(info)is dict else None
     if value is None:return None
     validate_configuration(config)
-    require(type(value)is dict and set(value)=={'record_digest','approval_reference','owner_quiescence_confirmed'}
+    require(type(value)is dict and set(value)=={'record_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle'}
         and value['record_digest']==digest(config)and value['owner_quiescence_confirmed']is True
+        and value['receiver_lifecycle']in {'already_off','pause_and_resume'}
         and type(value['approval_reference'])is str and 1<=len(value['approval_reference'])<=1000
         and not any(name in info for name in ('review_column_restore','review_column_reconciliation','review_draft_reconciliation')))
     return deepcopy(value)
@@ -187,7 +211,7 @@ def prepare(service,entry,request,observation,*,capacity):
     result=dict(schema=SCHEMA,before_entry=deepcopy(entry),before_request=deepcopy(request),before_row=deepcopy(observation['row']),
         before_input_digest=observation['input_digest'],entry=fresh,request=successor,row=default_row(fresh,layout.WIDTH),
         registry_digest=digest(before),registry_file_id=registry_file_id,registry_payload_sha256=registry_payload_sha256,
-        unit_digest=old['unit_digest'],capacity=capacity,
+        unit_digest=old['unit_digest'],unit_snapshot_digest=signature(units[0]),capacity=capacity,
         posting_authority=False,financial_write_count=0)
     result['digest']=signature(result);validate(result)
     require(len(json.dumps(result,ensure_ascii=True,separators=(',',':'),allow_nan=False))<=256*1024)

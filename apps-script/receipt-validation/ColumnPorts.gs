@@ -131,19 +131,21 @@ function receiptColumnTotals_(e) {
     total+='+'+'IF(AND('+empty.join(',')+'),('+legacy+')-('+oldSum+'),0)';
   }
   if(e.kind==='pdf_accounting') {
-    const first=receiptColumnOffset_(0),checks=[at(first+3)+'<>""',at(first+4)+'<>""'],count=[];
+    const first=receiptColumnOffset_(0),major=compact?'ma':at(first+3),minor=compact?'mi':at(first+4),
+      checks=[major+'<>""',minor+'<>""'],count=[];
     for(let i=0;i<m.max_items;i++) {
       const n=receiptColumnOffset_(i),a=at(n+2),blank=Array.from({length:8},(_,j)=>at(n+j)+'=""');
       count.push('IF('+at(n)+'<>"",1,0)');
       checks.push('OR(AND('+blank.join(',')+'),AND('+at(n)+'<>"",ISNUMBER('+a+'),MOD('+a+',1)=0,'+
         'OR(AND('+at(n+5)+'="商品",'+a+'>=0),AND('+at(n+5)+'="値引き",'+a+'<0)),'+
-        at(n+7)+'="採用",OR('+at(n+6)+'="",'+at(n+6)+'="指定なし"),'+at(n+3)+'='+at(first+3)+','+at(n+4)+'='+at(first+4)+'))');
+        at(n+7)+'="採用",OR('+at(n+6)+'="",'+at(n+6)+'="指定なし"),'+at(n+3)+'='+major+','+at(n+4)+'='+minor+'))');
     }
     checks.push('('+count.join('+')+')<'+m.max_items);
     total+='+'+receiptHostedPrintedTaxExtra_(n=>at(n-1),sumRef,checks,[at(1)+'="PDF明細"',at(98)+'="ACCOUNTING_POST"']);
   }
   const amount=e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())';
-  const bind=f=>compact?'=LET(v,INDEX($1:$'+m.fields.length+',0,COLUMN()),itemsum,'+sum+','+f.slice(1)+')':f;
+  const categoryBindings=compact && e.kind==='pdf_accounting'?',ma,'+at(receiptColumnOffset_(0)+3)+',mi,'+at(receiptColumnOffset_(0)+4):'';
+  const bind=f=>compact?'=LET(v,INDEX($1:$'+m.fields.length+',0,COLUMN()),itemsum,'+sum+categoryBindings+','+f.slice(1)+')':f;
   return [bind(total),bind('=IF('+amount+'="","",'+amount+'-'+at(4)+')')];
 }
 function receiptColumnResult_(e,tax,policy) {
@@ -480,6 +482,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   if(index<0)throw Error('review_layout_binding');
   const col=index+1,metadataId=rows.columnBindings.get(e.case_id),formulaValues=m.fields.map(()=>[null]);
   const capacity=shared?.capacityOnly===true;
+  const refreshing=shared?.refreshCaseIds?.has(e.case_id)===true;
   const promoted=capacity && e.schema==='receipt-review-b1' && e.candidate_rows.length>40 && e.candidate_rows.length<=100;
   const registered=shared?shared.registered.has(e.request_id):base.readRequests().slice(1).some(r=>r[0]===e.request_id),editable=receiptColumnEditable_(e,registered),requests=capacity?[]:[
     {updateDimensionProperties:{range:{sheetId:sheet.getSheetId(),dimension:'COLUMNS',startIndex:col,endIndex:col+1},properties:{hiddenByUser:false},fields:'hiddenByUser'}}];
@@ -490,7 +493,8 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     if(typeof key==='string' && ['section','layout'].includes(key) || typeof key==='string' && key.startsWith('heading:'))return;
     const product=Number.isInteger(logical)?logical>=9 && logical<81?Math.floor((logical-9)/9):logical>=m.prefix_width?m.legacy_items+Math.floor((logical-m.prefix_width)/9):-1:-1;
     const inserted=r>=388 && r<928 || r>=968 && r<1028;
-    const promotedField=promoted && !inserted && editable.has(logical);
+    if(refreshing && !editable.has(logical))return;
+    const promotedField=(promoted && !inserted || refreshing) && editable.has(logical);
     const oldTarget=capacity && !promotedField && r<388 && product>=0 && logical-receiptColumnOffset_(product)===6 && editable.has(logical);
     if(capacity && !inserted && !oldTarget && !promotedField)return;
     if(oldTarget) {
@@ -499,7 +503,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
       if(receiptCanonical_(observed || null)!==receiptCanonical_(previous))return; // Preserve an owner's custom validation.
     }
     let color=editable.has(logical)?product>=0 && product%2?{red:1,green:.94,blue:.83}:{red:1,green:.97,blue:.83}:key===6?{red:.86,green:.95,blue:.88}:key===4 || key===5?{red:.87,green:.94,blue:1}:{red:.94,green:.95,blue:.96};
-    const fields=oldTarget?'dataValidation':'userEnteredFormat.backgroundColor,dataValidation';
+    let fields=oldTarget?'dataValidation':'userEnteredFormat.backgroundColor,dataValidation';
     const value=oldTarget?{}:{userEnteredFormat:{backgroundColor:color}}; // Preserve all existing cell notes.
     // Keep the opaque ready/register UUID inside a checkbox even when an
     // over-capacity general case is grey. Capture still denies every request.
@@ -525,6 +529,19 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
       const priorTarget={condition:{type:'ONE_OF_LIST',values:['指定なし',...Array.from({length:40},(_,n)=>'商品'+(n+1))].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true};
       const generatedTarget=product>=0 && logical-receiptColumnOffset_(product)===6 && receiptCanonical_(existing || null)===receiptCanonical_(priorTarget);
       if(existing && !generatedTarget)value.dataValidation=existing; // Keep an owner's custom rule verbatim.
+    }
+    if(refreshing) {
+      const prior=rows.columnCells.get(r+':'+col)?.userEnteredFormat || {},grey={red:.94,green:.95,blue:.96},
+        generated=v=>v && Object.keys(v).every(k=>['red','green','blue','alpha'].includes(k)) &&
+          ['red','green','blue'].every(k=>Math.abs((v[k] || 0)-grey[k])<1e-6) && (v.alpha===undefined || v.alpha===1),
+        style=prior.backgroundColorStyle;
+      if((prior.backgroundColor && !generated(prior.backgroundColor)) ||
+         style && (!style.rgbColor || !generated(style.rgbColor))) {
+        delete value.userEnteredFormat;fields='dataValidation';
+      } else if(style) {
+        value.userEnteredFormat.backgroundColorStyle={rgbColor:color};
+        fields='userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle,dataValidation';
+      }
     }
     requests.push({updateCells:{range:cell(r),rows:[{values:[value]}],fields}});
   });

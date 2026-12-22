@@ -138,7 +138,8 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if(options.method!=='get' || options.followRedirects!==false)throw Error('forbidden metadata read');
         if(parsed.searchParams.get('alt')==='media') {
           if(!input.drive_bytes_by_id?.[sid])throw Error('source bytes forbidden in metadata-only fixture');
-          return {getResponseCode:()=>200,getContent:()=>input.drive_bytes_by_id[sid]};
+          return {getResponseCode:()=>200,getContent:()=>input.drive_bytes_by_id[sid],
+            getContentText:()=>Buffer.from(input.drive_bytes_by_id[sid]).toString('utf8')};
         }
         return {getResponseCode:()=>200,getContentText:()=>JSON.stringify(input.drive_metadata_by_id[sid])};
       }
@@ -491,6 +492,10 @@ for(const command of input.commands || []) {
       outputs.push({requests:plan.requests,cases:plan.cases,cases_digest:ctx.receiptCapacityCasesDigest_(plan)});
     }
     else if(command.action==='capacity_batches')outputs.push(ctx.receiptCapacityBatches_(command.items,command.kind));
+    else if(command.action==='pdf_draft_refresh_plan')outputs.push(ctx.receiptPDFDraftRefreshPlan_(command.value));
+    else if(command.action==='pdf_draft_refresh_bundle')outputs.push(ctx.receiptPDFDraftRefreshBundle_(command.value));
+    else if(command.action==='pdf_draft_refresh_observe')outputs.push(ctx.receiptPDFDraftRefreshObserve_(command.entry,
+      ctx.receiptReviewPorts_(ctx.receiptReviewConfig_()),ctx.receiptReviewConfig_()));
     else if(command.action==='capacity_snapshot_digest')outputs.push(ctx.receiptCapacitySnapshotDigest_(command.value));
     else if(command.action==='capacity_source_digest')outputs.push(ctx.receiptCapacitySourceDigest_(command.value));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));

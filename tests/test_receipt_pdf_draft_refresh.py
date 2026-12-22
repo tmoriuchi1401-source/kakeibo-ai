@@ -10,6 +10,20 @@ from app.drive_run_state import StateError
 from test_receipt_pdf_review import setup_pdf
 
 
+def test_hundred_slot_pdf_formulas_fit_the_existing_cell_limit(monkeypatch):
+    from test_receipt_column_layout import script
+    service,_,_,_,_=rig(monkeypatch,100)
+    uid=next(uid for record in service.store.load()['pages'].values()for uid in record['units'])
+    entry=make_pdf_case(service,'pdf_accounting',uid)
+    reply=script([dict(action='column_formulas',entry=entry)])
+    assert not reply['errors']
+    total,difference,status=reply['outputs'][0]
+    assert all(formula.startswith('=')and len(formula)<=layout.MAX_CELL_TEXT for formula in (total,difference,status))
+    assert total.count('=ma')==total.count('=mi')==100
+    assert ',ma,INDEX(v,'in total and ',mi,INDEX(v,'in total
+    assert total.count('ISNUMBER(')>=100 and total.count('MOD(')>=100
+
+
 def rig(monkeypatch,count=42,*,stale_unknown=False):
     _,_,_,_,_,_,_,service,_,db,_=setup_pdf(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     service.read_categories=db.categories
@@ -92,7 +106,7 @@ def test_actual_unanswered_source_cannot_be_treated_as_a_stale_label(monkeypatch
 def test_refresh_selection_is_explicit_bound_and_separate_from_restoration(monkeypatch,fault):
     from test_receipt_capacity_cutover import rig as capacity_rig
     _,config,*_=capacity_rig(monkeypatch)
-    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True)
+    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True,receiver_lifecycle='already_off')
     info=dict(review_column_refresh=selected)
     if fault=='missing':info={}
     elif fault=='unconfirmed':selected['owner_quiescence_confirmed']=False
@@ -112,7 +126,7 @@ def test_refresh_preflight_requires_completed_verified_capacity_migration_and_fi
     native,config,args,*_=capacity_rig(monkeypatch)
     verify=args['verify'];args['verify']=lambda *a:dict(verify(*a),postimage_digest='a'*64)
     capacity.cutover(native,config,**args)
-    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True)
+    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True,receiver_lifecycle='already_off')
     operation=native.value[capacity.HISTORY][digest(config)]
     if fault=='incomplete_cutover':operation['phase']='started'
     elif fault=='financial_on':native.value['receipt_hosted_v1']['financial_write_enabled']=True
@@ -148,7 +162,7 @@ def test_existing_root_bundle_retains_exact_old_entry_and_request_and_preserves_
     service,entry,request,observation,_=rig(monkeypatch)
     plan=refresh.prepare(service,entry,request,observation,capacity=100)
     _,config,*_=capacity_rig(monkeypatch)
-    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True)
+    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True,receiver_lifecycle='already_off')
     catalog=[['catalog header'],refresh.case_row(entry)];history=[['request header'],['old-unrelated-uuid','old-other-case','retain']]
     before=deepcopy((catalog,history,plan))
     archived=refresh.bundle([plan],config,selected,catalog_rows=catalog,request_rows=history,source_digest='a'*64)
@@ -157,3 +171,27 @@ def test_existing_root_bundle_retains_exact_old_entry_and_request_and_preserves_
     assert (catalog,history,plan)==before
     history.append([entry['request_id'],entry['case_id']])
     with pytest.raises(StateError):refresh.bundle([plan],config,selected,catalog_rows=catalog,request_rows=history,source_digest='a'*64)
+
+
+def test_actual_script_codec_matches_typed_plan_and_compact_existing_root_bundle(monkeypatch):
+    from test_receipt_column_layout import script
+    from test_receipt_capacity_cutover import rig as capacity_rig
+    service,entry,request,observation,_=rig(monkeypatch)
+    plan=refresh.prepare(service,entry,request,observation,capacity=100)
+    _,config,*_=capacity_rig(monkeypatch)
+    selected=dict(record_digest=digest(config),approval_reference='synthetic owner quiescence',owner_quiescence_confirmed=True,receiver_lifecycle='already_off')
+    batch=refresh.bundle([plan],config,selected,catalog_rows=[['catalog header'],refresh.case_row(entry)],request_rows=[['history header']],source_digest='a'*64)
+    answer=script([dict(action='pdf_draft_refresh_plan',value=plan),dict(action='pdf_draft_refresh_bundle',value=batch)])
+    assert answer['errors']==[]and answer['outputs']==[plan,[plan]]and answer['writes']==0
+
+
+def test_actual_script_observes_old_held_draft_without_editing_or_registering_it(monkeypatch):
+    from test_receipt_column_layout import ColumnScriptReview
+    from app.receipt_review_purposes import make_row
+    service,entry,request,_,db=rig(monkeypatch)
+    port=ColumnScriptReview(100);port.intake(entry,make_row(entry))
+    before=deepcopy(port.state)
+    observation=port.call(dict(action='pdf_draft_refresh_observe',entry=entry))
+    plan=refresh.prepare(service,entry,request,observation,capacity=100)
+    assert observation['untouched']is True and observation['formula_inputs']==0 and plan['entry']['request_id']==entry['request_id']
+    assert port.state==before and not db.writes

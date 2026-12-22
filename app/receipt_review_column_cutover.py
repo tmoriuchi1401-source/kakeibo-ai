@@ -423,10 +423,13 @@ def prepare_scan(env):
     from . import receipt_review_column_reconciliation as no_effect
     reconciliation=no_effect.configuration(env,config)
     from . import receipt_review_capacity_cutover as capacity
+    from . import receipt_pdf_draft_refresh as refresh
+    refreshing=refresh.selection(env,config)if config['schema']==capacity.SCHEMA else None
     if config['schema']==capacity.SCHEMA:
         require(not reconciliation)
         restore=restoration_configuration(env,config)
-        if restore:
+        if refreshing:refresh.preflight(native,config,refreshing)
+        elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
             capacity_restore.preflight(native,config,restore)
         else:capacity.preflight(native,config)
@@ -473,12 +476,15 @@ def run_from_environment(settings,env,*,apply):
     require(type(apply) is bool and apply==(env['MANUAL_MODE']=='apply'))
     authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
     from . import receipt_review_column_reconciliation as no_effect
-    _,native,_,_=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
+    _,native,_,verify_source=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
     require(not restore or apply)  # Restoration has no implicit preview/apply conversion.
     from . import receipt_review_capacity_cutover as capacity
+    from . import receipt_pdf_draft_refresh as refresh
+    refreshing=refresh.selection(env,config)if config['schema']==capacity.SCHEMA else None
     if config['schema']==capacity.SCHEMA:
         require(not reconciliation)
-        if restore:
+        if refreshing:refresh.preflight(native,config,refreshing)
+        elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
             capacity_restore.preflight(native,config,restore)
         else:capacity.preflight(native,config)
@@ -496,7 +502,8 @@ def run_from_environment(settings,env,*,apply):
     port,binding=_open_port(env,manifest,settings.spreadsheet_id,folder)
     require(binding['spreadsheet_id']==config['spreadsheet_id'])
     sheets=read_only_sheets_service()
-    catalog=observer.catalog();require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
+    catalog=observer.catalog()
+    if not refreshing:require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
     entries=[json.loads(row[4]) for row in catalog['valueRanges'][0].get('values',[])[1:]]
     sources={e['source']['source_id']:e['source'] for e in entries if e.get('source')}
     fixed_sources={e['source']['source_id']:e['source'] for e in (installed or {}).get('entries',[]) if e.get('source')}
@@ -523,6 +530,10 @@ def run_from_environment(settings,env,*,apply):
         return independent_readback(observer,archive,False,enabled=True)
     managed=config['receiver_lifecycle']=='pause_and_resume'
     if config['schema']==capacity.SCHEMA:
+        if refreshing:
+            from .receipt_pdf_draft_refresh_hosted import run
+            return run(settings,env,native,config,refreshing,authority=authority,observer=observer,port=port,
+                observe=observe,verify_source=verify_source,apply=apply)
         def status(enabled,stopped):
             value=observer.registration_status(entries[0]['request_id'])
             return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
