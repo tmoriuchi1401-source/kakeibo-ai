@@ -22,10 +22,18 @@ class WireReceiptItem(ReceiptItem):
     # External omission is not evidence of one purchased unit. Keep historical
     # persisted ReceiptItem defaults and frozen snapshots unchanged.
     quantity:float|None=None
+    name:str=Field(max_length=200)
+    major_category:str=Field(max_length=100)
+    minor_category:str=Field(max_length=100)
+    note:str=Field(default='',max_length=300)
 
 
 class WireReceiptResult(ReceiptResult):
-    items:list[WireReceiptItem]
+    merchant:str=Field(default='',max_length=100)
+    date:str=Field(max_length=32,description='YYYY-MM-DD; empty when unreadable')
+    payment_method:str=Field(default='',max_length=50)
+    note:str=Field(default='',max_length=300)
+    items:list[WireReceiptItem]=Field(max_length=300)
 
 class WireLocatedReceipt(BaseModel):
     """Gemini's documented page-relative [ymin,xmin,ymax,xmax] geometry."""
@@ -69,8 +77,9 @@ _CLEAR_PERSONAL=re.compile(r'マイナンバー|個人番号|患者氏名|生年
 def response_wire_schema():
     """Small generation grammar; all actual bounds remain local validation.
 
-    Inline local references and omit large array repetition constraints from
-    the API grammar. This is not a runtime retry/fallback or permission change.
+    Inline references and omit unenforced string lengths and large array
+    repetition constraints from the API grammar. This is not a runtime
+    retry/fallback or permission change.
     Local PageReceiptExtraction validation still rejects oversized results.
     """
     source=WirePageExtraction.model_json_schema()
@@ -84,7 +93,7 @@ def response_wire_schema():
                 raise StateError('page_response_schema_invalid')
             return expand(definitions[target[8:]])
         return {key:expand(item) for key,item in value.items()
-                if key not in {'$defs','title','default','maxItems','minItems'}}
+                if key not in {'$defs','title','default','maxItems','minItems','maxLength','minLength'}}
     return expand(source)
 
 @dataclass(frozen=True)
@@ -177,6 +186,7 @@ class GeminiPageReceipts:
         prompt='''日本の一般レシート解析。ページに独立したレシートが複数ある場合はreceipts配列で別取引に分離。
 1枚の場合も配列長1。枚数をユーザーへ質問しない。店舗・日付・明細・totalを別レシートと混ぜず、合算禁止。
 各bboxと各item_boxesは画像全体の[ymin,xmin,ymax,xmax]整数配列、0..1000に正規化。明細ごとの印字領域を示す。
+すべての領域はymin<ymaxかつxmin<xmax。上下・左右が逆転した領域や面積0の領域を返さない。
 座標はレシート内の相対座標ではなく、すべてページ画像全体の同じ座標系。
 bboxはヘッダ・全明細・合計を含むレシート全体の外接領域。すべてのitem_boxesをbboxの中へ含める。
 item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置を確認できなければ分離不完全とする。
@@ -194,6 +204,8 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
 支払方法は原本表記を優先。不明は「不明」、Smart Codeは「Smart Code」、銘柄不明のクレジットカードは「クレジットカード」、種類不明の電子マネーは「電子マネー」。
 決済サービス・カード会社・資金供給元を推測しない。店舗は読めた場合のみ。推測・過去履歴・ファイル名で補完禁止。店舗が読めなければ空欄。
 上限は1ページ20枚・各レシート300明細。これを超える/不足する/不確実な分離はseparation_complete=false。
+店舗100文字、日付32文字、支払方法50文字、商品名200文字、各カテゴリ100文字、各note300文字以内。
+noteは会計に必要な補足だけを簡潔に記す。返品規約・広告・問い合わせ先の全文をnoteへ転記しない。商品・金額・数量を省略して上限へ合わせない。
 カテゴリ一覧:
 '''+ '\n'.join(a+' / '+b for a,b in categories)
         readings=[];proof=None;self.cached_responses=0
