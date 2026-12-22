@@ -14,7 +14,7 @@ from test_receipt_purchase_link import ready
 from test_receipt_pdf_posting import financial
 
 
-def fixture(monkeypatch,registered=True,multiple_items=False):
+def fixture(monkeypatch,registered=True,multiple_items=False,item_count=None):
     runtime,ai,port,db,source,raw,expense,payment=ready(monkeypatch,mismatch=registered)
     if multiple_items:
         assert registered is False
@@ -23,6 +23,13 @@ def fixture(monkeypatch,registered=True,multiple_items=False):
         ai.analyze_receipt.return_value=parsed.model_copy(update=dict(total=300,items=[
             ReceiptItem(name='Synthetic first item',amount=100,major_category='食費',minor_category='食品'),
             ReceiptItem(name='Synthetic second item',amount=200,major_category='食費',minor_category='食品')]))
+    if item_count is not None:
+        assert registered is False and multiple_items is False
+        from app.models import ReceiptItem
+        parsed=ai.analyze_receipt.return_value
+        ai.analyze_receipt.return_value=parsed.model_copy(update=dict(total=100*item_count,items=[
+            ReceiptItem(name='Synthetic product '+str(i+1),amount=100,major_category='食費',minor_category='食品')
+            for i in range(item_count)]))
     authority=runtime.writer.authority;initial=deepcopy(authority.ledger.value)
     initial['generation']=0;initial['sources']['receipts'].update(phase='ready',attempt='',error='')
     binding=authority.ledger.binding;parent=MemoryTransport(_encode(initial));ledger=ProductionLedger(parent,binding)
@@ -83,6 +90,33 @@ def test_completed_ordinary_effect_only_archives_and_releases_parent(monkeypatch
         k['native']=ReimportStore(transport,retained.expected_digest,retained.spreadsheet_id)
         with pytest.raises(StateError):c.reconcile_ordinary(**k)
         assert transport.writes==0 and k['parent'].read()==raw and operations==writes
+
+
+@pytest.mark.parametrize('item_count',[41,42,100])
+def test_large_already_posted_receipt_can_complete_parent_without_reposting_any_item(monkeypatch,item_count):
+    k,runtime,ai,db,operations=fixture(monkeypatch,registered=False,item_count=item_count)
+    rows=deepcopy(db.rows);writes=deepcopy(operations);calls=deepcopy(runtime.review.calls)
+    before_ai=ai.analyze_receipt.call_count
+    preview=c.reconcile_ordinary(**dict(k,apply=False))
+    assert preview['already_posted_rows']==item_count+2 and preview['financial_write_requests']==0
+    done=c.reconcile_ordinary(**k)
+    assert done['already_posted_rows']==item_count+2 and done['financial_write_requests']==done['owner_finish_requests']==0
+    assert done['parent_write_requests']==1
+    again=c.reconcile_ordinary(**k)
+    assert again['parent_write_requests']==again['native_archive_write_requests']==0
+    assert db.rows==rows and operations==writes and runtime.review.calls==calls
+    assert ai.analyze_receipt.call_count==before_ai
+
+
+@pytest.mark.parametrize('fault',['missing_item','changed_amount'])
+def test_large_receipt_incomplete_or_changed_financial_effect_keeps_parent_and_original_journal(monkeypatch,fault):
+    k,runtime,ai,db,operations=fixture(monkeypatch,registered=False,item_count=100)
+    if fault=='missing_item':db.rows['支出明細'].pop()
+    else:db.rows['支出明細'][-1][4]+=1
+    before=deepcopy((db.rows,operations,runtime.review.calls));native=k['native'].payload;parent=k['parent'].read()
+    with pytest.raises(StateError):c.reconcile_ordinary(**k)
+    assert (db.rows,operations,runtime.review.calls)==before
+    assert k['native'].payload==native and k['parent'].read()==parent
 
 
 def test_unknown_or_partial_ordinary_effect_never_releases_or_replays(monkeypatch):
