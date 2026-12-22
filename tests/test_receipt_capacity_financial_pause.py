@@ -169,3 +169,24 @@ def test_script_peer_projection_is_get_only_and_exact_for_the_one_layout_propert
     target=manifest();port.state['properties']['RECEIPT_REVIEW_LAYOUT_JSON']=json.dumps({k:target[k]for k in ('schema','digest')},separators=(',',':'))
     after=port.call(dict(action='capacity_financial_status'))
     assert after['capacity']==100 and after['peer_properties_sha256']==after['target_peer_properties_sha256']==result['target_peer_properties_sha256']
+
+
+@pytest.mark.parametrize('fault',[None,'kind','inbox','active','legacy'])
+def test_capacity_setting_preserves_checked_normal_owner_passive_answers_only(monkeypatch,fault):
+    from app.receipt_intake_application import KEY as KIND,SCHEMA as KIND_SCHEMA
+    from app.receipt_inbox_confirmation import KEY as INBOX
+    from test_receipt_inbox_confirmation import config as inbox_config
+    _,record,*_=rig(monkeypatch)
+    if fault=='legacy':record=pause.legacy_record(record)
+    info=dict(type='authorized_user',refresh_token='SYNTHETIC_NO_CREDENTIAL',review_shared_sources={'retained':'synthetic-pointer'},
+        review_normal_financial_setting=record)
+    info[KIND]=dict(schema=KIND_SCHEMA,approval_reference='Synthetic retained owner kind configuration')
+    info[INBOX]=inbox_config()
+    if fault=='kind':info[KIND]['schema']='unrecognized'
+    elif fault=='inbox':info[INBOX]['sources']={}
+    elif fault=='active':info['review_column_cutover']=record['capacity_configuration']
+    before=deepcopy(info);env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(info))
+    if fault is None:assert source.configuration(env)==dict(mode='restore',financial_setting=record)
+    else:
+        with pytest.raises(StateError):source.configuration(env)
+    assert info==before and json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])==before

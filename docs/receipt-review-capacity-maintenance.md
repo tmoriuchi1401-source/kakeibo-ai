@@ -63,6 +63,10 @@ setting, with the exact Root, unchanged protected observations, the approved
 capacity preimage and explicitly confirmed owner quiescence. It retains its
 predecessor digest in the existing private Root. It cannot activate a Root that
 was originally OFF; the earlier limited-canary activation condition is unchanged.
+The existing kind-application setting and frozen inbox owner answers remain in
+the owner payload and are schema-checked without executing their intake actions.
+Other active maintenance configurations remain mutually exclusive. The capacity
+status reader uses the existing public owner RPC, with no added credential scope.
 
 Resumption requires a completed independently verified migration, or an exact
 verified rollback, plus unchanged financial tables, registry, binding and intake

@@ -33,7 +33,18 @@ def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_finan
         owner_quiescence_confirmed=True,receiver_lifecycle='pause_and_resume')
     replay=port.call(dict(action='capacity_archive_plan',archive=archive,spreadsheet_id=config['spreadsheet_id']))
     assert replay['cases_digest']==config['cases_digest'],[(i,a,b)for i,(a,b)in enumerate(zip(plan['cases'][0]['logical'],replay['cases'][0]['logical']))if i not in {4,5,6}and a!=b]
-    port.capacity_financial_status=lambda:port.call(dict(action='capacity_financial_status'))
+    from app.receipt_hosted_review import OwnerReviewPort,RPC_TIMEOUT
+    rpc_calls=[]
+    def post(url,**kwargs):
+        rpc_calls.append((url,deepcopy(kwargs)))
+        assert url=='https://script.googleapis.com/v1/scripts/synthetic-existing-deployment:run'
+        assert kwargs['json']==dict(function='receiptReviewCapacityFinancialStatus',parameters=[])
+        assert kwargs['timeout']==RPC_TIMEOUT and kwargs['allow_redirects']is False
+        result=port.call(dict(action='capacity_financial_status'))
+        return SimpleNamespace(status_code=200,json=lambda:dict(done=True,response={
+            '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':result}))
+    remote=OwnerReviewPort(SimpleNamespace(post=post),'synthetic-existing-script','synthetic-existing-deployment')
+    port.capacity_financial_status=remote.capacity_financial_status
     port.registration_status=lambda rid:observer.registration_status(rid)
     port.pending=lambda:port.call(dict(action='hosted',command=dict(action='pending')))
     # This test uses the real Script status fields; the hosted-binding envelope
@@ -83,3 +94,4 @@ def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_finan
     expected=deepcopy(before_root);expected[c.HISTORY]=native.value[c.HISTORY];expected[pause.KEY]=native.value[pause.KEY]
     assert native.value==expected and (db.rows,parent.payload)==financial and db.calls==ai.analyze_receipt.call_count==0
     assert calls==['capacity_pause','capacity_apply','capacity_finish','capacity_resume']
+    assert rpc_calls  # Exercise the actual public RPC allowlist in every phase.

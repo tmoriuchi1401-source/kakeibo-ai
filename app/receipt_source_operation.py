@@ -39,7 +39,17 @@ def configuration(env):
     setting=info.get('review_normal_financial_setting')
     if setting is not None:
         from .receipt_financial_setting import checked
-        require(not any(k.startswith('review_') and k not in {'review_normal_financial_setting','review_shared_sources'} for k in info))
+        from .receipt_capacity_financial_pause import SCHEMA as CAPACITY_PAUSE
+        allowed={'review_normal_financial_setting','review_shared_sources'}
+        if type(setting)is dict and setting.get('schema')==CAPACITY_PAUSE:
+            # Retain the existing normal owner's passive answers/settings.
+            # This metadata-only lane executes none of their intake actions.
+            from .receipt_intake_application import KEY as KIND,checked_config
+            from .receipt_inbox_confirmation import KEY as INBOX,checked as checked_inbox
+            if KIND in info:checked_config(info[KIND])
+            if INBOX in info:checked_inbox(info[INBOX])
+            allowed|={KIND,INBOX}
+        require(not any(k.startswith('review_') and k not in allowed for k in info))
         # Reuse the existing zero-accounting Root-maintenance/READY-parent lane.
         return dict(mode='restore',financial_setting=checked(setting))
     restoration=info.get('review_source_binding_installation')
