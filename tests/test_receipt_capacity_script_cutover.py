@@ -1,5 +1,6 @@
 """Actual owner RPC, ScriptLock, same-tab insertion and independent REST proof."""
 from copy import deepcopy
+from hashlib import sha256
 from types import SimpleNamespace
 import json
 import pytest
@@ -59,3 +60,19 @@ def test_actual_script_migrates_all_forty_two_lines_and_same_uuid_with_no_regist
     old=deepcopy(calls)
     with pytest.raises(StateError):c.cutover(native,config,**args)
     assert calls==old
+
+
+def test_readonly_no_effect_check_preserves_new_owner_note_and_refuses_continuation(monkeypatch):
+    native,config,args,calls,port,observer,plan,db,parent,ai=setup(monkeypatch)
+    port.flags['drive_fail_bytes_id']=config['backup']['file_id']
+    with pytest.raises(StateError):c.cutover(native,config,**args)
+    port.flags.pop('drive_fail_bytes_id')
+    assert calls==['capacity_pause']
+    before=deepcopy(native.value)
+    port.state['column_cells'].setdefault('10:2',{})['note']='New owner note after failure'
+    with pytest.raises(StateError,match='receipt_capacity_recovery_preimage_changed'):
+        port.cutover_columns('capacity_verify_no_effect',c.digest(config),native.transport.binding.file_id,sha256(native.payload).hexdigest())
+    assert native.value==before and port.state['column_cells']['10:2']['note']=='New owner note after failure'
+    status=observer.registration_status(plan['cases'][0]['entry']['request_id'])
+    assert status['registration_enabled']and status['backend_enabled']and not status['stopped']
+    assert db.calls==ai.analyze_receipt.call_count==0

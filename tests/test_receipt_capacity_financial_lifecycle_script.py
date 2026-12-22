@@ -3,6 +3,8 @@ from copy import deepcopy
 from hashlib import sha256
 from unittest.mock import Mock
 from types import SimpleNamespace
+import pytest
+from app.drive_run_state import StateError
 from app import receipt_capacity_financial_pause as pause,receipt_financial_setting as setting
 from app import receipt_review_capacity_cutover as c,receipt_review_capacity_restore as restore
 from test_receipt_normal_scope import rig
@@ -10,7 +12,8 @@ from test_receipt_column_cutover import ScriptObserver
 from test_receipt_capacity_backup import encoded,metadata
 
 
-def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_financial_effects(monkeypatch):
+@pytest.mark.parametrize('recover',[False,'known_before_effect','unknown_after_pause'])
+def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_financial_effects(monkeypatch,recover):
     runtime,transport,ai,port,db,parent,entry,settings,_=rig(monkeypatch,columns=True,capacity=40)
     native=runtime.owner.store;whole=deepcopy(native.value);whole['receipt_hosted_v1']['financial_write_enabled']=True;native.save(whole)
     from app.receipt_review_column_migration import literal
@@ -79,19 +82,50 @@ def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_finan
     calls=[]
     def invoke(action,key,file_id,payload):
         calls.append(action)
-        return port.call(dict(action='column_cutover',command=dict(action=action,record_digest=key,file_id=file_id,payload_sha256=payload)))
+        result=port.call(dict(action='column_cutover',command=dict(action=action,record_digest=key,file_id=file_id,payload_sha256=payload)))
+        if recover=='unknown_after_pause'and action=='capacity_pause':raise StateError('Synthetic lost pause response')
+        return result
     port.cutover_columns=invoke
     def status(on,stopped):
         value=observer.registration_status(entry['request_id'])
         return value['registration_enabled']is on and value['backend_enabled']is on and value['stopped']is stopped
-    assert c.cutover(native,config,load_backup=lambda _:deepcopy(archive),capture=lambda:c.capture(observer),
-        observe=lambda:dict(financial=pause.digest(db.rows),parent=sha256(parent.payload).hexdigest()),guard=guard,port=port,
-        verify=lambda value,on,stop:c.independent_readback(observer,value,on,stop),status=status,apply=True)['written']==0
+    unrelated=lambda:dict(financial=pause.digest(db.rows),parent=sha256(parent.payload).hexdigest())
+    cutover_args=dict(load_backup=lambda _:deepcopy(archive),capture=lambda:c.capture(observer),
+        observe=unrelated,guard=guard,port=port,
+        verify=lambda value,on,stop:c.independent_readback(observer,value,on,stop),status=status,apply=True)
+    if recover:
+        from app import receipt_review_capacity_recovery as recovery
+        if recover=='known_before_effect':port.flags['drive_fail_bytes_id']=ref['file_id']
+        with pytest.raises(StateError):c.cutover(native,config,**cutover_args)
+        port.flags.pop('drive_fail_bytes_id',None)
+        failed=deepcopy(native.value[c.HISTORY][pause.digest(config)])
+        assert failed['phase']=='started'and (db.rows,parent.payload)==financial
+        with pytest.raises(StateError):c.cutover(native,config,**cutover_args)  # No ordinary retry.
+        approval=dict(schema=recovery.SCHEMA,record_digest=pause.digest(config),operation_digest=pause.digest(failed),
+            before_native_sha256=sha256(native.payload).hexdigest(),before_root_digest=pause.digest(native.value),
+            failed_run_id='123456789',approval_reference='Synthetic explicit retained no-effect continuation',
+            registry_sha256=pause.digest(registry),peer_sha256=record['observations']['peer_sha256'],
+            unrelated_sha256=failed['unrelated_before_sha256'])
+        cutover_args.update(recovery=approval,observe=lambda:dict(unrelated(),registry_sha256=pause.digest(registry)))
+        if recover=='unknown_after_pause':
+            assert status(False,False)
+            unchanged=deepcopy(native.value)
+            with pytest.raises(StateError):c.cutover(native,config,**cutover_args)
+            assert native.value==unchanged and calls==['capacity_pause']and (db.rows,parent.payload)==financial
+            assert db.calls==ai.analyze_receipt.call_count==0
+            return
+        assert status(True,False)
+    assert c.cutover(native,config,**cutover_args)['written']==0
+    if recover:
+        saved=native.value[c.HISTORY][pause.digest(config)]['recovery']
+        assert saved['before_operation']==failed and saved['phase']=='complete'and saved['approval']==approval
     port.capacity=100
     resume=deepcopy(record);resume.update(before_native_sha256=sha256(native.payload).hexdigest(),financial_write_enabled=True,
         paused_record_digest=pause.digest(record),observations=observe())
     assert setting_run(resume)['financial_write_count']==0
     expected=deepcopy(before_root);expected[c.HISTORY]=native.value[c.HISTORY];expected[pause.KEY]=native.value[pause.KEY]
     assert native.value==expected and (db.rows,parent.payload)==financial and db.calls==ai.analyze_receipt.call_count==0
-    assert calls==['capacity_pause','capacity_apply','capacity_finish','capacity_resume']
+    expected=['capacity_pause','capacity_apply','capacity_finish','capacity_resume']
+    if recover:expected=['capacity_pause','capacity_verify_no_effect','capacity_verify_no_effect','capacity_recovery_pause',*expected[1:]]
+    assert calls==expected
     assert rpc_calls  # Exercise the actual public RPC allowlist in every phase.

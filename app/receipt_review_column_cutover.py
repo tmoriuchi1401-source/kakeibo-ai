@@ -427,12 +427,15 @@ def prepare_scan(env):
     refreshing=refresh.selection(env,config)if config['schema']==capacity.SCHEMA else None
     if config['schema']==capacity.SCHEMA:
         require(not reconciliation)
+        from .receipt_review_capacity_recovery import selection as recovery_selection
+        recovering=recovery_selection(env,config)
         restore=restoration_configuration(env,config)
+        require(recovering is None or not(refreshing or restore))
         if refreshing:refresh.preflight(native,config,refreshing)
         elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
             capacity_restore.preflight(native,config,restore)
-        else:capacity.preflight(native,config)
+        else:capacity.preflight(native,config,recovery=recovering)
     elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restoration_configuration(env,config):restoration_preflight(native,config)
     else:selected_preflight(native,config)
@@ -483,11 +486,14 @@ def run_from_environment(settings,env,*,apply):
     refreshing=refresh.selection(env,config)if config['schema']==capacity.SCHEMA else None
     if config['schema']==capacity.SCHEMA:
         require(not reconciliation)
+        from .receipt_review_capacity_recovery import selection as recovery_selection
+        recovering=recovery_selection(env,config)
+        require(recovering is None or not(refreshing or restore))
         if refreshing:refresh.preflight(native,config,refreshing)
         elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
             capacity_restore.preflight(native,config,restore)
-        else:capacity.preflight(native,config)
+        else:capacity.preflight(native,config,recovery=recovering)
     elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restore:restoration_preflight(native,config)
     else:preflight(native,config)
@@ -517,8 +523,12 @@ def run_from_environment(settings,env,*,apply):
         book=observer.book_metadata()
         require(book['spreadsheetId']==config['spreadsheet_id'])
         other_sheets=[s for s in book['sheets'] if s['properties']['title']!='確認']
-        return dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,
+        result=dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,
             review_auxiliary_sha256=digest(observer.catalog()['valueRanges'][2:]),review_book_properties=book.get('properties',{}))
+        if config['schema']==capacity.SCHEMA and recovering is not None:
+            from .pdf_intake_production import open_ownership_registry
+            result['registry_sha256']=digest(open_ownership_registry(env,settings).load())
+        return result
     def pause(key,payload):
         require(port.cutover_columns('pause',key,native.transport.binding.file_id,payload)==
             dict(record_digest=key,receiver_paused=True,financial_write_count=0))
@@ -538,13 +548,16 @@ def run_from_environment(settings,env,*,apply):
             value=observer.registration_status(entries[0]['request_id'])
             return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
         load_backup=lambda ref:capacity.backup.load(ref,owner=manifest['owner_email'],account=manifest['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID'])
+        if recovering is not None:
+            peers=port.capacity_financial_status()
+            require(peers['capacity']==40 and peers['peer_properties_sha256']==recovering['peer_sha256'])
         if restore:
             return capacity_restore.restore(native,config,restore,load_backup=load_backup,
                 capture=lambda:capacity_restore.current(observer,after=True),observe=observe,guard=authority.check,port=port,
                 verify=lambda plan,on,stop:capacity_restore.independent_readback(observer,plan,on,stop),status=status)
         return capacity.cutover(native,config,load_backup=load_backup,
             capture=lambda:capacity.capture(observer),observe=observe,guard=authority.check,port=port,
-            verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply)
+            verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply,recovery=recovering)
     if reconciliation:
         def status(enabled,stopped):
             value=observer.registration_status(next(iter(native.value['receipt_hosted_v1']['review_only_plan']['entries']))['request_id'])

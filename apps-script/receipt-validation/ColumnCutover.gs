@@ -50,9 +50,14 @@ function receiptCapacityBackupDecode_(bytes,ref) {
   const n=bytes.length;
   require(n>=18 && (bytes[0]&255)===31 && (bytes[1]&255)===139 && (bytes[2]&255)===8 && bytes[3]===0 &&
     (((bytes[n-4]&255)+((bytes[n-3]&255)<<8)+((bytes[n-2]&255)<<16)+((bytes[n-1]&255)<<24))>>>0)===ref.raw_bytes,'gzip');
-  const blob=Utilities.ungzip(Utilities.newBlob(bytes,'application/gzip')),raw=blob.getBytes();
-  require(raw.length===ref.raw_bytes && hash(raw)===ref.raw_sha256,'raw');
-  const text=blob.getDataAsString('UTF-8'),value=JSON.parse(text),source=value.source,r=value.record;
+  // The producer's canonical JSON is ASCII, including escaped owner text.
+  // Do not materialize the expanded archive as a JavaScript number array:
+  // a 50 MiB archive otherwise retains hundreds of MiB before JSON parsing.
+  receiptHostedTrace_('column_cutover','backup_decompress');
+  const text=Utilities.ungzip(Utilities.newBlob(bytes,'application/gzip')).getDataAsString('UTF-8');
+  require(text.length===ref.raw_bytes && /^[\x00-\x7f]*$/.test(text) && receiptSheetsHash_(text)===ref.raw_sha256,'raw');
+  receiptHostedTrace_('column_cutover','backup_parse');
+  const value=JSON.parse(text),source=value.source,r=value.record;
   require(purposeKeys_(value,['schema','source','catalog_rows','request_rows','record']) && value.schema==='receipt-review-capacity-backup-v1' &&
     purposeKeys_(r,['captured_at','source_digest','catalog_digest','requests_digest','financial_write_count','new_uuids']) &&
     r.financial_write_count===0 && r.new_uuids===0 && typeof r.captured_at==='string' && r.captured_at.length>0 && r.captured_at.length<=100 &&
@@ -78,7 +83,8 @@ function receiptCapacityBackupDecode_(bytes,ref) {
     require(region.sheetId===p.sheetId && col>=0 && col<cols && region.endColumnIndex===col+1 && region.startRowIndex===cursor[col] &&
       cursor[col]<region.endRowIndex && region.endRowIndex<=rows,'coverage');cursor[col]=region.endRowIndex;
   }
-  require(cursor.every(v=>v===rows),'complete');return value;
+  require(cursor.every(v=>v===rows),'complete');
+  receiptHostedTrace_('column_cutover','backup_verified');return value;
 }
 function receiptCapacityLoadBackup_(ref,c) {
   receiptCapacityBackupReference_(ref,c.owner_email);
@@ -89,7 +95,9 @@ function receiptCapacityLoadBackup_(ref,c) {
     if(reply.getResponseCode()!==200)throw Error('receipt_capacity_backup_changed');
     const value=JSON.parse(reply.getContentText());receiptCapacityBackupMetadata_(value,ref);return value;
   };
-  const before=metadata(),reply=UrlFetchApp.fetch(url+'?alt=media',options);
+  receiptHostedTrace_('column_cutover','backup_metadata');
+  const before=metadata();receiptHostedTrace_('column_cutover','backup_download');
+  const reply=UrlFetchApp.fetch(url+'?alt=media',options);
   if(reply.getResponseCode()!==200)throw Error('receipt_capacity_backup_changed');
   const value=receiptCapacityBackupDecode_(reply.getContent(),ref);
   if(receiptCanonical_(metadata())!==receiptCanonical_(before))throw Error('receipt_capacity_backup_changed');
@@ -558,10 +566,12 @@ function receiptReviewCapacityFinancialStatus() {
 function receiptCapacityCommand_(command,c,props) {
   if(typeof command?.action==='string' && command.action.startsWith('capacity_refresh_'))return receiptPDFDraftRefreshCommand_(command,c,props);
   if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
-     !['capacity_pause','capacity_apply','capacity_finish','capacity_resume','capacity_restore_pause','capacity_restore_apply','capacity_restore_finish','capacity_restore_resume'].includes(command.action) ||
+     !['capacity_pause','capacity_apply','capacity_finish','capacity_resume','capacity_restore_pause','capacity_restore_apply','capacity_restore_finish','capacity_restore_resume',
+       'capacity_verify_no_effect','capacity_recovery_pause'].includes(command.action) ||
      !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
      !/^[a-f0-9]{64}$/.test(command.payload_sha256))throw Error('receipt_capacity_command_changed');
-  const restoring=command.action.startsWith('capacity_restore_'),action=command.action.slice(restoring?17:9),pause=action==='pause',resume=action==='resume',after=action==='finish' || resume,
+  const checking=command.action==='capacity_verify_no_effect',recovering=command.action==='capacity_recovery_pause',
+    restoring=command.action.startsWith('capacity_restore_'),action=checking || recovering?'pause':command.action.slice(restoring?17:9),pause=action==='pause',resume=action==='resume',after=action==='finish' || resume,
     m=(after!==restoring)?REVIEW_COLUMN_LAYOUT:REVIEW_COLUMN_LAYOUT_V1,fence=(restoring?'capacity-restore:':'capacity:')+command.record_digest,off=[null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED));
   if(!receiptColumnActive_() || receiptColumnLayout_().digest!==m.digest || props.getProperty('RECEIPT_GITHUB_TOKEN')!==null ||
      (pause? !c.enabled || props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true' || props.getProperty(REVIEW_STOP):
@@ -593,6 +603,32 @@ function receiptCapacityCommand_(command,c,props) {
   if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
      sheet.getSheetId()!==source.properties.sheetId || receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) ||
      receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))throw Error('receipt_capacity_history_changed');
+  if(checking || recovering) {
+    const base=['schema','phase','config','native_before_sha256','unrelated_before_sha256','cases'];
+    if(checking ? !purposeKeys_(operation,base) : !purposeKeys_(operation,[...base,'recovery']))throw Error('receipt_capacity_recovery_changed');
+    if(recovering) {
+      const r=operation.recovery,a=r?.approval,b=r?.before_operation,old={...operation};delete old.recovery;
+      if(!purposeKeys_(r,['schema','phase','approval','before_operation','no_effect_readback']) ||
+         r.schema!=='receipt-capacity-no-effect-continuation-v1' || r.phase!=='started' ||
+         !purposeKeys_(a,['schema','record_digest','operation_digest','before_native_sha256','before_root_digest','failed_run_id','approval_reference','registry_sha256','peer_sha256','unrelated_sha256']) ||
+         a.schema!==r.schema || a.record_digest!==command.record_digest || !/^[1-9][0-9]{0,19}$/.test(a.failed_run_id) ||
+         typeof a.approval_reference!=='string' || !a.approval_reference || a.approval_reference.length>1000 ||
+         !['record_digest','operation_digest','before_native_sha256','before_root_digest','registry_sha256','peer_sha256','unrelated_sha256']
+           .every(k=>typeof a[k]==='string' && /^[a-f0-9]{64}$/.test(a[k])) ||
+         !purposeKeys_(b,base) || receiptCanonical_(b)!==receiptCanonical_(old) ||
+         receiptSheetsHash_(receiptCanonical_(b))!==a.operation_digest || a.unrelated_sha256!==operation.unrelated_before_sha256 ||
+         receiptCanonical_(r.no_effect_readback)!==receiptCanonical_({record_digest:command.record_digest,no_effect_verified:true,cases:operation.cases,financial_write_count:0}))
+        throw Error('receipt_capacity_recovery_changed');
+      const peers=props.getProperties();delete peers.RECEIPT_REVIEW_SHARED_SOURCES_JSON;
+      if(receiptSheetsHash_(receiptCanonical_(peers))!==a.peer_sha256)throw Error('receipt_capacity_recovery_peer_changed');
+    }
+    // A previous exception or HTTP status alone is never a no-effect proof.
+    // Compare the entire current writable tab inside this same ScriptLock.
+    const fresh=receiptColumnGridBackup_(c,true),actual={...fresh.source};delete actual.spreadsheet_id;
+    if(!receiptCapacitySourceEqual_(actual,source) || receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) ||
+       receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))throw Error('receipt_capacity_recovery_preimage_changed');
+    if(checking)return {record_digest:command.record_digest,no_effect_verified:true,cases:operation.cases,financial_write_count:0};
+  }
   if(restoring) {
     const restoration=operation.restoration,approval=restoration?.approval;
     if(!purposeKeys_(approval,['record_digest','approval_reference']) || approval.record_digest!==command.record_digest ||

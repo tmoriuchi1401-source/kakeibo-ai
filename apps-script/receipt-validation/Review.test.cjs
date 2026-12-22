@@ -138,6 +138,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if(options.method!=='get' || options.followRedirects!==false)throw Error('forbidden metadata read');
         if(parsed.searchParams.get('alt')==='media') {
           if(!input.drive_bytes_by_id?.[sid])throw Error('source bytes forbidden in metadata-only fixture');
+          if(input.drive_fail_bytes_id===sid)throw Error('Synthetic backup read failed before any receiver change');
           return {getResponseCode:()=>200,getContent:()=>input.drive_bytes_by_id[sid],
             getContentText:()=>Buffer.from(input.drive_bytes_by_id[sid]).toString('utf8')};
         }

@@ -115,3 +115,29 @@ of old PDF cases held only by the prior capacity/pending-analysis presentation
 must be completed and tested. Existing edited inputs and old UNKNOWN reservations
 must not be silently adopted or cleared. Do not deploy or invoke this maintenance
 on production based solely on the synthetic tests.
+
+The backup decoder verifies the pinned compressed bytes, gzip length, exact raw
+UTF-8 hash, member hashes and complete cell coverage. Its producer uses ASCII
+JSON with escaped owner text. The Script hashes that exact string instead of
+creating a JavaScript number array for every expanded byte. A thirty-MiB complete
+synthetic archive is checked in a 256-MiB Node heap; actual Google acceptance is
+still separate. Value-free phase markers identify backup metadata, download,
+decompression, parsing and verification without logging original content.
+
+An explicitly selected `receipt-capacity-no-effect-continuation-v1` can continue
+only an untouched `started` operation before receiver pause. It reconstructs
+the exact pre-pause ON Root in a comparison copy and verifies current financial,
+registry, original metadata, catalog and full writable UI against the retained
+preimage. The existing ScriptLock performs an independent read-only full-tab
+verification twice; a failure label or HTTP status is insufficient. A paused
+receiver, changed input, another started attempt or uncertain continuation blocks.
+
+Only after those checks does the same hosted metadata owner retain the original
+started operation, failed execution reference and exact no-effect proof inside
+its new durable continuation intent. A separately named pause command checks
+that intent and the full preimage again under ScriptLock. The remaining original
+apply, verify, finish and resume phases each run once. The old attempt is never
+deleted or silently treated as complete, and an uncertain continuation cannot be
+selected again. No permission, financial validator, UNKNOWN fence or writer limit
+is relaxed. Completion still requires independent exact postimage and unrelated
+state readback before restoring the previously ON financial setting.
