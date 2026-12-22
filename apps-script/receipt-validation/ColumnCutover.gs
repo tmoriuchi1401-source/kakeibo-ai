@@ -734,25 +734,40 @@ function receiptColumnLegacyBackup_(c) {
 function receiptColumnGridBackup_(c,capacity) {
   const sheet=SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認');
   const fields='spreadsheetId,sheets(properties,protectedRanges,merges,charts,slicers,tables,conditionalFormats,bandedRanges,basicFilter,filterViews,developerMetadata,rowGroups,columnGroups,data(startRow,startColumn,rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns,effectiveValue)),rowMetadata(pixelSize,hiddenByUser,developerMetadata),columnMetadata(pixelSize,hiddenByUser,developerMetadata)))';
+  let reads=0,lastRead=0;
   function get(range) {
-    const response=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
+    if(++reads>96)throw Error('column_cutover_read_budget');
+    // Full CellData is much larger than values. Keep requests below the
+    // per-user read rate while bounded subdivision reduces oversized bodies.
+    const wait=1200-(Date.now()-lastRead);if(wait>0)Utilities.sleep(wait);
+    lastRead=Date.now();
+    const response=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?prettyPrint=false&ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
     if(response.getResponseCode()!==200)throw Error('column_cutover_read_unknown');
-    const value=JSON.parse(response.getContentText());
+    const text=response.getContentText();let value;
+    // Only successful read responses can be subdivided. Never retry a write,
+    // network failure, HTTP rejection or a single-row malformed response.
+    if(text.length>8000000)return null;
+    try{value=JSON.parse(text);}catch(error){if(error instanceof SyntaxError)return null;throw error;}
     if(value.spreadsheetId!==c.spreadsheet_id || value.sheets?.length!==1 || value.sheets[0].properties?.sheetId!==sheet.getSheetId())throw Error('column_cutover_binding');
     return value.sheets[0];
   }
-  const probe=get("'確認'!A1:A1"),p=probe.properties,g=p.gridProperties;
+  const probe=get("'確認'!A1:A1");if(!probe)throw Error('column_cutover_read_unknown');
+  const p=probe.properties,g=p.gridProperties;
   if(p.title!=='確認' || !Number.isInteger(g.columnCount) || (capacity?(g.columnCount<2 || g.columnCount>512 || g.columnCount*g.rowCount>750000):g.columnCount!==112) ||
      !Number.isInteger(g.rowCount) || g.rowCount<REVIEW_COLUMN_LAYOUT_V1.fields.length || g.rowCount>(capacity?2000:1000))
     throw Error('column_cutover_layout');
   const cells=Array.from({length:g.rowCount},()=>Array.from({length:g.columnCount},()=>({}))),
     rows=Array.from({length:g.rowCount},()=>({})),cols=Array.from({length:g.columnCount},()=>({}));
   const metadata=Object.fromEntries(Object.entries(probe).filter(([k])=>!['properties','data'].includes(k)));
-  const step=Math.floor(49000/g.columnCount);
+  const step=Math.max(1,Math.floor(16000/g.columnCount));
   let last='',number=g.columnCount;while(number){number--;last=String.fromCharCode(65+number%26)+last;number=Math.floor(number/26);}
-  for(let start=0;start<g.rowCount;start+=step) {
-    const part=get("'確認'!A"+(start+1)+':'+last+Math.min(g.rowCount,start+step));
+  function collect(start,end) {
+    const part=get("'確認'!A"+(start+1)+':'+last+end);
+    if(!part) {
+      if(end-start<=1)throw Error('column_cutover_read_unknown');
+      const middle=start+Math.floor((end-start)/2);collect(start,middle);collect(middle,end);return;
+    }
     if(receiptCanonical_(part.properties)!==receiptCanonical_(p) ||
        receiptCanonical_(Object.fromEntries(Object.entries(part).filter(([k])=>!['properties','data'].includes(k))))!==receiptCanonical_(metadata))
       throw Error('column_cutover_concurrent_edit');
@@ -763,6 +778,7 @@ function receiptColumnGridBackup_(c,capacity) {
       (block.columnMetadata || []).forEach((v,i)=>{cols[sc+i]=v;});
     }
   }
+  for(let start=0;start<g.rowCount;start+=step)collect(start,Math.min(g.rowCount,start+step));
   const answer={source:{spreadsheet_id:c.spreadsheet_id,properties:p,sheet_metadata:metadata,row_metadata:rows,column_metadata:cols,
     cells:receiptColumnCellRuns_(cells,p.sheetId)},values:cells.map(row=>row.map(cell=>{
       const v=cell.effectiveValue || {},keys=Object.keys(v);

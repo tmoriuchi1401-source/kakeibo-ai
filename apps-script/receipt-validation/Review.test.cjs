@@ -8,7 +8,7 @@ const properties={...(input.properties_full_snapshot?{}:{RECEIPT_REVIEW_CONFIG_J
 if(input.config && !input.properties_full_snapshot)properties.RECEIPT_REVIEW_CONFIG_JSON=JSON.stringify(config);
 const props={getProperty:k=>properties[k]??null,getProperties:()=>clone(properties),setProperty:(k,v)=>{properties[k]=v;},deleteProperty:k=>{delete properties[k];}};
 let locked=false,writes=0,gateGets=0,driveGets=0,captures=0,decorations=0,validationCount=0,restGets=0,spreadsheetReads=0;
-const diagnostics=[],traces=[],cache=new Map();
+const diagnostics=[],traces=[],cache=new Map(),gridReads=[],sleeps=[];
 const formulas=[],batches=[],hiddenColumns=[],clearedValidations=[],notes=[],checkboxes=[];
 const formulaCells=input.formula_cells?clone(input.formula_cells):null;
 let cases=clone(input.cases || [['case_id','source_id','source_version','source_sha256','case_json','case_digest','request_id']]);
@@ -114,7 +114,7 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
   Session:{getEffectiveUser:()=>({getEmail:()=>input.owner_override || config.owner_email})},ScriptApp:{getScriptId:()=>config.script_id,
     getOAuthToken:()=> 'DUMMY',EventType:{ON_EDIT:'ON_EDIT'},getProjectTriggers:()=>input.no_trigger?[]:[{getHandlerFunction:()=> 'receiptReviewEdited',
       getTriggerSourceId:()=>config.spreadsheet_id,getEventType:()=> 'ON_EDIT',getUniqueId:()=> 'synthetic-trigger'}]},
-  Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_a,text)=>Array.from(createHash('sha256').update(Buffer.isBuffer(text)?text:typeof text==='string'?text:Buffer.from(text)).digest()),
+  Utilities:{sleep:ms=>sleeps.push(ms),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_a,text)=>Array.from(createHash('sha256').update(Buffer.isBuffer(text)?text:typeof text==='string'?text:Buffer.from(text)).digest()),
     base64Decode:value=>Array.from(Buffer.from(value,'base64'),v=>v>127?v-256:v),newBlob:value=>({getBytes:()=>Array.from(Buffer.from(value),v=>v>127?v-256:v),getDataAsString:()=>Buffer.from(value).toString('utf8')}),
     ungzip:blob=>{const value=zlib.gunzipSync(Buffer.from(blob.getBytes()),{maxOutputLength:67108865});return {getBytes:()=>Array.from(value,v=>v>127?v-256:v),getDataAsString:()=>value.toString('utf8')};}},
   LockService:{getScriptLock:()=>({tryLock:()=>{if(locked || input.busy)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},
@@ -164,13 +164,18 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         const m=/^'確認'!([A-Z]+)([0-9]+):([A-Z]+)([0-9]+)$/.exec(range);
         if(!m)throw Error('unbounded column read');
         const number=s=>[...s].reduce((n,c)=>n*26+c.charCodeAt(0)-64,0),start=number(m[1])-1,end=number(m[3]),firstRow=Number(m[2])-1,height=Number(m[4])-firstRow;
+        gridReads.push({range,cells:(end-start)*height,compact:query.get('prettyPrint')==='false'});
+        if(height>1 && input.grid_malformed_over_cells && (end-start)*height>input.grid_malformed_over_cells || input.grid_malformed_single_row && height===1 && end-start>1)
+          return {getResponseCode:()=>200,getContentText:()=>'{"spreadsheetId":'};
+        if(height>1 && input.grid_oversized_over_cells && (end-start)*height>input.grid_oversized_over_cells)
+          return {getResponseCode:()=>200,getContentText:()=>'{"padding":"'+'.'.repeat(8000000)+'"}'};
         if((end-start)*height>49000 || height>2000 || end>uiWidth())throw Error('column read capacity');
         const rows=Array.from({length:height},(_,i)=>({values:Array.from({length:end-start},(_,j)=>{
           const value=columnGrid[firstRow+i]?.[start+j]??'',typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
           return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
         })}));
         return {getResponseCode:()=>input.rest_status??200,getContentText:()=>JSON.stringify({spreadsheetId:config.spreadsheet_id,
-          sheets:[{properties:{sheetId:sheetId('確認'),title:'確認',gridProperties:{rowCount:currentGridRows,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
+          sheets:[{properties:{sheetId:sheetId('確認'),title:input.grid_metadata_drift_after && gridReads.length>input.grid_metadata_drift_after?'Changed metadata':'確認',gridProperties:{rowCount:currentGridRows,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
             ...(input.column_tags_at_sheet?{developerMetadata:clone(columnMetadata)}:{}),...(columnRowGroups.length?{rowGroups:clone(columnRowGroups)}:{}),
             data:[{startRow:firstRow,startColumn:start,rowData:rows,rowMetadata:clone(columnRowMetadata.slice(firstRow,firstRow+height)),
               columnMetadata:columnColumnMetadata.slice(start,end).map((v,j)=>{
@@ -502,6 +507,7 @@ for(const command of input.commands || []) {
     else if(command.action==='capacity_source_digest')outputs.push(ctx.receiptCapacitySourceDigest_(command.value));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));
     else if(command.action==='column_cutover_backup')outputs.push(ctx.receiptColumnLegacyBackup_(ctx.receiptReviewConfig_()));
+    else if(command.action==='capacity_grid_backup')outputs.push(ctx.receiptColumnGridBackup_(ctx.receiptReviewConfig_(),true));
     else if(command.action==='column_cutover')outputs.push(ctx.receiptHostedColumnCutover(command.command));
     else if(command.action==='column_cutover_raw') {
       const query=new URLSearchParams({ranges:command.range,fields:command.fields || 'spreadsheetId,sheets(properties)'});
@@ -521,4 +527,4 @@ for(const command of input.commands || []) {
 process.stdout.write(JSON.stringify({cases,requests,ui,protections,ui_width:uiWidth(),column_grid:columnGrid??undefined,column_cells:columnGrid?columnCells:undefined,column_metadata:columnGrid?columnMetadata:undefined,
   column_row_metadata:columnGrid?columnRowMetadata:undefined,column_column_metadata:columnGrid?columnColumnMetadata:undefined,column_grid_properties:columnGrid?columnGridProperties:undefined,column_row_groups:columnGrid?columnRowGroups:undefined,
   tax,policy,tax_exists:taxExists,policy_exists:policyExists,outputs,errors,writes,gateGets,driveGets,decorations,properties,formulas,batches,validationCount,
-  hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,formula_cells:formulaCells??undefined}));
+  hiddenColumns,clearedValidations,notes,checkboxes,diagnostics,traces,restGets,spreadsheetReads,gridReads,sleeps,formula_cells:formulaCells??undefined}));
