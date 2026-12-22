@@ -89,7 +89,18 @@ def _needs_revalidation(record):
     if any(u['intent']is not None for u in record['units'].values()):return False
     return any(u['status']not in TERMINAL and u['intent']is None and not u['candidate'].get('ui_projected')
         and not u['candidate'].get('posting')and not u['candidate'].get('confirmation_journal')
-        and 'reread_item_structure_changed'in u['candidate']['record']['legacy']['hard_issues']for u in record['units'].values())
+        and ('reread_item_structure_changed'in u['candidate']['record']['legacy']['hard_issues']
+            or _legacy_total_prefill_failed(u['candidate']['record']['legacy']))for u in record['units'].values())
+
+
+def _legacy_total_prefill_failed(legacy):
+    # The old draft producer blanked a corroborated gross total whenever its
+    # item amounts did not already include tax. The saved last total alone is
+    # insufficient evidence: request a bounded fresh pair, never fill/approve
+    # the old amount from a zero difference or an inferred tax rate.
+    return (not legacy['hard_issues']and legacy['prefill']['amount']in ('',None)
+        and legacy['blank_reasons'].get('amount')==['field_validation_failed']
+        and sum(item['amount']for item in legacy['parsed']['items'])!=legacy['parsed']['total'])
 
 
 def due(record,now):
