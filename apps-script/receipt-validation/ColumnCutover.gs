@@ -487,6 +487,11 @@ function receiptPDFDraftRefreshCommand_(command,c,props) {
        all.some(r=>!same(r.page.source,s) || r.page.page_number<1 || r.page.page_number>s.page_count ||
          r.page.automatic_classification!=='normal' || r.page.observation_complete!==true || r.page.clearly_sensitive!==false ||
          ['medical','payroll','unknown'].includes(r.page.human_page_kind) || r.status==='privacy_observation_changed'))fail('registry');
+    // Refuse an oversized generated formula before pause or cell writes.
+    // A capacity change must not leave a draft halfway through decoration.
+    const generated=[...receiptColumnTotals_(plan.entry),receiptColumnResult_(plan.entry,
+      !!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews'))];
+    if(generated.some(f=>typeof f!=='string' || !f.startsWith('=') || f.length>REVIEW_COLUMN_LAYOUT.max_cell_text))fail('formula_capacity');
     const observation=receiptPDFDraftRefreshObserve_(plan.before_entry,ports,c);
     if(!observation.untouched || observation.input_digest!==plan.before_input_digest ||
        !same(observation.row.filter((_,i)=>![4,5,6].includes(i)),plan.before_row.filter((_,i)=>![4,5,6].includes(i))))fail('input');
