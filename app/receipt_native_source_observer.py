@@ -6,10 +6,12 @@ sharing authority. This observer supplies no admission, save, AI or posting
 capability. Production activation must remain a separate explicit operation.
 """
 from copy import deepcopy
+import json
 import re
 
 from .drive_run_state import StateError
 from .page_receipt_model import digest
+from .receipt_review_layout import PRIOR_ITEMS,MAX_ITEMS
 
 
 def require(value):
@@ -21,9 +23,10 @@ class CurrentNativeSource:
     def __init__(self, entry, services):
         from .receipt_review_purposes import check_case
         check_case(entry)
-        self._bind(entry['kind'],entry['native_ref'],services)
+        capacity=json.loads(entry['native_snapshot_json']).get('items_capacity',PRIOR_ITEMS)if entry['kind']=='pdf_accounting'else None
+        self._bind(entry['kind'],entry['native_ref'],services,item_capacity=capacity)
 
-    def _bind(self,kind,ref,services):
+    def _bind(self,kind,ref,services,*,item_capacity=None):
         from .receipt_purpose_owner import NativePurposeServices
         from .receipt_review_purposes import KINDS
         require(type(services) is NativePurposeServices)
@@ -31,7 +34,9 @@ class CurrentNativeSource:
         require(type(ref) is dict and set(ref)=={'namespace','key','snapshot_digest'}
             and ref['namespace']==KINDS[kind][2] and type(ref['key']) is str and 1<=len(ref['key'])<=500
             and type(ref['snapshot_digest']) is str and re.fullmatch('[a-f0-9]{64}',ref['snapshot_digest']))
+        require(item_capacity is None or type(item_capacity)is int and item_capacity in {PRIOR_ITEMS,MAX_ITEMS})
         self._entry,self._services=dict(kind=kind,native_ref=deepcopy(ref)),services
+        self._item_capacity=item_capacity
         self.read()
 
     @classmethod
@@ -63,7 +68,15 @@ class CurrentNativeSource:
             from .receipt_purpose_owner import observe_pdf
             service=services._get('pdf')
             require(type(service) is PDFReviews and type(service.store) is RegistryStore)
-            observed=observe_pdf(service.store,kind,key)
+            if kind=='pdf_accounting':
+                capacities=[self._item_capacity]if self._item_capacity is not None else list(dict.fromkeys([service.item_capacity,PRIOR_ITEMS,MAX_ITEMS]))
+                observed=None
+                for capacity in capacities:
+                    candidate=observe_pdf(service.store,kind,key,item_capacity=capacity)
+                    if digest(candidate)==entry['native_ref']['snapshot_digest']:
+                        observed=candidate;self._item_capacity=capacity;break
+                require(observed is not None)
+            else:observed=observe_pdf(service.store,kind,key)
             source=observed['source'] if kind=='pdf_structure' else observed['page']['source']
             owner_digest=service.config['owner_digest']
         require(digest(observed)==entry['native_ref']['snapshot_digest'])

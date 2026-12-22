@@ -164,6 +164,8 @@ class GeminiPageReceipts:
         self.calls=0
         self.responses=0
         self.last_diagnostic={}
+        self.checkpoint=None
+        self.cached_responses=0
     def analyze(self,page,payload,categories,*,expected_payload_sha256,render_proof):
         self.last_diagnostic={}
         fingerprint=sha256(payload).hexdigest()
@@ -194,8 +196,16 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
 上限は1ページ20枚・各レシート300明細。これを超える/不足する/不確実な分離はseparation_complete=false。
 カテゴリ一覧:
 '''+ '\n'.join(a+' / '+b for a,b in categories)
-        readings=[];proof=None
-        for reading in range(2):
+        readings=[];proof=None;self.cached_responses=0
+        if self.checkpoint is not None:
+            from .page_receipt_model import digest
+            readings=self.checkpoint.bind(dict(page=page.model_dump(),payload_sha256=fingerprint,
+                model=self.model,prompt_digest=digest(prompt),schema=response_wire_schema(),parser='wire-quantity-null-v1'))
+            self.cached_responses=len(readings)
+            if readings:
+                proof=self.permission(page,payload)
+                if proof.get('payload_sha256')!=fingerprint:raise StateError('page_payload_changed')
+        for reading in range(len(readings),2):
             if sha256(payload).hexdigest()!=fingerprint:raise StateError('page_payload_changed')
             kwargs={'model':self.model,'input':[{'type':'text','text':prompt},
                 {'type':'image','mime_type':'image/png','data':base64.b64encode(payload).decode('ascii')}],
@@ -211,20 +221,25 @@ item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置�
                     if proof.get('payload_sha256')!=fingerprint:raise StateError('page_payload_changed')
                     if sha256(base64.b64decode(kwargs['input'][1]['data'],validate=True)).hexdigest()!=fingerprint:
                         raise StateError('page_payload_changed')
+                    if self.checkpoint is not None:self.checkpoint.reserve(reading)
                     self.calls+=1
                     from .gemini_diagnostics import observe
                     response=observe(lambda:self.client.interactions.create(**kwargs),model=self.model,
                         mime_type='image/png',input_bytes=len(payload),reading=reading+1)
                     self.responses+=1
                     return response
-                if self.retry_reads:
+                if self.retry_reads and self.checkpoint is None:
                     from .gemini_read_retry import read
                     response=read(create)
                 else:response=create()
                 stage='response_schema'
                 if type(response.output_text) is not str or len(response.output_text.encode('utf-8'))>1024*1024:
                     raise StateError('page_response_resource_limit')
-                readings.append(parse_wire_response(response.output_text))
+                typed=parse_wire_response(response.output_text)
+                if self.checkpoint is not None:
+                    stage='checkpoint'
+                    self.checkpoint.received(reading,typed)
+                readings.append(typed)
             except Exception as error:
                 from .gemini_errors import gemini_api_status,is_gemini_api_error,transient_read_metadata
                 from pydantic import ValidationError

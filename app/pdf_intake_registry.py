@@ -40,17 +40,28 @@ def validate(value, anchor):
                 or len(canonical(value)) > MAX_BYTES):
             raise ValueError()
         for key, record in value['pages'].items():
-            if (set(record)-{'analysis_outcomes','analysis_retry'} != {'page', 'status', 'authority', 'units', 'analysis'}
+            if (set(record)-{'analysis_outcomes','analysis_retry','analysis_checkpoint','analysis_revision'} != {'page', 'status', 'authority', 'units', 'analysis'}
                     or page_key(record['page']) != key
                     or not isinstance(record['status'], str) or len(record['status']) > 80
                     or not isinstance(record['units'], dict) or len(record['units']) > 20
                     or not isinstance(record['authority'], dict)
                     or set(record['authority']) - {'single_page_ai'}
                     or not isinstance(record['analysis'], dict)
-                    or set(record['analysis']) - {'manifest', 'drafts', 'payload_hash', 'analyzed_at', 'expires_at'}):
+                    or set(record['analysis']) - {'manifest', 'drafts', 'payload_hash', 'analyzed_at', 'expires_at','parser_policy'}):
                 raise ValueError()
             from .pdf_analysis_outcomes import validate as validate_outcomes
             validate_outcomes(record)
+            if 'analysis_checkpoint' in record:
+                from .pdf_analysis_checkpoint import validate as validate_checkpoint
+                validate_checkpoint(record['analysis_checkpoint'])
+                if (record['analysis_checkpoint']['pending'] is not None)!=(record['status']=='analysis_started'):
+                    raise ValueError()
+            if 'analysis_revision'in record:
+                from .pdf_saved_analysis_revision import validate as validate_revision
+                validate_revision(record['analysis_revision'])
+            if 'parser_policy'in record['analysis']:
+                from .pdf_saved_analysis_revision import INITIAL_POLICY
+                if record['analysis']['parser_policy']!=INITIAL_POLICY:raise ValueError()
             for uid, unit in record['units'].items():
                 if (not uid.startswith('page-receipt-v1:') or len(uid) != 80
                         or set(unit) != {'status', 'candidate', 'posting_authority', 'intent', 'readback'}

@@ -1,5 +1,668 @@
 /** Separately approved OFF UI cutover. Existing owner, ScriptLock and Drive archive. */
 const REVIEW_COLUMN_CELL_FIELDS=['userEnteredValue','userEnteredFormat','dataValidation','note','textFormatRuns','chipRuns'];
+function receiptCapacityBackupReference_(ref,owner) {
+  if(!purposeKeys_(ref,['file_id','folder_id','version','compressed_sha256','raw_sha256','compressed_bytes','raw_bytes','owner_email','sa_email']) ||
+     ref.owner_email!==owner || typeof owner!=='string' || !owner || typeof ref.sa_email!=='string' || !ref.sa_email || owner===ref.sa_email ||
+     !['file_id','folder_id'].every(k=>typeof ref[k]==='string' && /^[A-Za-z0-9_-]{10,150}$/.test(ref[k])) || ref.file_id===ref.folder_id ||
+     typeof ref.version!=='string' || !/^[1-9][0-9]{0,19}$/.test(ref.version) ||
+     !['compressed_sha256','raw_sha256'].every(k=>typeof ref[k]==='string' && /^[a-f0-9]{64}$/.test(ref[k])) ||
+     !Number.isInteger(ref.compressed_bytes) || ref.compressed_bytes<=0 || ref.compressed_bytes>4194304 ||
+     !Number.isInteger(ref.raw_bytes) || ref.raw_bytes<=0 || ref.raw_bytes>67108864)throw Error('receipt_capacity_backup_changed');
+}
+function receiptCapacityBackupMetadata_(value,ref) {
+  const permissions=(value.permissions || []).filter(p=>!p.deleted).map(p=>[p.type??null,p.role??null,p.emailAddress??null]).sort();
+  if(value.id!==ref.file_id || value.mimeType!=='application/gzip' || value.trashed!==false || value.size!==String(ref.compressed_bytes) ||
+     value.version!==ref.version || value.sha256Checksum!==ref.compressed_sha256 || receiptCanonical_(value.parents)!==receiptCanonical_([ref.folder_id]) ||
+     receiptCanonical_(value.owners)!==receiptCanonical_([{emailAddress:ref.owner_email}]) ||
+     receiptCanonical_(permissions)!==receiptCanonical_([['user','owner',ref.owner_email],['user','writer',ref.sa_email]].sort()))throw Error('receipt_capacity_backup_changed');
+}
+function receiptCapacityJsonMember_(text,wanted) {
+  // The backup producer writes canonical ASCII JSON. Hash its exact member
+  // bytes: JSON.parse would erase the distinction between Python 1.0 and 1.
+  // Structural scanning keeps braces/keys inside owner notes harmless.
+  const quoted=start=>{let i=start+1;for(;i<text.length;i++){if(text[i]==='\\')i++;else if(text[i]==='"')return i+1;}throw Error('receipt_capacity_backup_json');};
+  let i=1;
+  while(i<text.length) {
+    while(/\s/.test(text[i] || '') && i<text.length)i++;
+    if(text[i]!== '"')break;
+    const end=quoted(i),key=JSON.parse(text.slice(i,end));i=end;
+    while(i<text.length && /\s/.test(text[i]))i++;
+    if(text[i++]!==':')break;
+    while(i<text.length && /\s/.test(text[i]))i++;
+    const start=i;let depth=0;
+    for(;i<text.length;i++) {
+      const ch=text[i];
+      if(ch==='"'){i=quoted(i)-1;continue;}
+      if(ch==='{' || ch==='[')depth++;
+      else if(ch==='}' || ch===']'){if(depth===0)break;depth--;}
+      else if(ch===',' && depth===0)break;
+    }
+    if(key===wanted)return text.slice(start,i).trim();
+    if(text[i]!==',')break;i++;
+  }
+  throw Error('receipt_capacity_backup_json');
+}
+function receiptCapacityBackupDecode_(bytes,ref) {
+  receiptCapacityBackupReference_(ref,ref.owner_email);
+  const hash=raw=>Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,raw).map(b=>('0'+((b+256)%256).toString(16)).slice(-2)).join('');
+  const require=(value,stage)=>{if(!value)throw Error('receipt_capacity_backup_changed_'+stage);};
+  require(Array.isArray(bytes) && bytes.length===ref.compressed_bytes && hash(bytes)===ref.compressed_sha256,'compressed');
+  const n=bytes.length;
+  require(n>=18 && (bytes[0]&255)===31 && (bytes[1]&255)===139 && (bytes[2]&255)===8 && bytes[3]===0 &&
+    (((bytes[n-4]&255)+((bytes[n-3]&255)<<8)+((bytes[n-2]&255)<<16)+((bytes[n-1]&255)<<24))>>>0)===ref.raw_bytes,'gzip');
+  const blob=Utilities.ungzip(Utilities.newBlob(bytes,'application/gzip')),raw=blob.getBytes();
+  require(raw.length===ref.raw_bytes && hash(raw)===ref.raw_sha256,'raw');
+  const text=blob.getDataAsString('UTF-8'),value=JSON.parse(text),source=value.source,r=value.record;
+  require(purposeKeys_(value,['schema','source','catalog_rows','request_rows','record']) && value.schema==='receipt-review-capacity-backup-v1' &&
+    purposeKeys_(r,['captured_at','source_digest','catalog_digest','requests_digest','financial_write_count','new_uuids']) &&
+    r.financial_write_count===0 && r.new_uuids===0 && typeof r.captured_at==='string' && r.captured_at.length>0 && r.captured_at.length<=100 &&
+    ['catalog_rows','request_rows'].every(k=>Array.isArray(value[k]) && value[k].length>0 && value[k].every(Array.isArray)) &&
+    r.source_digest===receiptSheetsHash_(receiptCapacityJsonMember_(text,'source')) &&
+    r.catalog_digest===receiptSheetsHash_(receiptCapacityJsonMember_(text,'catalog_rows')) &&
+    r.requests_digest===receiptSheetsHash_(receiptCapacityJsonMember_(text,'request_rows')) &&
+    purposeKeys_(source,['properties','sheet_metadata','row_metadata','column_metadata','cells']),'body');
+  const p=source.properties,g=p.gridProperties,rows=g.rowCount,cols=g.columnCount;
+  require(p.title==='確認' && Number.isInteger(p.sheetId) && p.sheetId>=0 && Number.isInteger(rows) && rows>=444 && rows<=1400 &&
+    Number.isInteger(cols) && cols>=2 && cols<=512 && rows*cols<=750000 &&
+    source.sheet_metadata && typeof source.sheet_metadata==='object' && !Array.isArray(source.sheet_metadata) &&
+    Array.isArray(source.row_metadata) && source.row_metadata.length===rows && Array.isArray(source.column_metadata) && source.column_metadata.length===cols &&
+    [...source.row_metadata,...source.column_metadata].every(v=>v && typeof v==='object' && !Array.isArray(v)) &&
+    Array.isArray(source.cells) && source.cells.length<=750000,'dimensions');
+  const cursor=Array(cols).fill(0);
+  for(const request of source.cells) {
+    require(purposeKeys_(request,['repeatCell']),'request');const b=request.repeatCell,region=b.range;
+    require(purposeKeys_(b,['range','cell','fields']) && b.fields===REVIEW_COLUMN_CELL_FIELDS.join(',') &&
+      b.cell && typeof b.cell==='object' && !Array.isArray(b.cell) && Object.keys(b.cell).every(k=>REVIEW_COLUMN_CELL_FIELDS.includes(k)) &&
+      purposeKeys_(region,['sheetId','startRowIndex','endRowIndex','startColumnIndex','endColumnIndex']) && Object.values(region).every(Number.isInteger),'range');
+    const col=region.startColumnIndex;
+    require(region.sheetId===p.sheetId && col>=0 && col<cols && region.endColumnIndex===col+1 && region.startRowIndex===cursor[col] &&
+      cursor[col]<region.endRowIndex && region.endRowIndex<=rows,'coverage');cursor[col]=region.endRowIndex;
+  }
+  require(cursor.every(v=>v===rows),'complete');return value;
+}
+function receiptCapacityLoadBackup_(ref,c) {
+  receiptCapacityBackupReference_(ref,c.owner_email);
+  const url='https://www.googleapis.com/drive/v3/files/'+ref.file_id,options={method:'get',followRedirects:false,muteHttpExceptions:true,
+    headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}},fields='id,mimeType,size,sha256Checksum,parents,version,owners(emailAddress),permissions(type,role,emailAddress,deleted),trashed';
+  const metadata=()=>{
+    const reply=UrlFetchApp.fetch(url+'?fields='+encodeURIComponent(fields),options);
+    if(reply.getResponseCode()!==200)throw Error('receipt_capacity_backup_changed');
+    const value=JSON.parse(reply.getContentText());receiptCapacityBackupMetadata_(value,ref);return value;
+  };
+  const before=metadata(),reply=UrlFetchApp.fetch(url+'?alt=media',options);
+  if(reply.getResponseCode()!==200)throw Error('receipt_capacity_backup_changed');
+  const value=receiptCapacityBackupDecode_(reply.getContent(),ref);
+  if(receiptCanonical_(metadata())!==receiptCanonical_(before))throw Error('receipt_capacity_backup_changed');
+  return value;
+}
+/** Pure capacity plan. Does not change the active manifest or Script properties. */
+function receiptCapacityShiftRange_(source) {
+  const r={...source};
+  if(r.startRowIndex!==undefined){const v=r.startRowIndex;r.startRowIndex=v<388?v:v<428?v+540:v+600;}
+  if(r.endRowIndex!==undefined){const v=r.endRowIndex;r.endRowIndex=v<=388?v:v<=428?v+540:v+600;}
+  return r;
+}
+function receiptCapacityMetadataRequests_(before) {
+  const s=before.sheet_metadata || {},sid=before.properties.sheetId,groups=s.rowGroups || [],remove=[],restore=[];
+  const require=v=>{if(!v)throw Error('review_capacity_metadata_changed');};
+  require(!['merges','charts','slicers','tables','conditionalFormats','bandedRanges','basicFilter','filterViews'].some(k=>s[k] &&
+    (Array.isArray(s[k])?s[k].length:Object.keys(s[k]).length)));
+  const expected=receiptColumnGroups_(sid,[],true,REVIEW_COLUMN_LAYOUT_V1).filter(r=>r.addDimensionGroup).map(r=>receiptCanonical_(r.addDimensionGroup.range));
+  require(new Set(groups.map(g=>receiptCanonical_(g.range))).size===groups.length);
+  for(const group of groups) {
+    require(group.depth===1 && expected.includes(receiptCanonical_(group.range)) && typeof(group.collapsed??false)==='boolean');
+    remove.push({deleteDimensionGroup:{range:group.range}});
+    restore.push({addDimensionGroup:{range:group.range}},{updateDimensionGroup:{dimensionGroup:group,fields:'collapsed'}});
+  }
+  for(const guard of s.protectedRanges || []) {
+    require(!guard.namedRangeId);
+    const value={protectedRangeId:guard.protectedRangeId,range:receiptCapacityShiftRange_(guard.range)};
+    if(guard.unprotectedRanges)value.unprotectedRanges=guard.unprotectedRanges.map(receiptCapacityShiftRange_);
+    restore.push({updateProtectedRange:{protectedRange:value,fields:'range,unprotectedRanges'}});
+  }
+  if(before.row_metadata) {
+    const rows=before.row_metadata;require(rows.length===before.properties.gridProperties.rowCount && rows.every(r=>!r.developerMetadata?.length));
+    const values=rows.map(r=>Object.fromEntries(['pixelSize','hiddenByUser'].filter(k=>Object.prototype.hasOwnProperty.call(r,k)).map(k=>[k,r[k]])));
+    for(const [low,high]of [[0,388],[388,428],[428,rows.length]]) {
+      let start=low;
+      while(start<high) {
+        let end=start+1;while(end<high && receiptCanonical_(values[end])===receiptCanonical_(values[start]))end++;
+        const mapped=receiptCapacityShiftRange_({startRowIndex:start,endRowIndex:end});
+        restore.push({updateDimensionProperties:{range:{sheetId:sid,dimension:'ROWS',startIndex:mapped.startRowIndex,endIndex:mapped.endRowIndex},
+          properties:values[start],fields:'pixelSize,hiddenByUser'}});start=end;
+      }
+    }
+  }
+  return {remove,restore};
+}
+function receiptCapacityPrepare_(before,entries) {
+  const old=REVIEW_COLUMN_LAYOUT_V1,m=REVIEW_COLUMN_LAYOUT,p=before.properties,g=p.gridProperties,sid=p.sheetId,cells=before.cells;
+  const require=(value,stage='cell')=>{if(!value)throw Error('review_capacity_preimage_changed_'+stage);};
+  const metadata=receiptCapacityMetadataRequests_(before);
+  const scalar=cell=>{
+    const value=cell.effectiveValue || cell.userEnteredValue || {},keys=Object.keys(value);
+    if(!keys.length)return '';
+    require(keys.length===1 && ['stringValue','numberValue','boolValue'].includes(keys[0]));return value[keys[0]];
+  };
+  require(p.title==='確認' && Number.isInteger(g.rowCount) && g.rowCount>=444 && g.rowCount<=1400 &&
+    Number.isInteger(g.columnCount) && g.columnCount>=2 && g.columnCount<=512 && (g.rowCount+600)*g.columnCount<=750000 &&
+    cells.length===g.rowCount && cells.every(row=>row.length===g.columnCount),'bounds');
+  require(old.fields.every(([label],i)=>scalar(cells[i][0])===label),'labels');
+  require(cells.slice(old.fields.length).every(row=>row.every(cell=>!['userEnteredValue','note','chipRuns','textFormatRuns'].some(k=>cell[k] &&
+    (typeof cell[k]!=='object' || Object.keys(cell[k]).length)))),'tail');
+  const latest=new Map(entries.map(e=>[e.case_id,receiptReviewCase_(e)])),seen=new Set(),cases=[],added=[];
+  const update=(start,end,col,values,sparse=false)=>({updateCells:{range:{sheetId:sid,startRowIndex:start,endRowIndex:end,startColumnIndex:col,endColumnIndex:col+1},
+    rows:values.map(v=>sparse && v===''?{}:{values:[{userEnteredValue:receiptColumnLiteral_(v)}]}),fields:'userEnteredValue'}});
+  for(let col=1;col<g.columnCount;col++) {
+    const values=old.fields.map(([,key],i)=>{
+      const cell=cells[i][col],formula=cell.userEnteredValue?.formulaValue;
+      require(formula===undefined || [4,5,6,'item_count'].includes(key),'formula');
+      return [4,5,6].includes(key) && formula!==undefined && !cell.effectiveValue?'':scalar(cell);
+    });
+    if(values.every(v=>v===''))continue;
+    const e=latest.get(values[0]);require(e && !seen.has(e.case_id),'case');seen.add(e.case_id);
+    const logical=receiptColumnFrom_(values,e,old),expanded=receiptColumnExpand_(logical,e,m),target=receiptColumnTo_(expanded,e,m);
+    require(logical.every((v,i)=>i===6 || receiptCanonical_(v)===receiptCanonical_(expanded[i])),'expansion');
+    for(const [start,end]of [[388,928],[968,1028]])
+      if(target.slice(start,end).some(v=>v!==''))added.push(update(start,end,col,target.slice(start,end),true));
+    for(const key of ['legend','section','item_count','layout']) {
+      const row=m.fields.findIndex(f=>f[1]===key);added.push(update(row,row+1,col,[target[row]]));
+    }
+    cases.push({column:col,entry:e,logical,expanded});
+  }
+  require(seen.size===latest.size,'inventory');
+  const labels=[];
+  for(const [start,end]of [[388,928],[968,1028],[m.fields.length-1,m.fields.length]])
+    labels.push(update(start,end,0,m.fields.slice(start,end).map(f=>f[0])));
+  const requests=[...metadata.remove,{insertDimension:{range:{sheetId:sid,dimension:'ROWS',startIndex:388,endIndex:928},inheritFromBefore:true}},
+    {insertDimension:{range:{sheetId:sid,dimension:'ROWS',startIndex:968,endIndex:1028},inheritFromBefore:true}},...labels,...added,...metadata.restore];
+  return {cases,requests};
+}
+function receiptCapacityDecorationRequests_(requests,allowPromoted=false) {
+  // Non-overlapping, single-cell generated decoration only. Merge identical
+  // horizontal runs, then identical vertical runs; preserve the exact masks.
+  // No owner values, UUIDs, notes or formulas can enter this compactor.
+  if(typeof allowPromoted!=='boolean')throw Error('receipt_capacity_decoration_changed');
+  const rows=new Map();
+  for(const request of requests) {
+    const u=request.updateCells,r=u?.range,cell=u?.rows?.[0]?.values?.[0];
+    const logical=r && REVIEW_COLUMN_LAYOUT.fields[r.startRowIndex]?.[1];
+    const target=Number.isInteger(logical) && (logical>=9 && logical<81?(logical-9)%9===6:logical>=112 && (logical-112)%9===6);
+    const oldEditable=[7,8,96,103].includes(logical) || Number.isInteger(logical) && (logical>=9 && logical<81?(logical-9)%9<8:logical>=112 && logical<400 && (logical-112)%9<8);
+    if(!purposeKeys_(request,['updateCells']) || !r || r.endRowIndex!==r.startRowIndex+1 || r.endColumnIndex!==r.startColumnIndex+1 ||
+       !Object.values(r).every(Number.isInteger) || r.sheetId<0 || r.startColumnIndex<1 || r.endColumnIndex>512 ||
+       !(u.fields==='dataValidation'?r.startRowIndex<388 && target:r.startRowIndex>=388 && r.startRowIndex<928 || r.startRowIndex>=968 && r.startRowIndex<1028 || allowPromoted && oldEditable) ||
+       u.rows.length!==1 || u.rows[0].values.length!==1 || !['dataValidation','userEnteredFormat.backgroundColor,dataValidation'].includes(u.fields) ||
+       !cell || Object.keys(cell).some(k=>!['userEnteredFormat','dataValidation'].includes(k)) ||
+       cell.userEnteredFormat && Object.keys(cell.userEnteredFormat).some(k=>k!=='backgroundColor'))throw Error('receipt_capacity_decoration_changed');
+    const key=receiptCanonical_([r.sheetId,r.startRowIndex,u.fields,cell]),value=rows.get(key) || {range:r,cell,fields:u.fields,cols:[]};
+    if(value.cols.includes(r.startColumnIndex))throw Error('receipt_capacity_decoration_changed');
+    value.cols.push(r.startColumnIndex);rows.set(key,value);
+  }
+  const horizontal=[];
+  for(const value of rows.values()) {
+    const cols=value.cols.sort((a,b)=>a-b);let start=cols[0],end=start+1;
+    const put=()=>horizontal.push({repeatCell:{range:{...value.range,startColumnIndex:start,endColumnIndex:end},cell:value.cell,fields:value.fields}});
+    for(const col of cols.slice(1)){if(col===end)end++;else{put();start=col;end=col+1;}}put();
+  }
+  horizontal.sort((a,b)=>a.repeatCell.range.startRowIndex-b.repeatCell.range.startRowIndex);
+  const out=[],last=new Map();
+  for(const request of horizontal) {
+    const b=request.repeatCell,r=b.range,key=receiptCanonical_([r.sheetId,r.startColumnIndex,r.endColumnIndex,b.fields,b.cell]),prior=last.get(key);
+    if(prior && prior.repeatCell.range.endRowIndex===r.startRowIndex)prior.repeatCell.range.endRowIndex=r.endRowIndex;
+    else{out.push(request);last.set(key,request);}
+  }
+  return out;
+}
+function receiptCapacityStyleRequests_(sheetId,columns) {
+  const out=[];
+  for(const source of receiptColumnStyleRequests_(sheetId,columns,REVIEW_COLUMN_LAYOUT)) {
+    const body=source.repeatCell || source.updateBorders || source.updateDimensionProperties;if(!body)continue;
+    const r=body.range;if(r.dimension && r.dimension!=='ROWS')continue;
+    const start=r.dimension?r.startIndex:r.startRowIndex,end=r.dimension?r.endIndex:r.endRowIndex;
+    for(const [a,b]of [[388,928],[968,1028]]) {
+      if(start>=b || end<=a)continue;
+      const request=JSON.parse(JSON.stringify(source)),value=request.repeatCell || request.updateBorders || request.updateDimensionProperties;
+      if(r.dimension){value.range.startIndex=Math.max(start,a);value.range.endIndex=Math.min(end,b);}
+      else{value.range.startRowIndex=Math.max(start,a);value.range.endRowIndex=Math.min(end,b);}
+      out.push(request);
+    }
+  }
+  return out;
+}
+function receiptCapacityArchivePlan_(archive,spreadsheetId) {
+  const source=archive.source,g=source.properties.gridProperties,old=REVIEW_COLUMN_LAYOUT_V1;
+  const cells=Array.from({length:g.rowCount},()=>Array.from({length:g.columnCount},()=>({})));
+  for(const request of source.cells) {
+    const b=request.repeatCell,r=b.range;
+    for(let row=r.startRowIndex;row<r.endRowIndex;row++)cells[row][r.startColumnIndex]={...b.cell};
+  }
+  const entries=archive.catalog_rows.slice(1).map(row=>JSON.parse(row[4])),latest=new Map(entries.map(e=>[e.case_id,e]));
+  for(let col=1;col<g.columnCount;col++) {
+    const id=cells[0][col].userEnteredValue?.stringValue;if(!id)continue;
+    const e=latest.get(id);if(!e)throw Error('receipt_capacity_archive_case_changed');
+    let count=0;
+    for(let i=0;i<40;i++) {
+      const row=old.fields.findIndex(f=>f[1]===receiptColumnOffset_(i,old)),value=cells[row][col].userEnteredValue || {};
+      if((value.stringValue??value.numberValue??value.boolValue??'')!=='')count++;
+    }
+    old.fields.forEach(([,key],row)=>{
+      const cell=cells[row][col];if(cell.userEnteredValue?.formulaValue===undefined)return;
+      if([4,5,6].includes(key))cell.effectiveValue={stringValue:''};
+      else if(key==='item_count')cell.effectiveValue={numberValue:Math.max(e.schema==='receipt-review-b1'?e.candidate_rows.length:0,count)};
+      else throw Error('receipt_capacity_archive_formula_changed');
+    });
+  }
+  const before={spreadsheet_id:spreadsheetId,properties:source.properties,sheet_metadata:source.sheet_metadata,
+    row_metadata:source.row_metadata,column_metadata:source.column_metadata,cells};
+  return {...receiptCapacityPrepare_(before,entries),before};
+}
+function receiptCapacityCasesDigest_(plan) {
+  return receiptSheetsHash_(receiptCanonical_(plan.cases.map(c=>[c.column,c.entry.case_id,c.entry.request_id,c.logical.filter((_,i)=>![4,5,6].includes(i))])));
+}
+function receiptCapacityBatches_(items,kind) {
+  if(!Array.isArray(items) || items.length>50000 || !['requests','formulas'].includes(kind))throw Error('receipt_capacity_batch_changed');
+  const payload=values=>kind==='requests'?{requests:values}:{valueInputOption:'USER_ENTERED',data:values};
+  const bytes=value=>Utilities.newBlob(JSON.stringify(value)).getBytes().length,base=bytes(payload([])),out=[];
+  let batch=[],size=base;
+  for(const item of items) {
+    const length=bytes(item);if(length+base>2000000)throw Error('receipt_capacity_batch_changed');
+    if(size+length+(batch.length?1:0)>2000000){out.push(batch);batch=[];size=base;}
+    size+=length+(batch.length?1:0);batch.push(item);
+  }
+  if(batch.length)out.push(batch);return out;
+}
+function receiptCapacityRows_(plan,before,requests) {
+  const rows=Array.from({length:before.properties.gridProperties.columnCount-1},()=>Array(REVIEW_COLUMN_LAYOUT.width).fill(''));
+  rows.columnBindings=new Map();rows.columnCells=new Map();
+  const tags=before.column_metadata.flatMap(v=>v.developerMetadata || []).filter(v=>v.metadataKey===REVIEW_COLUMN_METADATA);
+  if(tags.length!==plan.cases.length || (before.sheet_metadata.developerMetadata || []).some(v=>v.metadataKey===REVIEW_COLUMN_METADATA))throw Error('receipt_capacity_case_binding');
+  for(const item of plan.cases) {
+    const found=tags.filter(v=>v.metadataValue===item.entry.case_id),expected={locationType:'COLUMN',dimensionRange:{sheetId:before.properties.sheetId,
+      dimension:'COLUMNS',startIndex:item.column,endIndex:item.column+1}};
+    if(found.length!==1 || !Number.isInteger(found[0].metadataId) || found[0].metadataId<=0 || found[0].visibility!=='DOCUMENT' ||
+       receiptCanonical_(found[0].location)!==receiptCanonical_(expected))throw Error('receipt_capacity_case_binding');
+    rows[item.column-1]=item.expanded;rows.columnBindings.set(item.entry.case_id,found[0].metadataId);
+    for(let row=0;row<388;row++)rows.columnCells.set(row+':'+item.column,before.cells[row][item.column]);
+  }
+  return {rows,registered:new Set(requests.slice(1).map(r=>r[0])),formulaData:[],capacityOnly:true,decorationRequests:[]};
+}
+function receiptCapacityVerifyInputs_(ss,ports,plan) {
+  const rows=receiptColumnVerifyControls_(ss,ports),inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
+  if(rows.filter(row=>row[0]).length!==plan.cases.length || plan.cases.some(c=>
+    receiptCanonical_(inputs(rows[c.column-1] || []))!==receiptCanonical_(inputs(c.expanded))))throw Error('receipt_capacity_input_changed');
+  return rows;
+}
+function receiptCapacitySnapshotDigest_(value) {
+  const typed=v=>{
+    if(v===null)return ['null'];
+    if(typeof v==='boolean')return ['bool',v?'true':'false'];
+    if(typeof v==='string')return ['string',v];
+    if(typeof v==='number') {
+      if(!Number.isFinite(v) || Number.isInteger(v) && !Number.isSafeInteger(v))throw Error('receipt_capacity_snapshot_number');
+      const view=new DataView(new ArrayBuffer(8));view.setFloat64(0,v,false);
+      return ['number',Array.from({length:8},(_,i)=>view.getUint8(i).toString(16).padStart(2,'0')).join('')];
+    }
+    if(Array.isArray(v))return ['array',v.map(typed)];
+    if(!v || typeof v!=='object')throw Error('receipt_capacity_snapshot_type');
+    return ['object',Object.keys(v).sort().map(k=>[k,typed(v[k])])];
+  };
+  return receiptSheetsHash_(receiptCanonical_(typed(value)));
+}
+function receiptCapacitySourceShape_(source) {
+  const metadata={...source.sheet_metadata},compare=(a,b)=>{const x=receiptCanonical_(a),y=receiptCanonical_(b);return x<y?-1:x>y?1:0;};
+  if(Object.prototype.hasOwnProperty.call(metadata,'protectedRanges'))metadata.protectedRanges=metadata.protectedRanges.map(g=>{
+    const result={...g};
+    result.unprotectedRanges=[...(result.unprotectedRanges || [])].sort(compare);
+    return result;
+  }).sort((a,b)=>a.protectedRangeId-b.protectedRangeId);
+  for(const key of ['rowGroups','columnGroups'])if(Object.prototype.hasOwnProperty.call(metadata,key))
+    metadata[key]=metadata[key].map(g=>({...g,collapsed:g.collapsed??false})).sort(compare);
+  return {...source,sheet_metadata:metadata};
+}
+function receiptCapacitySourceDigest_(source) {return receiptCapacitySnapshotDigest_(receiptCapacitySourceShape_(source));}
+function receiptCapacitySourceEqual_(a,b) {return receiptCanonical_(receiptCapacitySourceShape_(a))===receiptCanonical_(receiptCapacitySourceShape_(b));}
+function receiptCapacityRestorePlan_(plan,current) {
+  const before=plan.before,sid=before.properties.sheetId,metadata=before.sheet_metadata;
+  const structure=(current.sheet_metadata.rowGroups || []).map(g=>({deleteDimensionGroup:{range:g.range}}));
+  for(const [startIndex,endIndex]of [[968,1028],[388,928]])structure.push({deleteDimension:{range:{sheetId:sid,dimension:'ROWS',startIndex,endIndex}}});
+  for(const group of metadata.rowGroups || [])structure.push({addDimensionGroup:{range:group.range}},{updateDimensionGroup:{dimensionGroup:group,fields:'collapsed'}});
+  for(const guard of metadata.protectedRanges || [])structure.push({updateProtectedRange:{
+    protectedRange:Object.fromEntries(['protectedRangeId','range','unprotectedRanges'].filter(k=>Object.prototype.hasOwnProperty.call(guard,k)).map(k=>[k,guard[k]])),fields:'range,unprotectedRanges'}});
+  const cells=[];
+  before.cells.forEach((values,row)=>values.forEach((original,col)=>{
+    const shifted=row<388?row:row<428?row+540:row+600;
+    if(receiptCanonical_(receiptColumnEntered_(original))===receiptCanonical_(receiptColumnEntered_(current.cells[shifted][col])))return;
+    cells.push({repeatCell:{range:{sheetId:sid,startRowIndex:row,endRowIndex:row+1,startColumnIndex:col,endColumnIndex:col+1},
+      cell:receiptColumnEntered_(original),fields:REVIEW_COLUMN_CELL_FIELDS.join(',')}});
+  }));
+  return {structure,cells,new_uuids:0,financial_write_count:0};
+}
+function receiptPDFDraftRefreshPlan_(plan) {
+  const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),fail=()=>{throw Error('receipt_pdf_draft_refresh_changed');};
+  if(!purposeKeys_(plan,['schema','before_entry','before_request','before_row','before_input_digest','entry','request','row',
+    'registry_digest','registry_file_id','registry_payload_sha256','unit_digest','unit_snapshot_digest','capacity','posting_authority','financial_write_count','digest']))fail();
+  const body={...plan};delete body.digest;
+  if(plan.schema!=='receipt-pdf-held-draft-refresh-v1' || plan.digest!==receiptCapacitySnapshotDigest_(body) ||
+     plan.capacity!==100 || plan.posting_authority!==false || plan.financial_write_count!==0)fail();
+  const old=purposeReviewCase_(plan.before_entry),entry=purposeReviewCase_(plan.entry),
+    a=JSON.parse(old.native_snapshot_json),b=JSON.parse(entry.native_snapshot_json);
+  if(old.kind!=='pdf_accounting' || entry.kind!=='pdf_accounting' ||
+     !['native_pdf_unit_item_capacity','native_pending_unknown_no_retry'].includes(old.hold_reason) || entry.hold_reason ||
+     ['schema','case_id','kind','purpose','source','original_url','display','request_id'].some(k=>!same(old[k],entry[k])) ||
+     !entry.source || !['normal','unknown'].includes(entry.source.classification) ||
+     entry.native_ref.namespace!=='pdf_registry' || old.native_ref.namespace!=='pdf_registry' || entry.native_ref.key!==old.native_ref.key ||
+     ['page_key','page','unit_id','unit_digest'].some(k=>!same(a[k],b[k])) || b.unit_digest!==plan.unit_digest ||
+     b.items_capacity!==100 || b.items_hold!=='' || !b.items_view ||
+     !Array.isArray(b.items_view.item_ids) || b.items_view.item_ids.length<1 || b.items_view.item_ids.length>100 ||
+     new Set(b.items_view.item_ids).size!==b.items_view.item_ids.length ||
+     b.page?.automatic_classification!=='normal' || b.page.observation_complete!==true || b.page.clearly_sensitive!==false ||
+     ['medical','payroll','unknown'].includes(b.page.human_page_kind) || b.page.source?.source_file_id!==entry.source.source_id ||
+     b.page.source.source_content_hash!==entry.source.sha256)fail();
+  if(old.hold_reason==='native_pdf_unit_item_capacity') {
+    if((a.items_capacity || 40)!==40 || a.items_hold!==old.hold_reason || a.items_view!==null || b.items_view.item_ids.length<=40)fail();
+  } else if(a.items_hold!=='' || !same(a.items_view?.item_ids,b.items_view.item_ids))fail();
+  for(const [e,r]of [[old,plan.before_request],[entry,plan.request]]) {
+    if(!purposeKeys_(r,['schema','state','phase','kind','purpose','case_id','native_ref','entry_digest','snapshot_digest']) ||
+       r.schema!=='receipt-native-review-request-v1' || r.state!=='draft' || r.phase!=='intake' || r.kind!==e.kind || r.purpose!==e.purpose ||
+       r.case_id!==e.case_id || !same(r.native_ref,e.native_ref) || r.entry_digest!==receiptSheetsHash_(receiptCanonical_(e)) ||
+       r.snapshot_digest!==e.baseline_digest)fail();
+  }
+  const inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
+  if(!Array.isArray(plan.before_row) || plan.before_row.length!==REVIEW_COLUMN_LAYOUT.width ||
+     !same(inputs(plan.before_row),inputs(receiptColumnExpand_(purposeReviewRow_(old),old))) ||
+     plan.before_input_digest!==receiptSheetsHash_(receiptCanonical_(inputs(plan.before_row))) ||
+     !same(plan.row,receiptColumnExpand_(purposeReviewRow_(entry),entry)) ||
+     !/^[A-Za-z0-9_-]{10,150}$/.test(plan.registry_file_id || '') ||
+     ['registry_digest','registry_payload_sha256','unit_digest','unit_snapshot_digest'].some(k=>!/^[a-f0-9]{64}$/.test(plan[k] || '')))fail();
+  return plan;
+}
+function receiptPDFDraftRefreshBundle_(batch) {
+  if(!purposeKeys_(batch,['schema','config','selection','plans_packed','before_catalog_digest','catalog_digest','requests_digest',
+       'before_source_digest','new_uuids','posting_authority','financial_write_count','digest']))throw Error('receipt_pdf_draft_refresh_changed');
+  const body={...batch};delete body.digest;
+  if(batch.schema!=='receipt-pdf-held-draft-refresh-batch-v1' || batch.digest!==receiptCapacitySnapshotDigest_(body) ||
+     batch.new_uuids!==0 || batch.posting_authority!==false || batch.financial_write_count!==0 ||
+     !Array.isArray(batch.plans_packed) || batch.plans_packed.length<1 || batch.plans_packed.length>32 ||
+     ['before_catalog_digest','catalog_digest','requests_digest','before_source_digest'].some(k=>!/^[a-f0-9]{64}$/.test(batch[k] || '')))
+    throw Error('receipt_pdf_draft_refresh_changed');
+  const plans=batch.plans_packed.map(v=>receiptPDFDraftRefreshPlan_(receiptColumnArchiveUnpack_(v))),selected=batch.selection;
+  if(new Set(plans.map(p=>p.entry.case_id)).size!==plans.length || new Set(plans.map(p=>p.entry.request_id)).size!==plans.length ||
+     new Set(plans.map(p=>p.registry_file_id+':'+p.registry_payload_sha256)).size!==1 ||
+     !purposeKeys_(selected,['record_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle']) ||
+     selected.record_digest!==receiptSheetsHash_(receiptCanonical_(batch.config)) || selected.owner_quiescence_confirmed!==true ||
+     typeof selected.approval_reference!=='string' || !selected.approval_reference || selected.approval_reference.length>1000 ||
+     !['already_off','pause_and_resume'].includes(selected.receiver_lifecycle))throw Error('receipt_pdf_draft_refresh_changed');
+  return plans;
+}
+function receiptPDFDraftRefreshObserve_(entry,ports,c) {
+  if(!receiptColumnActive_() || receiptColumnLayout_().digest!==REVIEW_COLUMN_LAYOUT.digest ||
+     entry.kind!=='pdf_accounting' || !['native_pdf_unit_item_capacity','native_pending_unknown_no_retry'].includes(entry.hold_reason))
+    throw Error('receipt_pdf_draft_refresh_changed');
+  const same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),catalog=receiptReviewCatalog_(ports),
+    found=catalog.entries.filter(e=>e.case_id===entry.case_id || e.request_id===entry.request_id),history=receiptReviewRequests_(ports,catalog.entries);
+  if(found.length!==1 || !same(found[0],entry) || history.slice(1).some(r=>r[0]===entry.request_id || r[1]===entry.case_id))
+    throw Error('receipt_pdf_draft_refresh_owned');
+  const sheet=SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認'),rows=receiptColumnRead_(c,sheet,catalog.entries),
+    matches=rows.map((r,i)=>({r,i})).filter(x=>x.r[0]===entry.case_id);
+  if(matches.length!==1)throw Error('receipt_pdf_draft_refresh_changed');
+  const {r:row,i:index}=matches[0],expected=receiptColumnExpand_(purposeReviewRow_(entry),entry),
+    inputs=r=>r.filter((_,i)=>![4,5,6].includes(i));
+  let formulas=0;
+  REVIEW_COLUMN_LAYOUT.fields.forEach(([,key],at)=>{
+    if(![4,5,6,'item_count'].includes(key) && rows.columnCells.get(at+':'+(index+1))?.userEnteredValue?.formulaValue)formulas++;
+  });
+  return {entry,row,entry_digest:receiptSheetsHash_(receiptCanonical_(entry)),input_digest:receiptSheetsHash_(receiptCanonical_(inputs(row))),
+    untouched:formulas===0 && same(inputs(row),inputs(expected)),formula_inputs:formulas,financial_write_count:0};
+}
+function receiptPDFDraftRefreshCommand_(command,c,props) {
+  const fail=code=>{throw Error('receipt_pdf_draft_refresh_'+code);},same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b);
+  if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
+     !['capacity_refresh_pause','capacity_refresh_apply','capacity_refresh_finish','capacity_refresh_resume'].includes(command.action) ||
+     !/^[a-f0-9]{64}$/.test(command.record_digest || '') || !/^[a-f0-9]{64}$/.test(command.payload_sha256 || '') ||
+     !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id || ''))fail('command');
+  const action=command.action.slice(17),pause=action==='pause',resume=action==='resume',after=action==='finish' || resume,
+    fence='pdf-draft-refresh:'+command.record_digest;
+  if(!receiptColumnActive_() || receiptColumnLayout_().digest!==REVIEW_COLUMN_LAYOUT.digest || props.getProperty('RECEIPT_GITHUB_TOKEN')!==null ||
+     (pause?!c.enabled || props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true' || props.getProperty(REVIEW_STOP):
+       c.enabled || ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)) || props.getProperty(REVIEW_STOP)!==(action==='finish'?fence:null)))fail('fence');
+  const get=id=>{
+    const reply=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+id+'?alt=media',
+      {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+    if(reply.getResponseCode()!==200)fail('read_unknown');return reply.getContentText();
+  };
+  const text=get(command.file_id);if(text.length>RECEIPT_ROOT_MAX_TEXT_UNITS_ || receiptSheetsHash_(text)!==command.payload_sha256)fail('native');
+  const root=receiptStorageDecodeRoot_(text),state=root.receipt_hosted_v1,op=root.receipt_review_column_cutover_history?.[command.record_digest],
+    batch=op?.batch,plans=receiptPDFDraftRefreshBundle_(batch),config=batch.config,selected=batch.selection,
+    parent=root.receipt_review_column_cutover_history?.[selected.record_digest];
+  if(root.manifest?.owner_email!==c.owner_email || root.manifest.spreadsheet_id===c.spreadsheet_id ||
+     state?.schema!=='receipt_hosted_v1' || state.enabled!==true || state.stopped!==false || state.financial_write_enabled!==false ||
+     op.schema!==batch.schema || op.phase!=={pause:'started',apply:'started',finish:'verified',resume:'restart_started'}[action] ||
+     batch.digest!==command.record_digest || !same(op.config,config) ||
+     !purposeKeys_(config,['schema','source_layout','target_layout','native_file_id','spreadsheet_id','backup','source_digest','catalog_digest',
+       'requests_digest','cases_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle']) ||
+     config.schema!=='receipt-review-capacity-cutover-v1' || config.native_file_id!==command.file_id || config.spreadsheet_id!==c.spreadsheet_id ||
+     config.source_layout!==REVIEW_COLUMN_LAYOUT_V1.digest || config.target_layout!==REVIEW_COLUMN_LAYOUT.digest ||
+     config.owner_quiescence_confirmed!==true || !parent || parent.schema!==config.schema || parent.phase!=='complete' ||
+     !same(parent.config,config) || parent.readback?.verified!==true || Object.hasOwn(parent,'restoration') ||
+     (pause || resume) && selected.receiver_lifecycle!=='pause_and_resume' ||
+     Object.values(state.requests).some(r=>r.state==='started' || r.posting && r.posting.phase!=='complete') ||
+     Object.values(state.records).some(r=>!['analyzed','review','held','validated_unposted','synthetic_complete','posted'].includes(r.state)))fail('native');
+  receiptCapacityBackupReference_(config.backup,c.owner_email);
+  const ss=SpreadsheetApp.openById(c.spreadsheet_id),sheet=ss.getSheetByName('確認'),ports=receiptReviewPorts_(c),
+    catalog=receiptReviewCatalog_(ports),history=receiptReviewRequests_(ports,catalog.entries);
+  if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(u=>u.getEmail()!==c.owner_email) ||
+     receiptCapacitySnapshotDigest_(history)!==batch.requests_digest ||
+     receiptCapacitySnapshotDigest_(catalog.rows)!==(after?batch.catalog_digest:batch.before_catalog_digest))fail('history');
+  for(const plan of plans) {
+    const e=after?plan.entry:plan.before_entry,r=after?plan.request:plan.before_request,
+      found=catalog.entries.filter(v=>v.case_id===e.case_id || v.request_id===e.request_id);
+    if(found.length!==1 || !same(found[0],e) || !same(state.requests[e.request_id],r) ||
+       history.slice(1).some(v=>v[0]===e.request_id || v[1]===e.case_id))fail('owned');
+  }
+  const current=receiptColumnGridBackup_(c,true),source={...current.source};delete source.spreadsheet_id;
+  if(after) {
+    if(op.readback?.verified!==true || !/^[a-f0-9]{64}$/.test(op.readback.postimage_digest || '') ||
+       receiptCapacitySourceDigest_(source)!==op.readback.postimage_digest)fail('postimage');
+    const rows=receiptColumnVerifyControls_(ss,ports),inputs=r=>r.filter((_,i)=>![4,5,6].includes(i));
+    for(const plan of plans)if(!same(inputs(rows.find(r=>r[0]===plan.entry.case_id) || []),inputs(plan.row)))fail('input');
+    if(resume) {
+      receiptReviewRegistrationEnableCore_(true);receiptHostedStartCore_();
+      return {record_digest:command.record_digest,receiver_resumed:true,financial_write_count:0};
+    }
+    props.deleteProperty(REVIEW_STOP);
+    return {record_digest:command.record_digest,verified:true,financial_write_count:0};
+  }
+  if(receiptCapacitySourceDigest_(source)!==batch.before_source_digest)fail('preimage');
+  const registryText=get(plans[0].registry_file_id);
+  if(Utilities.newBlob(registryText).getBytes().length>4194304 || receiptSheetsHash_(registryText)!==plans[0].registry_payload_sha256)fail('registry');
+  const registry=JSON.parse(registryText);
+  if(registry.schema!=='pdf-intake-current-v1' || !registry.pages || typeof registry.pages!=='object')fail('registry');
+  for(const plan of plans) {
+    const native=JSON.parse(plan.before_entry.native_snapshot_json),record=registry.pages[native.page_key],unit=record?.units?.[native.unit_id],
+      all=Object.values(registry.pages).filter(r=>r.page?.source?.source_file_id===plan.entry.source.source_id),s=native.page.source;
+    if(!same(record?.page,native.page) || receiptCapacitySnapshotDigest_(unit)!==plan.unit_snapshot_digest ||
+       unit.intent!==null || unit.readback!==null || unit.posting_authority!==null || unit.candidate?.ui_projected || unit.candidate?.confirmation_journal ||
+       all.length!==s.page_count || new Set(all.map(r=>r.page.page_number)).size!==s.page_count ||
+       all.some(r=>!same(r.page.source,s) || r.page.page_number<1 || r.page.page_number>s.page_count ||
+         r.page.automatic_classification!=='normal' || r.page.observation_complete!==true || r.page.clearly_sensitive!==false ||
+         ['medical','payroll','unknown'].includes(r.page.human_page_kind) || r.status==='privacy_observation_changed'))fail('registry');
+    // Refuse an oversized generated formula before pause or cell writes.
+    // A capacity change must not leave a draft halfway through decoration.
+    const generated=[...receiptColumnTotals_(plan.entry),receiptColumnResult_(plan.entry,
+      !!ss.getSheetByName('_receipt_tax_corrections'),!!ss.getSheetByName('_receipt_policy_reviews'))];
+    if(generated.some(f=>typeof f!=='string' || !f.startsWith('=') || f.length>REVIEW_COLUMN_LAYOUT.max_cell_text))fail('formula_capacity');
+    const observation=receiptPDFDraftRefreshObserve_(plan.before_entry,ports,c);
+    if(!observation.untouched || observation.input_digest!==plan.before_input_digest ||
+       !same(observation.row.filter((_,i)=>![4,5,6].includes(i)),plan.before_row.filter((_,i)=>![4,5,6].includes(i))))fail('input');
+    receiptReviewSourceAtRegistration_(plan.before_entry.source,c,plan.before_entry,true);
+  }
+  if(pause) {
+    receiptReviewRegistrationDisableCore_();receiptReviewStopCore_();
+    return {record_digest:command.record_digest,receiver_paused:true,financial_write_count:0};
+  }
+  const rows=receiptColumnRead_(c,sheet,catalog.entries),requests=[],shared={rows,registered:new Set(history.slice(1).map(r=>r[0])),
+    formulaData:[],capacityOnly:true,decorationRequests:[],refreshCaseIds:new Set(plans.map(p=>p.entry.case_id))};
+  for(const plan of plans) {
+    const index=rows.findIndex(r=>r[0]===plan.entry.case_id),col=index+1,values=receiptColumnTo_(plan.row,plan.entry),
+      catalogIndex=catalog.rows.findIndex((r,i)=>i>0 && r[6]===plan.entry.request_id),catalogSheet=ss.getSheetByName(REVIEW_CASE_TAB);
+    if(index<0 || catalogIndex<1)fail('input');
+    requests.push({updateCells:{range:{sheetId:catalogSheet.getSheetId(),startRowIndex:catalogIndex,endRowIndex:catalogIndex+1,startColumnIndex:0,endColumnIndex:7},
+      rows:[{values:[...purposeSourceFields_(plan.entry),receiptCanonical_(plan.entry),receiptSheetsHash_(receiptCanonical_(plan.entry)),plan.entry.request_id]
+        .map(v=>({userEnteredValue:receiptColumnLiteral_(v)}))}],fields:'userEnteredValue'}});
+    REVIEW_COLUMN_LAYOUT.fields.forEach(([,key],r)=>{
+      if([4,5,6].includes(key))return;
+      const old=rows.columnCells.get(r+':'+col) || {},literal=receiptColumnLiteral_(values[r]);
+      if(same(old.userEnteredValue || {},literal) || values[r]==='' && !old.userEnteredValue)return;
+      if(old.chipRuns?.length || old.textFormatRuns?.some(run=>typeof literal.stringValue!=='string' || run.startIndex>=literal.stringValue.length))fail('rich_text');
+      const cell={userEnteredValue:literal};if(old.textFormatRuns)cell.textFormatRuns=old.textFormatRuns;
+      requests.push({updateCells:{range:{sheetId:sheet.getSheetId(),startRowIndex:r,endRowIndex:r+1,startColumnIndex:col,endColumnIndex:col+1},
+        rows:[{values:[cell]}],fields:'userEnteredValue'+(old.textFormatRuns?',textFormatRuns':'')}});
+    });
+    const register=REVIEW_COLUMN_LAYOUT.fields.findIndex(f=>f[1]===8);
+    if(rows.columnCells.get(register+':'+col)?.dataValidation)fail('custom_registration_control');
+    rows[index]=plan.row;
+  }
+  props.setProperty(REVIEW_STOP,fence);
+  for(const batch of receiptCapacityBatches_(requests,'requests'))receiptReviewSendRequests_(batch,c);
+  for(const plan of plans)receiptColumnDecorate_(ss,0,plan.entry,ports,false,shared);
+  for(const batch of receiptCapacityBatches_(shared.decorationRequests,'requests'))receiptReviewSendRequests_(batch,c);
+  for(const batch of receiptCapacityBatches_(shared.formulaData,'formulas'))receiptColumnFilteredWrite_(c,batch,'USER_ENTERED');
+  const checked=receiptColumnVerifyControls_(ss,ports),inputs=r=>r.filter((_,i)=>![4,5,6].includes(i));
+  for(const update of shared.formulaData) {
+    const caseId=plans.find(p=>checked.columnBindings.get(p.entry.case_id)===update.dataFilter.developerMetadataLookup.metadataId)?.entry.case_id,
+      col=checked.findIndex(row=>row[0]===caseId)+1;
+    if(col<1)fail('formulas');
+    update.values.forEach((row,r)=>{
+      if(row[0]!==null && (row[0].length>REVIEW_COLUMN_LAYOUT.max_cell_text ||
+        checked.columnCells.get(r+':'+col)?.userEnteredValue?.formulaValue!==row[0]))fail('formulas');
+    });
+  }
+  for(const plan of plans)if(!same(inputs(checked.find(r=>r[0]===plan.entry.case_id) || []),inputs(plan.row)))fail('input');
+  if(receiptColumnUpdateWarning_(ss,ports,checked)==='unconfirmed')fail('warning_unknown');
+  return {record_digest:command.record_digest,cases:plans.length,financial_write_count:0};
+}
+/** Owner-only GET: predict the single layout-property change, exposing no values. */
+function receiptReviewCapacityFinancialStatus() {
+  return receiptSheetsLocked_(()=>{
+    receiptReviewConfig_();const props=PropertiesService.getScriptProperties(),m=receiptColumnLayout_();
+    if(!receiptColumnActive_() || ![40,100].includes(m.max_items) || props.getProperty(REVIEW_STOP) ||
+       props.getProperty('RECEIPT_GITHUB_TOKEN')!==null)throw Error('receipt_capacity_financial_pause_changed');
+    const peers=props.getProperties();delete peers.RECEIPT_REVIEW_SHARED_SOURCES_JSON;
+    const before=receiptSheetsHash_(receiptCanonical_(peers));
+    peers[REVIEW_COLUMN_PROPERTY]=JSON.stringify({schema:REVIEW_COLUMN_LAYOUT.schema,digest:REVIEW_COLUMN_LAYOUT.digest});
+    return {schema:'receipt-capacity-financial-pause-v1',capacity:m.max_items,peer_properties_sha256:before,
+      target_peer_properties_sha256:receiptSheetsHash_(receiptCanonical_(peers)),financial_write_count:0};
+  });
+}
+function receiptCapacityCommand_(command,c,props) {
+  if(typeof command?.action==='string' && command.action.startsWith('capacity_refresh_'))return receiptPDFDraftRefreshCommand_(command,c,props);
+  if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
+     !['capacity_pause','capacity_apply','capacity_finish','capacity_resume','capacity_restore_pause','capacity_restore_apply','capacity_restore_finish','capacity_restore_resume'].includes(command.action) ||
+     !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
+     !/^[a-f0-9]{64}$/.test(command.payload_sha256))throw Error('receipt_capacity_command_changed');
+  const restoring=command.action.startsWith('capacity_restore_'),action=command.action.slice(restoring?17:9),pause=action==='pause',resume=action==='resume',after=action==='finish' || resume,
+    m=(after!==restoring)?REVIEW_COLUMN_LAYOUT:REVIEW_COLUMN_LAYOUT_V1,fence=(restoring?'capacity-restore:':'capacity:')+command.record_digest,off=[null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED));
+  if(!receiptColumnActive_() || receiptColumnLayout_().digest!==m.digest || props.getProperty('RECEIPT_GITHUB_TOKEN')!==null ||
+     (pause? !c.enabled || props.getProperty(REVIEW_REGISTER_ALLOWED)!=='true' || props.getProperty(REVIEW_STOP):
+      c.enabled || !off || props.getProperty(REVIEW_STOP)!==(action==='finish'?fence:null)))throw Error('receipt_capacity_fence');
+  const response=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
+    {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+  if(response.getResponseCode()!==200)throw Error('receipt_capacity_native_unknown');
+  const text=response.getContentText();
+  if(text.length>2000000 || receiptSheetsHash_(text)!==command.payload_sha256)throw Error('receipt_capacity_native_unknown');
+  const root=receiptStorageDecodeRoot_(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],state=root.receipt_hosted_v1,
+    config=operation?.config;
+  if(root.manifest?.owner_email!==c.owner_email || operation?.schema!=='receipt-review-capacity-cutover-v1' ||
+     operation.phase!==(restoring?({pause:'capacity_restore_started',apply:'capacity_restore_started',finish:'capacity_restore_verified',resume:'capacity_restore_restart_started'}):
+       {pause:'started',apply:'started',finish:'verified',resume:'restart_started'})[action] ||
+     !purposeKeys_(config,['schema','source_layout','target_layout','native_file_id','spreadsheet_id','backup','source_digest','catalog_digest','requests_digest',
+       'cases_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle']) || config.schema!==operation.schema ||
+     receiptSheetsHash_(receiptCanonical_(config))!==command.record_digest || config.native_file_id!==command.file_id ||
+     config.spreadsheet_id!==c.spreadsheet_id || config.source_layout!==REVIEW_COLUMN_LAYOUT_V1.digest || config.target_layout!==REVIEW_COLUMN_LAYOUT.digest ||
+     config.owner_quiescence_confirmed!==true || typeof config.approval_reference!=='string' || !config.approval_reference || config.approval_reference.length>1000 ||
+     !['already_off','pause_and_resume'].includes(config.receiver_lifecycle) || (pause || resume) && config.receiver_lifecycle!=='pause_and_resume' ||
+     state?.enabled!==true || state.financial_write_enabled!==false || state.stopped!==false ||
+     !state.records || Array.isArray(state.records) || !state.requests || Array.isArray(state.requests) ||
+     Object.values(state.requests).some(r=>r.state==='started' || r.posting && r.posting.phase!=='complete'))throw Error('receipt_capacity_native_binding');
+  const archive=receiptCapacityLoadBackup_(config.backup,c),plan=receiptCapacityArchivePlan_(archive,c.spreadsheet_id),source=archive.source;
+  if(config.source_digest!==archive.record.source_digest || config.catalog_digest!==archive.record.catalog_digest ||
+     config.requests_digest!==archive.record.requests_digest || config.cases_digest!==receiptCapacityCasesDigest_(plan) || operation.cases!==plan.cases.length ||
+     archive.request_rows.slice(1).some(r=>['検証中','記帳照合中','結果不明・照合待ち'].includes(r[7])))throw Error('receipt_capacity_archive_binding');
+  const ss=SpreadsheetApp.openById(c.spreadsheet_id),sheet=ss.getSheetByName('確認'),ports=receiptReviewPorts_(c);
+  if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
+     sheet.getSheetId()!==source.properties.sheetId || receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) ||
+     receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))throw Error('receipt_capacity_history_changed');
+  if(restoring) {
+    const restoration=operation.restoration,approval=restoration?.approval;
+    if(!purposeKeys_(approval,['record_digest','approval_reference']) || approval.record_digest!==command.record_digest ||
+       typeof approval.approval_reference!=='string' || !approval.approval_reference || approval.approval_reference.length>1000 ||
+       !/^[a-f0-9]{64}$/.test(restoration.postimage_digest) || !/^[a-f0-9]{64}$/.test(restoration.inverse_digest) ||
+       restoration.complete!==undefined || operation.readback?.verified!==true || operation.readback.postimage_digest!==restoration.postimage_digest)throw Error('receipt_capacity_restore_binding');
+    const fresh=receiptColumnGridBackup_(c,true),actual={...fresh.source};delete actual.spreadsheet_id;
+    if(after) {
+      if(restoration.readback?.verified!==true || !receiptCapacitySourceEqual_(actual,source))throw Error('receipt_capacity_restore_readback');
+      if(resume) {
+        receiptReviewRegistrationEnableCore_(true);receiptHostedStartCore_();
+        return {record_digest:command.record_digest,receiver_resumed:true,financial_write_count:0};
+      }
+      props.deleteProperty(REVIEW_STOP);return {record_digest:command.record_digest,verified:true,financial_write_count:0};
+    }
+    if(receiptCapacitySourceDigest_(actual)!==restoration.postimage_digest)throw Error('receipt_capacity_restore_input_changed');
+    const inverse=receiptCapacityRestorePlan_(plan,fresh.before);
+    if(receiptCapacitySnapshotDigest_(inverse)!==restoration.inverse_digest || Utilities.newBlob(JSON.stringify({requests:inverse.structure})).getBytes().length>2000000)
+      throw Error('receipt_capacity_restore_plan_changed');
+    if(pause) {
+      receiptReviewRegistrationDisableCore_();receiptReviewStopCore_();
+      return {record_digest:command.record_digest,receiver_paused:true,financial_write_count:0};
+    }
+    if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) || props.getProperty(REVIEW_STOP) ||
+       ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)))throw Error('receipt_capacity_configuration_changed');
+    props.setProperty(REVIEW_STOP,fence);receiptReviewSendRequests_(inverse.structure,c);
+    // Keep the native and Script fences through all single-attempt sends.
+    for(const batch of receiptCapacityBatches_(inverse.cells,'requests'))receiptReviewSendRequests_(batch,c);
+    props.setProperty(REVIEW_COLUMN_PROPERTY,JSON.stringify({schema:REVIEW_COLUMN_LAYOUT_V1.schema,digest:REVIEW_COLUMN_LAYOUT_V1.digest}));
+    const read=receiptColumnGridBackup_(c,true),restored={...read.source};delete restored.spreadsheet_id;
+    if(!receiptCapacitySourceEqual_(restored,source))throw Error('receipt_capacity_restore_postimage');
+    return {record_digest:command.record_digest,cases:plan.cases.length,financial_write_count:0};
+  }
+  if(pause) {
+    receiptReviewRegistrationDisableCore_();receiptReviewStopCore_();
+    return {record_digest:command.record_digest,receiver_paused:true,financial_write_count:0};
+  }
+  if(after) {
+    if(operation.readback?.verified!==true || !/^[a-f0-9]{64}$/.test(operation.readback.postimage_digest))throw Error('receipt_capacity_readback_missing');
+    const read=receiptColumnGridBackup_(c,true),actual={...read.source};delete actual.spreadsheet_id;
+    if(receiptCapacitySourceDigest_(actual)!==operation.readback.postimage_digest)throw Error('receipt_capacity_postimage_changed');
+    receiptCapacityVerifyInputs_(ss,ports,plan);
+    if(resume) {
+      receiptReviewRegistrationEnableCore_(true);receiptHostedStartCore_();
+      return {record_digest:command.record_digest,receiver_resumed:true,financial_write_count:0};
+    }
+    props.deleteProperty(REVIEW_STOP);
+    return {record_digest:command.record_digest,verified:true,financial_write_count:0};
+  }
+  const fresh=receiptColumnGridBackup_(c,true),actual={...fresh.source};delete actual.spreadsheet_id;
+  if(!receiptCapacitySourceEqual_(actual,source))throw Error('receipt_capacity_preimage_changed');
+  const current=receiptCapacityPrepare_(fresh.before,plan.cases.map(c=>c.entry));
+  if(receiptCapacityCasesDigest_(current)!==config.cases_digest)throw Error('receipt_capacity_input_changed');
+  const shared=receiptCapacityRows_(current,fresh.before,archive.request_rows),newGroups=receiptColumnGroups_(sheet.getSheetId(),current.cases.map(c=>c.expanded),true,REVIEW_COLUMN_LAYOUT)
+    .filter(r=>(r.addDimensionGroup?.range || r.updateDimensionGroup?.dimensionGroup?.range)?.startIndex>=389),
+    initial=[...current.requests,...receiptCapacityStyleRequests_(sheet.getSheetId(),fresh.before.properties.gridProperties.columnCount),...newGroups];
+  if(Utilities.newBlob(JSON.stringify({requests:initial})).getBytes().length>2000000)throw Error('receipt_capacity_atomic_plan_too_large');
+  if(receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) || props.getProperty(REVIEW_STOP) ||
+     ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)))throw Error('receipt_capacity_configuration_changed');
+  props.setProperty(REVIEW_STOP,fence);
+  receiptReviewSendRequests_(initial,c); // One send; loss preserves native+Script fences.
+  props.setProperty(REVIEW_COLUMN_PROPERTY,JSON.stringify({schema:REVIEW_COLUMN_LAYOUT.schema,digest:REVIEW_COLUMN_LAYOUT.digest}));
+  for(const item of current.cases)receiptColumnDecorate_(ss,0,item.entry,ports,false,shared);
+  const promoted=current.cases.some(c=>c.entry.schema==='receipt-review-b1' && c.entry.candidate_rows.length>40 && c.entry.candidate_rows.length<=100);
+  for(const batch of receiptCapacityBatches_(receiptCapacityDecorationRequests_(shared.decorationRequests,promoted),'requests'))receiptReviewSendRequests_(batch,c);
+  for(const batch of receiptCapacityBatches_(shared.formulaData,'formulas'))receiptColumnFilteredWrite_(c,batch,'USER_ENTERED');
+  const verified=receiptCapacityVerifyInputs_(ss,ports,current);
+  if(receiptColumnUpdateWarning_(ss,ports,verified)==='unconfirmed')throw Error('receipt_capacity_warning_unknown');
+  return {record_digest:command.record_digest,cases:current.cases.length,financial_write_count:0};
+}
 function receiptColumnArchiveUnpack_(packed) {
   if(!purposeKeys_(packed,['schema','bytes','sha256','data_b64']) || packed.schema!=='receipt-column-ui-archive-gzip-v1' ||
      !Number.isSafeInteger(packed.bytes) || packed.bytes<=0 || packed.bytes>600000 || !/^[a-f0-9]{64}$/.test(packed.sha256) ||
@@ -30,6 +693,9 @@ function receiptColumnCellRuns_(cells,sheetId) {
   return out;
 }
 function receiptColumnLegacyBackup_(c) {
+  return receiptColumnGridBackup_(c,false);
+}
+function receiptColumnGridBackup_(c,capacity) {
   const sheet=SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認');
   const fields='spreadsheetId,sheets(properties,protectedRanges,merges,charts,slicers,tables,conditionalFormats,bandedRanges,basicFilter,filterViews,developerMetadata,rowGroups,columnGroups,data(startRow,startColumn,rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns,effectiveValue)),rowMetadata(pixelSize,hiddenByUser,developerMetadata),columnMetadata(pixelSize,hiddenByUser,developerMetadata)))';
   function get(range) {
@@ -41,14 +707,16 @@ function receiptColumnLegacyBackup_(c) {
     return value.sheets[0];
   }
   const probe=get("'確認'!A1:A1"),p=probe.properties,g=p.gridProperties;
-  if(p.title!=='確認' || g.columnCount!==112 || !Number.isInteger(g.rowCount) || g.rowCount<REVIEW_COLUMN_LAYOUT_V1.fields.length || g.rowCount>1000)
+  if(p.title!=='確認' || !Number.isInteger(g.columnCount) || (capacity?(g.columnCount<2 || g.columnCount>512 || g.columnCount*g.rowCount>750000):g.columnCount!==112) ||
+     !Number.isInteger(g.rowCount) || g.rowCount<REVIEW_COLUMN_LAYOUT_V1.fields.length || g.rowCount>(capacity?2000:1000))
     throw Error('column_cutover_layout');
   const cells=Array.from({length:g.rowCount},()=>Array.from({length:g.columnCount},()=>({}))),
     rows=Array.from({length:g.rowCount},()=>({})),cols=Array.from({length:g.columnCount},()=>({}));
   const metadata=Object.fromEntries(Object.entries(probe).filter(([k])=>!['properties','data'].includes(k)));
   const step=Math.floor(49000/g.columnCount);
+  let last='',number=g.columnCount;while(number){number--;last=String.fromCharCode(65+number%26)+last;number=Math.floor(number/26);}
   for(let start=0;start<g.rowCount;start+=step) {
-    const part=get("'確認'!A"+(start+1)+':DH'+Math.min(g.rowCount,start+step));
+    const part=get("'確認'!A"+(start+1)+':'+last+Math.min(g.rowCount,start+step));
     if(receiptCanonical_(part.properties)!==receiptCanonical_(p) ||
        receiptCanonical_(Object.fromEntries(Object.entries(part).filter(([k])=>!['properties','data'].includes(k))))!==receiptCanonical_(metadata))
       throw Error('column_cutover_concurrent_edit');
@@ -59,13 +727,15 @@ function receiptColumnLegacyBackup_(c) {
       (block.columnMetadata || []).forEach((v,i)=>{cols[sc+i]=v;});
     }
   }
-  return {source:{spreadsheet_id:c.spreadsheet_id,properties:p,sheet_metadata:metadata,row_metadata:rows,column_metadata:cols,
+  const answer={source:{spreadsheet_id:c.spreadsheet_id,properties:p,sheet_metadata:metadata,row_metadata:rows,column_metadata:cols,
     cells:receiptColumnCellRuns_(cells,p.sheetId)},values:cells.map(row=>row.map(cell=>{
       const v=cell.effectiveValue || {},keys=Object.keys(v);
       if(!keys.length)return '';
       if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]))throw Error('column_cutover_cell_error');
       return v[keys[0]];
     }))};
+  if(capacity)answer.before={spreadsheet_id:c.spreadsheet_id,properties:p,cells,row_metadata:rows,column_metadata:cols,sheet_metadata:metadata};
+  return answer;
 }
 function receiptColumnCutoverTarget_(archive,source) {
   const m=REVIEW_COLUMN_LAYOUT_V1,target=m.fields.map(([label])=>[{userEnteredValue:{stringValue:label}}]);
@@ -139,6 +809,7 @@ function receiptHostedColumnCutover(command) {
   const result=receiptSheetsLocked_(()=>{
     receiptHostedTrace_(action,'locked');
     const c=receiptReviewConfig_(),props=PropertiesService.getScriptProperties();
+    if(typeof command?.action==='string' && command.action.startsWith('capacity_'))return receiptCapacityCommand_(command,c,props);
     if(!command || !purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
        !['pause','apply','finish','resume','restore_pause','restore','restore_finish','restore_resume','no_effect_finish','no_effect_resume'].includes(command.action) ||
        !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) || !/^[a-f0-9]{64}$/.test(command.payload_sha256))

@@ -32,12 +32,12 @@ class OwnerReviewPort:
         self.deployment_id = deployment_id
 
     def rpc(self, action, **data):
-        if action not in {'lookup', 'lookup_case', 'pending', 'read', 'intake', 'claim', 'writing', 'finish', 'rearm', 'status'}:
+        if action not in {'lookup', 'lookup_case', 'pending', 'read', 'intake', 'claim', 'writing', 'finish', 'rearm', 'status','observe_candidate','claim_candidate'}:
             raise StateError('receipt_review_command_forbidden')
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings','receiptHostedNormalScope','receiptHostedNormalScopeStatus'}:
+        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings','receiptHostedNormalScope','receiptHostedNormalScopeStatus','receiptReviewCapacityFinancialStatus'}:
             raise StateError('receipt_review_command_forbidden')
         from .receipt_execution_diagnostics import mark
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
@@ -99,6 +99,8 @@ class OwnerReviewPort:
     def pending(self): return self.rpc('pending')
     def status(self): return self.rpc('status')
     def read(self, rid): return self.rpc('read', request_id=rid)
+    def observe_candidate(self,rid):return self.rpc('observe_candidate',request_id=rid)
+    def claim_candidate(self,rid,file_id,payload_sha256):return self.rpc('claim_candidate',request_id=rid,file_id=file_id,payload_sha256=payload_sha256)
     def intake(self, entry, row): return self.rpc('intake', entry=entry, row=row)
     def claim(self, rid, before): return self.rpc('claim', request_id=rid, before=before)
     def writing(self, rid, before, result): return self.rpc('writing', request_id=rid, before=before, result=result)
@@ -115,6 +117,9 @@ class OwnerReviewPort:
     def cutover_columns(self,action,record_digest,file_id,payload_sha256):
         return self._execute('receiptHostedColumnCutover',[dict(action=action,record_digest=record_digest,
             file_id=file_id,payload_sha256=payload_sha256)])
+
+    def capacity_financial_status(self):
+        return self._execute('receiptReviewCapacityFinancialStatus',[])
 
     def normal_scope(self,action,record_digest,file_id,payload_sha256):
         return self._execute('receiptHostedNormalScope',[dict(action=action,record_digest=record_digest,

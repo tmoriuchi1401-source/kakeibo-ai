@@ -18,7 +18,7 @@ from .drive_run_state import StateError
 from .pdf_intake_authority import digest, page_key, eligible_for_hga
 from .pdf_intake_registry import DriveRegistryIO, RegistryStore, TERMINAL, DriveReadDeferred
 from .pdf_intake_runner import PageIntake, observe_source
-from .receipt_item_review import card
+from .receipt_item_review import card,evaluate,fields
 from .receipt_item_review_ui import SCHEMA, encoded_rows, requests, read_snapshot, cell_range
 from .pdf_review_fields import SHEET_ID, original_uri
 
@@ -261,9 +261,12 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     """Saved actionable Units first; one page per source in each round."""
     from .receipt_work_window import rotate,progress
     from .pdf_analysis_outcomes import due
+    from .pdf_saved_analysis_revision import due as revision_due,evaluate_unit,unanswered
     cursor=progress(root)
     ordered=rotate(plans,cursor['pdf'],key=lambda s:s['source_id'])
     reviewed={r.get('native_ref',{}).get('key') for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()}
+    from .receipt_normal_candidate import request_hint
+    from .receipt_saved_unit_source import eligible as saved_unit_eligible
     if work_kind not in {'all','saved','remaining'}:raise StateError('pdf_intake_work_kind_invalid')
     structure_reviewed={r.get('native_ref',{}).get('key')
         for r in root.get('receipt_hosted_v1',{}).get('requests',{}).values()
@@ -272,16 +275,18 @@ def _fair_work(plans,state,root,*,categories=None,work_kind='all'):
     now=int(time())
     for source in ordered:
         pages=[(k,r) for k,r in state['pages'].items() if r['page']['source']['source_file_id']==source['source_id']]
-        unknown=any(r['status']=='analysis_started' for _,r in pages)
+        unknown=any(r['status']=='analysis_started' or unanswered(r) for _,r in pages)
         saved=[];projection=[];fresh=[];review=[]
         for key,r in rotate(pages,cursor['pages'].get(source['source_id'],''),key=lambda pair:pair[0]):
+            if not unknown and revision_due(r,now):
+                fresh.append(key);continue
             if r['analysis'] or r['units']:
-                units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and uid not in reviewed
+                units=[u for uid,u in r['units'].items() if u['status'] not in TERMINAL and (uid not in reviewed
+                    or categories is not None and request_hint(root,uid) is not None and (not unknown or saved_unit_eligible(state,uid)))
                        and not u.get('candidate',{}).get('ui_projected')]
                 if units:
                     from .receipt_item_review import evaluate,fields
-                    ready=categories is None or any(evaluate(u['candidate']['record'],fields(u['candidate']['record']),
-                        categories)['status']=='ready_to_confirm' for u in units)
+                    ready=categories is None or any(evaluate_unit(r,uid,categories)['status']=='ready_to_confirm' for uid,u in r['units'].items() if u in units)
                     (saved if ready else review).append(key)
             elif not unknown and r['status'] not in TERMINAL and r['status']!='privacy_observation_changed' and due(r,int(time())):
                 fresh.append(key)
@@ -306,12 +311,15 @@ def _unchanged_saved_hold(context,runner,key,uid,unit):
     if (unit['intent']is not None or unit['readback']is not None or unit['posting_authority']is not None
             or candidate.get('ui_projected')or candidate.get('posting')or candidate.get('confirmation_journal')):
         return None
-    from .receipt_item_review import evaluate,fields
-    validation=evaluate(candidate['record'],fields(candidate['record']),runner.db.categories())
+    from .pdf_saved_analysis_revision import evaluate_unit
+    categories=runner.db.categories()
+    # One fresh Page snapshot, after category IO, binds both the Unit and its
+    # optional revision. The following evaluator is pure and can only defer;
+    # actual accounting always performs its independent current checks.
+    record=context.store.load()['pages'][key]
+    if record['units'][uid]!=unit:return None
+    validation=evaluate_unit(record,uid,categories)
     if validation['status'] not in {'needs_review','needs_human_completion'}:return None
-    # Do not turn a planning observation into an effect or miss a new intent.
-    # A changed Unit falls through to the unchanged fresh financial safeguards.
-    if context.store.load()['pages'][key]['units'][uid]!=unit:return None
     return dict(status=validation['status'],write=0)
 
 
@@ -346,13 +354,13 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
     # claim, wire permission, posting and readback still reloads its native state.
     # A selection snapshot cannot authorize work or reset an UNKNOWN fence.
     work_state=context.store.load()
-    held_sources={r['page']['source']['source_file_id'] for r in work_state['pages'].values()if r['status']=='analysis_started'}
+    from .pdf_saved_analysis_revision import due as revision_due,unanswered,evaluate_unit
+    held_sources={r['page']['source']['source_file_id'] for r in work_state['pages'].values()if r['status']=='analysis_started' or unanswered(r)}
     from .pdf_analysis_outcomes import due,circuit_open
     pending=[key for key,r in work_state['pages'].items()
-             if r['page']['source']['source_file_id'] in sources-held_sources and not r['analysis']
-             and (window is None or not r['units'])
+             if r['page']['source']['source_file_id'] in sources-held_sources
              and r['status']!='privacy_observation_changed' and r['page']['observation_complete']
-             and due(r,int(time()))
+             and (revision_due(r,int(time())) or not r['analysis'] and (window is None or not r['units']) and due(r,int(time())))
              and not r['page']['clearly_sensitive']
              and (r['page']['automatic_classification']=='normal' or r['authority'].get('single_page_ai'))]
     pending.sort()
@@ -374,6 +382,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             planned=work_state['pages'][scheduled_keys[0]]
             projection_only=_saved_review_projection(planned,int(time()))
             if projection_only:admission_kind='projection'
+            elif revision_due(planned,int(time())):admission_kind='analysis'
             elif planned['analysis']or planned['units']:admission_kind='write'
             elif planned['page']['automatic_classification']=='normal' or planned['authority'].get('single_page_ai'):
                 admission_kind='analysis'
@@ -420,7 +429,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             if scheduled_keys is not None:keys=scheduled_keys
         except DriveReadDeferred:raise
         except Exception:counts['failure']+=1;continue
-        unknown=[k for k in keys if state['pages'][k]['status']=='analysis_started']
+        unknown=[k for k in keys if state['pages'][k]['status']=='analysis_started' or unanswered(state['pages'][k])]
         if unknown and unified_runtime is not None:
             counts['needs_review']+=1
             if apply:projection.pending(unknown[0])
@@ -437,7 +446,7 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
             # A retry can become due after planning. Fresh unanalysed work must
             # never inherit the shorter write reserve or an unselected AI slot.
             new_analysis=key in pending
-            requires_analysis=new_analysis or (window is not None and not(record['analysis']or record['units'])
+            requires_analysis=new_analysis or revision_due(record,int(time())) or (window is not None and not(record['analysis']or record['units'])
                 and (record['page']['automatic_classification']=='normal' or record['authority'].get('single_page_ai')))
             if (window is not None and not window.can_start('analysis' if requires_analysis else 'write')
                     or window is None and monotonic()-started>=PROCESS_BUDGET_SECONDS):
@@ -458,8 +467,8 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                 if new_analysis:analyzed+=1
                 from .receipt_inbox_confirmation import scope as inbox_scope
                 with inbox_scope(getattr(context,'inbox_confirmation',None),source,raw):
-                    if not record['analysis']:before_effect()
-                    if window is not None and (record['analysis'] or record['units']):
+                    if requires_analysis or not record['analysis']:before_effect()
+                    if window is not None and not requires_analysis and (record['analysis'] or record['units']):
                         result={'status':record['status'],'units':len(record['units'])}
                     else:
                         result=runner.analyze(key,source_guard=source_guard)if unified_runtime is not None else runner.analyze(key)
@@ -490,9 +499,23 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         # or a reason to replay the old projection's inputs.
                         outcome={'status':'terminal','write':0}
                     elif unified_runtime is not None and (unit['candidate'].get('ui_projected')or has_unit_review(unified_runtime,uid)):
-                        # Legacy input/confirmation belongs to its native owner.
-                        # Display its native hold; never read/adopt old UI cells.
-                        outcome={'status':'posting_authority_required','write':0}
+                        # Only a native draft with independently ready evidence
+                        # may enter the exact default-input automatic lane.
+                        # Changed drafts and legacy confirmations stay owned.
+                        from .receipt_normal_candidate import request_hint,complete as complete_candidate
+                        automatic_id=request_hint(unified_runtime.owner.store.value,uid)
+                        from .receipt_saved_unit_source import eligible as saved_unit_eligible
+                        if (financial_write and (not unknown or saved_unit_eligible(context.store.load(),uid)) and not unit['candidate'].get('ui_projected') and automatic_id is not None
+                                and evaluate_unit(context.store.load()['pages'][key],uid,runner.db.categories())['status']=='ready_to_confirm'):
+                            before_effect()
+                            answer=complete_candidate(unified_runtime,runner,automatic_id,apply=apply and financial_write,
+                                admit=lambda:window.can_start('write') if window is not None else monotonic()-started<PROCESS_BUDGET_SECONDS)
+                            if answer.get('state')=='記帳済み':
+                                saved=unified_runtime.owner.store.value['receipt_hosted_v1']['requests'][automatic_id]['automatic']['native_plan']
+                                outcome=dict(status='imported',write=1,items=saved['item_count'],total=saved['total'])
+                                if 'purchase_link' in saved:outcome.update(linked_existing=True,spending_delta=0)
+                            else:outcome=dict(status=answer['status'],write=0)
+                        else:outcome={'status':'posting_authority_required','write':0}
                     elif unit['candidate'].get('ui_projected'):
                         snapshot=projection.snapshot(key,uid)
                         before_effect()
@@ -535,6 +558,9 @@ def _process(context,settings,plans,*,apply,financial_write,unified_runtime,befo
                         counts['unchanged']+=1
                         if apply and context.store.load()['pages'][key]['units'][uid]['status'] in TERMINAL:projection.hide(key,uid)
                     elif status=='unit_limit':counts['unchanged']+=1
+                    elif status=='deferred':
+                        counts['deferred']=counts.get('deferred',0)+1
+                        counts['pdf_budget_deferred']=counts.get('pdf_budget_deferred',0)+1
                     elif unified_runtime is not None and status=='ready_to_write':
                         # Financial OFF is not a human review requirement.
                         counts['unchanged']+=1
@@ -579,6 +605,8 @@ def archive_terminal(context,sid,source_hash):
     """Attest exact ledger history first, move once, compact ONLY current data."""
     registered=context.store.load()
     pages={k:r for k,r in registered['pages'].items() if r['page']['source']['source_file_id']==sid}
+    from .pdf_saved_analysis_revision import KEY as REVISION
+    if any(r['status']=='analysis_started' or REVISION in r and r[REVISION]['phase']!='complete'for r in pages.values()):return False
     proof=context.proof.archive(sid,source_hash,attest=bool(pages))
     if proof['archive_allowed'] is not True:return False
     before=context.source(sid)

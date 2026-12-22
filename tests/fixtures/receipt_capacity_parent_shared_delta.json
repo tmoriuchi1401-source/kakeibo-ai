@@ -1,0 +1,15 @@
+{
+  "base_git_sha": "3a010269383d2456a4d1d16f43e433b3fc4a2597",
+  "base_sha256": "e181f4f400a252533319c1348233207cd80c3c602b3ffc93074f3e0a6f950fc1",
+  "after_sha256": "f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f",
+  "blocks": [
+    {
+      "before": "from .receipt_review_column_cutover import selected_configuration as column_configuration\n",
+      "after": "from .receipt_review_column_cutover import selected_configuration as column_configuration,selected_capacity_configuration\n"
+    },
+    {
+      "before": "or source_operation is not None and source_operation['mode'] == 'restore'):\n",
+      "after": "or source_operation is not None and source_operation['mode'] == 'restore'\n                    or selected_capacity_configuration(env) is not None):\n"
+    }
+  ]
+}

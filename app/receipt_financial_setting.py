@@ -16,6 +16,8 @@ def require(value):
 
 
 def checked(record):
+    from . import receipt_capacity_financial_pause as pause
+    if type(record)is dict and record.get('schema')==pause.SCHEMA:return pause.checked(record)
     require(type(record) is dict and set(record)=={'schema','native_file_id','before_native_sha256',
         'financial_write_enabled','registration_probe','intake_config_sha256','observations','approval_reference'}
         and record['schema']==SCHEMA and type(record['financial_write_enabled']) is bool
@@ -29,6 +31,8 @@ def checked(record):
 
 
 def preflight(native,record):
+    from . import receipt_capacity_financial_pause as pause
+    if type(record)is dict and record.get('schema')==pause.SCHEMA:return pause.preflight(native,record)
     from .receipt_hosted import ReceiptOwner,BUSY
     from .receipt_normal_scope import completed
     checked(record);state=ReceiptOwner(native,financial_apply=True).read()
@@ -45,6 +49,9 @@ def preflight(native,record):
 
 
 def operate(native,record,*,intake_raw,guard,observe,port,apply):
+    from . import receipt_capacity_financial_pause as pause
+    if type(record)is dict and record.get('schema')==pause.SCHEMA:
+        return pause.operate(native,record,intake_raw=intake_raw,guard=guard,observe=observe,port=port,apply=apply)
     from .drive_receipts import _receipt_suppression
     proposed=preflight(native,record);require(type(apply) is bool)
     require(sha256((intake_raw or '').encode()).hexdigest()==record['intake_config_sha256'])
@@ -71,8 +78,17 @@ def run_context(settings,native,record,*,env,authority,port,binding,observer,app
     from .receipt_pdf_review import open_reviews
     sheets=read_only_sheets_service();registry=open_reviews(env,settings).store
     def observe():
-        return dict(financial_observation(settings,sheets),registry_sha256=digest(registry.load()),
-            ui_sha256=digest(dict(book=observer.book_metadata(),grid=read_grid(observer),catalog=observer.catalog())),
+        grid=read_grid(observer)
+        value=dict(financial_observation(settings,sheets),registry_sha256=digest(registry.load()),
+            ui_sha256=digest(dict(book=observer.book_metadata(),grid=grid,catalog=observer.catalog())),
             binding_sha256=digest(binding),peer_sha256=port.status()['source_binding_operator']['peer_properties_sha256'])
+        from . import receipt_capacity_financial_pause as pause
+        if record['schema']==pause.SCHEMA:
+            from .receipt_review_capacity_restore import source_digest
+            from .receipt_review_capacity_cutover import source_guard
+            from .receipt_review_capacity_migration import normalize
+            source=source_guard(normalize(grid[1],after=port.capacity_financial_status()['capacity']==100))
+            value['capacity_ui_sha256']=source_digest(source);value['capacity_preimage_sha256']=digest(source)
+        return value
     return operate(native,record,intake_raw=env.get('RECEIPT_INTAKE_EXCLUDED_SOURCE_IDS'),
         guard=authority.check,observe=observe,port=port,apply=apply)

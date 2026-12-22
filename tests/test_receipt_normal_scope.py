@@ -17,11 +17,11 @@ from test_receipt_shared_sources import fixture, ACTOR
 from test_receipt_hosted import RAW
 
 
-def rig(monkeypatch,*,columns=False):
+def rig(monkeypatch,*,columns=False,capacity=100):
     runtime, transport, ai, port, db, args, parent, entry, _, _ = manual_rig(monkeypatch)
     if columns:
         from test_receipt_column_layout import ColumnScriptReview
-        port=ColumnScriptReview();runtime.review=port;args['review']=port
+        port=ColumnScriptReview(capacity);runtime.review=port;args['review']=port
     plan = review_only_plan(runtime, entry)
     runtime.process_pending()
     if columns:

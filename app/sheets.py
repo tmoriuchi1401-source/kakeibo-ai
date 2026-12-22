@@ -250,8 +250,14 @@ class SheetsDB:
             dateTimeRenderOption="SERIAL_NUMBER")).get("values",[])
     def get_raw_ranges(self, ranges):
         """One fresh literal read of related ranges; never cached across writes."""
+        return self._get_rendered_ranges(ranges,"UNFORMATTED_VALUE")
+    def get_formula_ranges(self, ranges):
+        """One fresh formula read; keep the same transport/quota accounting."""
+        return self._get_rendered_ranges(ranges,"FORMULA")
+    def _get_rendered_ranges(self,ranges,render):
+        ranges=list(ranges)
         result=self._execute_sheet_read(lambda:self.svc.spreadsheets().values().batchGet(
-            spreadsheetId=self.sid,ranges=list(ranges),valueRenderOption="UNFORMATTED_VALUE",
+            spreadsheetId=self.sid,ranges=ranges,valueRenderOption=render,
             dateTimeRenderOption="SERIAL_NUMBER"))
         values=result.get("valueRanges",[])
         if len(values) != len(ranges):

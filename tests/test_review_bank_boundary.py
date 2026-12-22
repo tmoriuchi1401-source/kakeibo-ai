@@ -41,6 +41,17 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 def without_all_inbox_delta(path, source):
     if path=='app/production_flow.py':
+        capacity=json.loads((ROOT/'tests/fixtures/receipt_capacity_parent_shared_delta.json').read_text(encoding='utf8'))
+        assert capacity['base_git_sha']=='3a010269383d2456a4d1d16f43e433b3fc4a2597'
+        assert capacity['base_sha256']=='e181f4f400a252533319c1348233207cd80c3c602b3ffc93074f3e0a6f950fc1'
+        assert capacity['after_sha256']=='f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f'
+        assert len(capacity['blocks'])==2
+        if 'selected_capacity_configuration'in source:
+            assert sha(source)==capacity['after_sha256'],'unreviewed capacity parent boundary'
+            for block in capacity['blocks']:
+                assert source.count(block['after'])==1
+                source=source.replace(block['after'],block['before'],1)
+            assert sha(source)==capacity['base_sha256'],'capacity changed nonreceipt execution'
         admission=json.loads((ROOT/'tests/fixtures/receipt_worker_admission_shared_delta.json').read_text(encoding='utf8'))
         assert admission['base_git_sha']=='4c2443584aeb633c19cc6b9b03de57981a69f2f0'
         assert admission['base_sha256']=='57d9254d520aed2a9ae96d16dd8970c95afc5b3f5eb06aee4593e797db39a478'
@@ -282,6 +293,18 @@ def test_completion_delta_cannot_change_other_source_timeout_or_expose_raw_outpu
     source=(ROOT/'app/production_flow.py').read_text(encoding='utf8')
     changed=source.replace(old,new,1)
     assert changed!=source
+    with pytest.raises(AssertionError):without_all_inbox_delta('app/production_flow.py',changed)
+
+
+@pytest.mark.parametrize('old,new',[
+    ('or selected_capacity_configuration(env) is not None','or True'),
+    ('posting_plan is None and pdf_plan is None','posting_plan is None or pdf_plan is None'),
+    ("if source=='receipts' and (apply or column_preview", "if source in {'receipts','bank'} and (apply or column_preview"),
+    ("prepared.pop(name,None)","prepared.get(name)"),
+])
+def test_capacity_parent_delta_cannot_expand_scope_or_financial_or_credential_authority(old,new):
+    source=(ROOT/'app/production_flow.py').read_text(encoding='utf8')
+    changed=source.replace(old,new,1);assert changed!=source
     with pytest.raises(AssertionError):without_all_inbox_delta('app/production_flow.py',changed)
 
 

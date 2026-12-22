@@ -120,7 +120,19 @@ def configuration(env):
     config=info.get('review_column_cutover') if type(info) is dict else None
     if config is None:return None
     require(not any(k in info for k in ('review_manual_posting','review_validation_reconciliation','review_draft_reconciliation')))
+    return validate_selected_configuration(config)
+
+
+def validate_selected_configuration(config):
+    from . import receipt_review_capacity_cutover as capacity
+    if type(config) is dict and config.get('schema')==capacity.SCHEMA:
+        return capacity.validate_configuration(config)
     return validate_configuration(config)
+
+
+def selected_preflight(native,config):
+    from . import receipt_review_capacity_cutover as capacity
+    return capacity.preflight(native,config) if config.get('schema')==capacity.SCHEMA else preflight(native,config)
 
 
 def selected_configuration(env):
@@ -129,6 +141,12 @@ def selected_configuration(env):
     # normal CORE schedule while its Secret is being removed. Incomplete UI
     # intents remain denied by ReceiptOwner's durable native fence.
     return config if env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE') in {'preview','apply'} else None
+
+
+def selected_capacity_configuration(env):
+    from .receipt_review_capacity_cutover import SCHEMA as capacity_schema
+    config=selected_configuration(env)
+    return config if config is not None and config['schema']==capacity_schema else None
 
 
 def restoration_configuration(env,config):
@@ -366,27 +384,29 @@ def independent_readback(observer,archive,stopped,*,enabled=False):
         requests_digest=digest(archive['request_rows']),new_uuids=0,financial_write_count=0)
 
 
-def display_totals(row,entry):
+def display_totals(row,entry,*,capacity=40):
     """Independent item arithmetic, reusing the exact legacy printed-tax gate."""
-    items=[row[layout.item_offset(i):layout.item_offset(i)+9] for i in range(layout.MAX_ITEMS)]
+    from . import receipt_review_layout as model
+    active=model.bound(capacity)
+    items=[row[active.item_offset(i):active.item_offset(i)+9] for i in range(active.MAX_ITEMS)]
     amounts=[v[2] for v in items if v[0] and v[7]=='採用']
     require(all(type(v) in {int,float} and int(v)==v for v in amounts))
     total=sum(amounts)
-    if entry.get('kind')=='legacy_manual' and type(row[7]) is str and all(v[0]==v[1]==v[2]=='' for v in items[layout.LEGACY_ITEMS:]):
+    if entry.get('kind')=='legacy_manual' and type(row[7]) is str and all(v[0]==v[1]==v[2]=='' for v in items[active.LEGACY_ITEMS:]):
         from .receipt_legacy_posting import _manual_printed_tax
         cells=[dict(kind={'商品':'product','外税':'tax','値引き':'discount'}.get(v[5]),
-            target=v[6],amount=int(v[2]),category=v[3:5]) for v in items[:layout.LEGACY_ITEMS] if v[0] and v[7]=='採用']
+            target=v[6],amount=int(v[2]),category=v[3:5]) for v in items[:active.LEGACY_ITEMS] if v[0] and v[7]=='採用']
         try:
             _manual_printed_tax(entry,dict(note=row[7],kind=row[110],tax_mode=row[96],amount=row[101]),cells)
         except ValueError:pass  # Same IFERROR(...,0) as the existing display formula.
         else:
-            if len(cells)>layout.LEGACY_ITEMS:total+=cells[-1]['amount']
+            if len(cells)>active.LEGACY_ITEMS:total+=cells[-1]['amount']
     amount=row[3] if entry['schema']=='receipt-review-b1' else row[101]
     return total,'' if amount=='' else amount-total
 
 
 def execution_request(env,config):
-    validate_configuration(config)
+    validate_selected_configuration(config)
     require(env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT')=='1'
         and env.get('GITHUB_ACTOR')==env.get('GITHUB_TRIGGERING_ACTOR')==env.get('GITHUB_REPOSITORY','').split('/')[0]
         and env.get('MANUAL_SCOPE')=='drive_receipts' and env.get('MANUAL_MODE') in {'preview','apply'}
@@ -402,9 +422,20 @@ def prepare_scan(env):
     _,native,_,_=open_context(env,False)
     from . import receipt_review_column_reconciliation as no_effect
     reconciliation=no_effect.configuration(env,config)
-    if reconciliation:no_effect.preflight(native,config,reconciliation)
+    from . import receipt_review_capacity_cutover as capacity
+    from . import receipt_pdf_draft_refresh as refresh
+    refreshing=refresh.selection(env,config)if config['schema']==capacity.SCHEMA else None
+    if config['schema']==capacity.SCHEMA:
+        require(not reconciliation)
+        restore=restoration_configuration(env,config)
+        if refreshing:refresh.preflight(native,config,refreshing)
+        elif restore:
+            from . import receipt_review_capacity_restore as capacity_restore
+            capacity_restore.preflight(native,config,restore)
+        else:capacity.preflight(native,config)
+    elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restoration_configuration(env,config):restoration_preflight(native,config)
-    else:preflight(native,config)
+    else:selected_preflight(native,config)
     from pathlib import Path
     path=Path(env['RECEIPT_SCAN_PLAN'])
     path.write_text(json.dumps(dict(sources=[],multipage_sources=[],hosted_receipts=True,review_only=True)),encoding='utf-8');path.chmod(0o600)
@@ -445,21 +476,37 @@ def run_from_environment(settings,env,*,apply):
     require(type(apply) is bool and apply==(env['MANUAL_MODE']=='apply'))
     authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
     from . import receipt_review_column_reconciliation as no_effect
-    _,native,_,_=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
+    _,native,_,verify_source=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
     require(not restore or apply)  # Restoration has no implicit preview/apply conversion.
-    if reconciliation:no_effect.preflight(native,config,reconciliation)
+    from . import receipt_review_capacity_cutover as capacity
+    from . import receipt_pdf_draft_refresh as refresh
+    refreshing=refresh.selection(env,config)if config['schema']==capacity.SCHEMA else None
+    if config['schema']==capacity.SCHEMA:
+        require(not reconciliation)
+        if refreshing:refresh.preflight(native,config,refreshing)
+        elif restore:
+            from . import receipt_review_capacity_restore as capacity_restore
+            capacity_restore.preflight(native,config,restore)
+        else:capacity.preflight(native,config)
+    elif reconciliation:no_effect.preflight(native,config,reconciliation)
     elif restore:restoration_preflight(native,config)
     else:preflight(native,config)
-    require(review_only_configuration(env)==native.value['receipt_hosted_v1']['review_only_plan'])
+    installed=native.value['receipt_hosted_v1'].get('review_only_plan')
+    require(review_only_configuration(env)==installed)
+    # A normal-scope Root has already retired its old two-case legacy plan.
+    # Capacity maintenance is independently bound to the complete pinned UI
+    # backup and remains financial-OFF; never reinstall that historical plan.
+    require(config['schema']==capacity.SCHEMA or installed is not None)
     folder=review_source_folder(settings,native,env);manifest=native.value['manifest']
     observer=open_registration_observer(env,manifest,settings.spreadsheet_id,folder)
     port,binding=_open_port(env,manifest,settings.spreadsheet_id,folder)
     require(binding['spreadsheet_id']==config['spreadsheet_id'])
     sheets=read_only_sheets_service()
-    catalog=observer.catalog();require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
+    catalog=observer.catalog()
+    if not refreshing:require(digest(catalog['valueRanges'][0].get('values',[]))==config['catalog_digest'])
     entries=[json.loads(row[4]) for row in catalog['valueRanges'][0].get('values',[])[1:]]
     sources={e['source']['source_id']:e['source'] for e in entries if e.get('source')}
-    fixed_sources={e['source']['source_id']:e['source'] for e in native.value['receipt_hosted_v1']['review_only_plan']['entries'] if e.get('source')}
+    fixed_sources={e['source']['source_id']:e['source'] for e in (installed or {}).get('entries',[]) if e.get('source')}
     require(all(sources.get(sid)==source for sid,source in fixed_sources.items()))
     def observe():
         # No original download/reanalysis. UI cutover may not change even metadata.
@@ -482,6 +529,22 @@ def run_from_environment(settings,env,*,apply):
             dict(record_digest=key,receiver_resumed=True,financial_write_count=0))
         return independent_readback(observer,archive,False,enabled=True)
     managed=config['receiver_lifecycle']=='pause_and_resume'
+    if config['schema']==capacity.SCHEMA:
+        if refreshing:
+            from .receipt_pdf_draft_refresh_hosted import run
+            return run(settings,env,native,config,refreshing,authority=authority,observer=observer,port=port,
+                observe=observe,verify_source=verify_source,apply=apply)
+        def status(enabled,stopped):
+            value=observer.registration_status(entries[0]['request_id'])
+            return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
+        load_backup=lambda ref:capacity.backup.load(ref,owner=manifest['owner_email'],account=manifest['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID'])
+        if restore:
+            return capacity_restore.restore(native,config,restore,load_backup=load_backup,
+                capture=lambda:capacity_restore.current(observer,after=True),observe=observe,guard=authority.check,port=port,
+                verify=lambda plan,on,stop:capacity_restore.independent_readback(observer,plan,on,stop),status=status)
+        return capacity.cutover(native,config,load_backup=load_backup,
+            capture=lambda:capacity.capture(observer),observe=observe,guard=authority.check,port=port,
+            verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply)
     if reconciliation:
         def status(enabled,stopped):
             value=observer.registration_status(next(iter(native.value['receipt_hosted_v1']['review_only_plan']['entries']))['request_id'])
