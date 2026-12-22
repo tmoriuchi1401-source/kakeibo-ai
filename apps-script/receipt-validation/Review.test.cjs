@@ -177,7 +177,10 @@ const ctx=vm.createContext({console:{warn:message=>diagnostics.push(JSON.parse(m
         if((end-start)*height>49000 || height>2000 || end>uiWidth())throw Error('column read capacity');
         const rows=Array.from({length:height},(_,i)=>({values:Array.from({length:end-start},(_,j)=>{
           const value=columnGrid[firstRow+i]?.[start+j]??'',typed=value===''?{}:typeof value==='boolean'?{boolValue:value}:typeof value==='number'?{numberValue:value}:{stringValue:value};
-          return {...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {}),effectiveValue:typed};
+          const cell={...clone(columnCells[(firstRow+i+1)+':'+(start+j+1)] || {})};
+          if(input.omit_empty_effective_values && value==='')delete cell.effectiveValue;
+          else cell.effectiveValue=typed;
+          return cell;
         })}));
         const body={spreadsheetId:config.spreadsheet_id,
           sheets:[{properties:{sheetId:sheetId('確認'),title:input.grid_metadata_drift_after && gridReads.length>input.grid_metadata_drift_after?'Changed metadata':'確認',gridProperties:{rowCount:currentGridRows,columnCount:uiWidth(),...columnGridProperties}},protectedRanges:clone(protections),
@@ -545,6 +548,7 @@ for(const command of input.commands || []) {
         catalog_rows:value.catalog_rows.length,request_rows:value.request_rows.length});
     }
     else if(command.action==='hosted_trace')outputs.push(ctx.receiptHostedTrace_(command.trace_action,command.phase)??null);
+    else if(command.action==='capacity_check_captured_inputs')outputs.push(ctx.receiptCapacityVerifyCapturedInputs_(command.before,command.plan));
     else if(command.action==='capacity_backup_load')outputs.push(ctx.receiptCapacityLoadBackup_(command.reference,ctx.receiptReviewConfig_()));
     else if(command.action==='capacity_archive_plan') {
       const plan=ctx.receiptCapacityArchivePlan_(command.archive,command.spreadsheet_id);
