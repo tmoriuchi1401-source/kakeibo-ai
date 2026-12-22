@@ -58,7 +58,8 @@ def partial_readback(plan,current,catalog,requests):
             if col not in by_column:continue
             case=by_column[col];entry=case['entry'];actual=current['cells'][mapped][col]
             target=projected['cells'][mapped][col]
-            if key in {4,5,6,'item_count'}:
+            totals=entry['schema']=='receipt-review-b1'or entry.get('kind')in {'legacy_manual','pdf_accounting'}
+            if key in {6,'item_count'}or totals and key in {4,5}:
                 value=actual.get('userEnteredValue',{})
                 initial=literal(layout.to_column(case['expanded'],entry)[mapped])if key=='item_count'else original.get('userEnteredValue',{})
                 c.require(value==initial or
