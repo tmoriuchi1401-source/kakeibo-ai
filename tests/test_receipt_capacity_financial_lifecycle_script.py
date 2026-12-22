@@ -12,7 +12,7 @@ from test_receipt_column_cutover import ScriptObserver
 from test_receipt_capacity_backup import encoded,metadata
 
 
-@pytest.mark.parametrize('recover',[False,'known_before_effect','unknown_after_pause'])
+@pytest.mark.parametrize('recover',[False,'known_before_effect','unknown_after_pause','unknown_continuation_no_effect'])
 def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_financial_effects(monkeypatch,recover):
     runtime,transport,ai,port,db,parent,entry,settings,_=rig(monkeypatch,columns=True,capacity=40)
     native=runtime.owner.store;whole=deepcopy(native.value);whole['receipt_hosted_v1']['financial_write_enabled']=True;native.save(whole)
@@ -95,7 +95,7 @@ def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_finan
         verify=lambda value,on,stop:c.independent_readback(observer,value,on,stop),status=status,apply=True)
     if recover:
         from app import receipt_review_capacity_recovery as recovery
-        if recover=='known_before_effect':port.flags['drive_fail_bytes_id']=ref['file_id']
+        if recover in {'known_before_effect','unknown_continuation_no_effect'}:port.flags['drive_fail_bytes_id']=ref['file_id']
         with pytest.raises(StateError):c.cutover(native,config,**cutover_args)
         port.flags.pop('drive_fail_bytes_id',None)
         failed=deepcopy(native.value[c.HISTORY][pause.digest(config)])
@@ -115,6 +115,39 @@ def test_existing_on_survives_actual_same_tab_capacity_maintenance_without_finan
             assert db.calls==ai.analyze_receipt.call_count==0
             return
         assert status(True,False)
+    if recover=='unknown_continuation_no_effect':
+        from app import receipt_capacity_no_effect as no_effect
+        port.flags['batch_rejection']=dict(http=503,body='{"error":{"status":"UNAVAILABLE"}}')
+        with pytest.raises(StateError,match='review_write_unknown'):
+            c.cutover(native,config,**cutover_args)
+        port.flags.pop('batch_rejection')
+        assert status(False,True)
+        operation=deepcopy(native.value[c.HISTORY][pause.digest(config)])
+        untouched=deepcopy(port.state)
+        assert port.cutover_columns('capacity_no_effect_verify',pause.digest(config),config['native_file_id'],sha256(native.payload).hexdigest())==dict(
+            record_digest=pause.digest(config),no_effect_verified=True,cases=len(plan['cases']),financial_write_count=0)
+        assert port.state==untouched and port.last_reply['writes']==0
+        closing=dict(schema=no_effect.SCHEMA,record_digest=pause.digest(config),operation_digest=pause.digest(operation),
+            before_native_sha256=sha256(native.payload).hexdigest(),failed_run_id='123456790',
+            approval_reference='Synthetic independently verified failed continuation closure')
+        def verify_preimage():
+            current=c.capture(observer);c.check_plan(current,archive,config)
+            return no_effect.proof(config,len(current['cases']))
+        assert no_effect.reconcile(native,config,closing,guard=guard,observe=cutover_args['observe'],
+            verify_preimage=verify_preimage,status=status,port=port,apply=True)['written']==0
+        assert status(True,False)and native.value[c.HISTORY][pause.digest(config)]==operation
+        assert calls==['capacity_pause','capacity_verify_no_effect','capacity_verify_no_effect',
+            'capacity_recovery_pause','capacity_apply','capacity_no_effect_verify','capacity_no_effect_finish','capacity_no_effect_resume']
+        resume=deepcopy(record);resume.update(before_native_sha256=sha256(native.payload).hexdigest(),financial_write_enabled=True,
+            paused_record_digest=pause.digest(record),observations=observe())
+        assert setting_run(resume)['financial_write_count']==0
+        expected=deepcopy(before_root)
+        for key in (c.HISTORY,pause.KEY,no_effect.HISTORY):expected[key]=native.value[key]
+        assert native.value==expected and (db.rows,parent.payload)==financial
+        assert db.calls==ai.analyze_receipt.call_count==0
+        from app.receipt_hosted import ReceiptOwner
+        ReceiptOwner(native,financial_apply=True).read()
+        return
     assert c.cutover(native,config,**cutover_args)['written']==0
     if recover:
         saved=native.value[c.HISTORY][pause.digest(config)]['recovery']

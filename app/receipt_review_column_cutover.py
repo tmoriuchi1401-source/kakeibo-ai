@@ -428,10 +428,14 @@ def prepare_scan(env):
     if config['schema']==capacity.SCHEMA:
         require(not reconciliation)
         from .receipt_review_capacity_recovery import selection as recovery_selection
+        from . import receipt_capacity_no_effect as capacity_no_effect
+        closing=capacity_no_effect.selection(env,config)
         recovering=recovery_selection(env,config)
         restore=restoration_configuration(env,config)
+        require(closing is None or not(refreshing or restore or recovering))
         require(recovering is None or not(refreshing or restore))
-        if refreshing:refresh.preflight(native,config,refreshing)
+        if closing:capacity_no_effect.preflight(native,config,closing)
+        elif refreshing:refresh.preflight(native,config,refreshing)
         elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
             capacity_restore.preflight(native,config,restore)
@@ -487,9 +491,13 @@ def run_from_environment(settings,env,*,apply):
     if config['schema']==capacity.SCHEMA:
         require(not reconciliation)
         from .receipt_review_capacity_recovery import selection as recovery_selection
+        from . import receipt_capacity_no_effect as capacity_no_effect
+        closing=capacity_no_effect.selection(env,config)
         recovering=recovery_selection(env,config)
+        require(closing is None or not(refreshing or restore or recovering))
         require(recovering is None or not(refreshing or restore))
-        if refreshing:refresh.preflight(native,config,refreshing)
+        if closing:capacity_no_effect.preflight(native,config,closing)
+        elif refreshing:refresh.preflight(native,config,refreshing)
         elif restore:
             from . import receipt_review_capacity_restore as capacity_restore
             capacity_restore.preflight(native,config,restore)
@@ -525,7 +533,7 @@ def run_from_environment(settings,env,*,apply):
         other_sheets=[s for s in book['sheets'] if s['properties']['title']!='確認']
         result=dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,
             review_auxiliary_sha256=digest(observer.catalog()['valueRanges'][2:]),review_book_properties=book.get('properties',{}))
-        if config['schema']==capacity.SCHEMA and recovering is not None:
+        if config['schema']==capacity.SCHEMA and (recovering is not None or closing is not None):
             from .pdf_intake_production import open_ownership_registry
             result['registry_sha256']=digest(open_ownership_registry(env,settings).load())
         return result
@@ -548,6 +556,13 @@ def run_from_environment(settings,env,*,apply):
             value=observer.registration_status(entries[0]['request_id'])
             return value['registration_enabled'] is enabled and value['backend_enabled'] is enabled and value['stopped'] is stopped
         load_backup=lambda ref:capacity.backup.load(ref,owner=manifest['owner_email'],account=manifest['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID'])
+        if closing:
+            def verify_preimage():
+                archive=load_backup(config['backup']);plan=capacity.capture(observer)
+                capacity.check_plan(plan,archive,config)
+                return capacity_no_effect.proof(config,len(plan['cases']))
+            return capacity_no_effect.reconcile(native,config,closing,guard=authority.check,observe=observe,
+                verify_preimage=verify_preimage,status=status,port=port,apply=apply)
         if recovering is not None:
             peers=port.capacity_financial_status()
             require(peers['capacity']==40 and peers['peer_properties_sha256']==recovering['peer_sha256'])

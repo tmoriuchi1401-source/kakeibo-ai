@@ -170,3 +170,36 @@ This read-only subdivision never retries a mutation or clears delivery fences.
 Synthetic tests cover dense wide/hundred-slot tabs, preserved last cells and
 metadata, oversized/truncated responses, concurrent structural changes, HTTP
 rejection and the finite subdivision bound. Live Google acceptance is separate.
+
+### Closing an unchanged failed continuation
+
+A capacity apply or its continuation can fail after pausing the receiver. Neither its
+HTTP error nor its `started` journal permits replay. The explicitly selected
+`receipt-capacity-no-effect-v1` lane instead records a separate append-only
+reconciliation in the existing Root. It preserves the original failed operation
+and any entire failed continuation verbatim. It does not send a migration batch,
+restore a stale snapshot, replace a UUID, register a case or write accounting.
+
+The existing hosted metadata owner reconstructs the exact pre-pause Root in a
+comparison copy and verifies current financial/registry/source observations. It
+compares the complete writable tab, catalog and request history to the pinned
+backup twice before writing its reconciliation intent. Under the same existing
+ScriptLock, both finish and resume independently repeat the pinned backup and
+full-tab comparison. A different STOP, changed input, new request, corrupt backup,
+unrelated Root change or lost response blocks. Each mutation is sent once.
+An additional owner-only verify command performs those reads without changing
+any property and grants no recovery or posting authority.
+
+Only a completed typed reconciliation can resolve this maintenance fence. The
+failed journals remain `started` and immutable. A separate restoration of a
+previously ON financial setting may recognize this unchanged **40-slot** result,
+but must reconstruct the same original ON Root, compare the original peer
+properties and independently observe all protected state. It cannot claim a
+100-slot migration or restore ON for a previously OFF setting.
+
+The lane uses the existing Actions owner, common concurrency, Root, private
+backup and owner-only Script deployment. There is no new service or permission.
+Synthetic tests and retained-data replay are not live Google acceptance. The
+Google [503 troubleshooting guidance](https://developers.google.com/workspace/sheets/api/troubleshoot-api-errors)
+identifies both service unavailability and request/spreadsheet complexity as
+possible causes; an unchanged readback alone does not distinguish them.

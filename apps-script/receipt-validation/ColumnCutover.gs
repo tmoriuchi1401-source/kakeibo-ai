@@ -564,6 +564,7 @@ function receiptReviewCapacityFinancialStatus() {
   });
 }
 function receiptCapacityCommand_(command,c,props) {
+  if(typeof command?.action==='string' && command.action.startsWith('capacity_no_effect_'))return receiptCapacityNoEffectCommand_(command,c,props);
   if(typeof command?.action==='string' && command.action.startsWith('capacity_refresh_'))return receiptPDFDraftRefreshCommand_(command,c,props);
   if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
      !['capacity_pause','capacity_apply','capacity_finish','capacity_resume','capacity_restore_pause','capacity_restore_apply','capacity_restore_finish','capacity_restore_resume',
@@ -698,6 +699,88 @@ function receiptCapacityCommand_(command,c,props) {
   const verified=receiptCapacityVerifyInputs_(ss,ports,current);
   if(receiptColumnUpdateWarning_(ss,ports,verified)==='unconfirmed')throw Error('receipt_capacity_warning_unknown');
   return {record_digest:command.record_digest,cases:current.cases.length,financial_write_count:0};
+}
+/** Positive no-effect closure only; never sends an old migration batch. */
+function receiptCapacityNoEffectCommand_(command,c,props) {
+  const finish=command?.action==='capacity_no_effect_finish',checking=command?.action==='capacity_no_effect_verify',same=(a,b)=>receiptCanonical_(a)===receiptCanonical_(b),
+    fail=()=>{throw Error('receipt_capacity_no_effect_changed');};
+  if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
+     !['capacity_no_effect_finish','capacity_no_effect_resume','capacity_no_effect_verify'].includes(command.action) ||
+     !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
+     !/^[a-f0-9]{64}$/.test(command.payload_sha256) || !receiptColumnActive_() ||
+     receiptColumnLayout_().digest!==REVIEW_COLUMN_LAYOUT_V1.digest || c.enabled ||
+     ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)) ||
+     props.getProperty(REVIEW_STOP)!==(finish || checking?'capacity:'+command.record_digest:null) ||
+     props.getProperty('RECEIPT_GITHUB_TOKEN')!==null)fail();
+  const reply=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+command.file_id+'?alt=media',
+    {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
+  if(reply.getResponseCode()!==200)fail();const text=reply.getContentText();
+  if(text.length>2000000 || receiptSheetsHash_(text)!==command.payload_sha256)fail();
+  const root=receiptStorageDecodeRoot_(text),operation=root.receipt_review_column_cutover_history?.[command.record_digest],
+    record=root.receipt_capacity_no_effect_history?.[command.record_digest],config=operation?.config,
+    approval=record?.approval,recovery=operation?.recovery,base={...operation},state=root.receipt_hosted_v1,
+    unrelated={...record?.unrelated_before},
+    paused=Object.entries(root.receipt_capacity_financial_pause_history || {}).filter(([,v])=>same(v.record?.capacity_configuration,config))
+      .map(([key,v])=>({...v,record_digest:key}));
+  delete unrelated.registry_sha256;
+  delete base.recovery;
+  if(root.manifest?.owner_email!==c.owner_email ||
+     !(purposeKeys_(operation,['schema','phase','config','native_before_sha256','unrelated_before_sha256','cases']) ||
+       purposeKeys_(operation,['schema','phase','config','native_before_sha256','unrelated_before_sha256','cases','recovery'])) ||
+     operation.schema!=='receipt-review-capacity-cutover-v1' || operation.phase!=='started' ||
+     !Number.isInteger(operation.cases) || operation.cases<1 ||
+     !purposeKeys_(config,['schema','source_layout','target_layout','native_file_id','spreadsheet_id','backup','source_digest',
+       'catalog_digest','requests_digest','cases_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle']) ||
+     config.schema!==operation.schema || receiptSheetsHash_(receiptCanonical_(config))!==command.record_digest ||
+     config.native_file_id!==command.file_id || config.spreadsheet_id!==c.spreadsheet_id ||
+     config.source_layout!==REVIEW_COLUMN_LAYOUT_V1.digest || config.target_layout!==REVIEW_COLUMN_LAYOUT.digest ||
+     config.owner_quiescence_confirmed!==true || config.receiver_lifecycle!=='pause_and_resume' ||
+     paused.length!==1 || paused[0].schema!=='receipt-capacity-financial-pause-v1' || paused[0].phase!=='paused' ||
+     paused[0].record?.schema!==paused[0].schema || paused[0].record?.financial_write_enabled!==false ||
+     paused[0].record?.native_file_id!==command.file_id ||
+     paused[0].record_digest!==receiptSheetsHash_(receiptCanonical_(paused[0].record)) ||
+     (recovery!==undefined && (!purposeKeys_(recovery,['schema','phase','approval','before_operation','no_effect_readback']) ||
+     recovery.schema!=='receipt-capacity-no-effect-continuation-v1' || recovery.phase!=='started' ||
+     !same(recovery.before_operation,base) ||
+     !purposeKeys_(recovery.approval,['schema','record_digest','operation_digest','before_native_sha256','before_root_digest','failed_run_id',
+       'approval_reference','registry_sha256','peer_sha256','unrelated_sha256']) ||
+     recovery.approval.schema!==recovery.schema ||
+     recovery.approval.registry_sha256!==paused[0].record.observations?.registry_sha256 ||
+     recovery.approval.peer_sha256!==paused[0].record.observations?.peer_sha256 ||
+     recovery.approval?.operation_digest!==receiptSheetsHash_(receiptCanonical_(base)) ||
+     recovery.approval?.record_digest!==command.record_digest ||
+     !same(recovery.no_effect_readback,{record_digest:command.record_digest,no_effect_verified:true,cases:operation.cases,financial_write_count:0}))) ||
+     (!checking && (!purposeKeys_(record,['schema','phase','approval','operation_digest','preimage_readback','unrelated_before','unrelated_sha256','receiver_readback']) ||
+     record.schema!=='receipt-capacity-no-effect-v1' || record.phase!==(finish?'started':'verified') ||
+     !purposeKeys_(approval,['schema','record_digest','operation_digest','before_native_sha256','failed_run_id','approval_reference']) ||
+     approval.schema!==record.schema || approval.record_digest!==command.record_digest ||
+     typeof approval.approval_reference!=='string' || !approval.approval_reference || approval.approval_reference.length>1000 ||
+     !/^[1-9][0-9]{0,19}$/.test(approval.failed_run_id) || !/^[a-f0-9]{64}$/.test(approval.before_native_sha256) ||
+     approval.operation_digest!==record.operation_digest || record.operation_digest!==receiptSheetsHash_(receiptCanonical_(operation)) ||
+     record.unrelated_before?.registry_sha256!==paused[0].record?.observations?.registry_sha256 ||
+     receiptSheetsHash_(receiptCanonical_(unrelated))!==operation.unrelated_before_sha256 ||
+     receiptSheetsHash_(receiptCanonical_(record.unrelated_before))!==record.unrelated_sha256 ||
+     !same(record.receiver_readback,{}) ||
+     !same(record.preimage_readback,{verified:true,source_digest:config.source_digest,cases:operation.cases,new_uuids:0,financial_write_count:0}))) ||
+     state?.enabled!==true || state.financial_write_enabled!==false || state.stopped!==false || state.review_only_plan ||
+     !state.records || Array.isArray(state.records) || !state.requests || Array.isArray(state.requests) ||
+     Object.values(state.requests).some(r=>r.state==='started' || r.posting && r.posting.phase!=='complete'))fail();
+  const archive=receiptCapacityLoadBackup_(config.backup,c),plan=receiptCapacityArchivePlan_(archive,c.spreadsheet_id),
+    ss=SpreadsheetApp.openById(c.spreadsheet_id),ports=receiptReviewPorts_(c);
+  if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
+     config.source_digest!==archive.record.source_digest || config.catalog_digest!==archive.record.catalog_digest ||
+     config.requests_digest!==archive.record.requests_digest || config.cases_digest!==receiptCapacityCasesDigest_(plan) ||
+     operation.cases!==plan.cases.length || !same(ports.readCases(),archive.catalog_rows) || !same(ports.readRequests(),archive.request_rows))fail();
+  const fresh=receiptColumnGridBackup_(c,true),source={...fresh.source};delete source.spreadsheet_id;
+  if(!receiptCapacitySourceEqual_(source,archive.source) || !same(ports.readCases(),archive.catalog_rows) ||
+     !same(ports.readRequests(),archive.request_rows) || !same(receiptReviewConfig_(),c))fail();
+  if(checking)return {record_digest:command.record_digest,no_effect_verified:true,cases:operation.cases,financial_write_count:0};
+  if(finish) {
+    props.deleteProperty(REVIEW_STOP);
+    return {record_digest:command.record_digest,no_effect_verified:true,financial_write_count:0};
+  }
+  receiptReviewRegistrationEnableCore_(true);receiptHostedStartCore_();
+  return {record_digest:command.record_digest,receiver_resumed:true,financial_write_count:0};
 }
 function receiptColumnArchiveUnpack_(packed) {
   if(!purposeKeys_(packed,['schema','bytes','sha256','data_b64']) || packed.schema!=='receipt-column-ui-archive-gzip-v1' ||
