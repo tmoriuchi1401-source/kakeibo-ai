@@ -542,6 +542,19 @@ function receiptPDFDraftRefreshCommand_(command,c,props) {
   if(receiptColumnUpdateWarning_(ss,ports,checked)==='unconfirmed')fail('warning_unknown');
   return {record_digest:command.record_digest,cases:plans.length,financial_write_count:0};
 }
+/** Owner-only GET: predict the single layout-property change, exposing no values. */
+function receiptReviewCapacityFinancialStatus() {
+  return receiptSheetsLocked_(()=>{
+    receiptReviewConfig_();const props=PropertiesService.getScriptProperties(),m=receiptColumnLayout_();
+    if(!receiptColumnActive_() || ![40,100].includes(m.max_items) || props.getProperty(REVIEW_STOP) ||
+       props.getProperty('RECEIPT_GITHUB_TOKEN')!==null)throw Error('receipt_capacity_financial_pause_changed');
+    const peers=props.getProperties();delete peers.RECEIPT_REVIEW_SHARED_SOURCES_JSON;
+    const before=receiptSheetsHash_(receiptCanonical_(peers));
+    peers[REVIEW_COLUMN_PROPERTY]=JSON.stringify({schema:REVIEW_COLUMN_LAYOUT.schema,digest:REVIEW_COLUMN_LAYOUT.digest});
+    return {schema:'receipt-capacity-financial-pause-v1',capacity:m.max_items,peer_properties_sha256:before,
+      target_peer_properties_sha256:receiptSheetsHash_(receiptCanonical_(peers)),financial_write_count:0};
+  });
+}
 function receiptCapacityCommand_(command,c,props) {
   if(typeof command?.action==='string' && command.action.startsWith('capacity_refresh_'))return receiptPDFDraftRefreshCommand_(command,c,props);
   if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||

@@ -496,6 +496,7 @@ for(const command of input.commands || []) {
     else if(command.action==='pdf_draft_refresh_bundle')outputs.push(ctx.receiptPDFDraftRefreshBundle_(command.value));
     else if(command.action==='pdf_draft_refresh_observe')outputs.push(ctx.receiptPDFDraftRefreshObserve_(command.entry,
       ctx.receiptReviewPorts_(ctx.receiptReviewConfig_()),ctx.receiptReviewConfig_()));
+    else if(command.action==='capacity_financial_status')outputs.push(ctx.receiptReviewCapacityFinancialStatus());
     else if(command.action==='capacity_snapshot_digest')outputs.push(ctx.receiptCapacitySnapshotDigest_(command.value));
     else if(command.action==='capacity_source_digest')outputs.push(ctx.receiptCapacitySourceDigest_(command.value));
     else if(command.action==='column_archive_unpack')outputs.push(ctx.receiptColumnArchiveUnpack_(command.packed));

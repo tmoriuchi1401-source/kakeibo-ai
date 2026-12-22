@@ -57,6 +57,24 @@ The native and Script gates still require financial-OFF and the pinned complete
 UI preimage; no other maintenance schema obtains this admission. Historical
 row-to-column operations retain their original legacy-plan requirements.
 
+For an already active normal Root, the existing zero-accounting setting lane
+accepts `receipt-capacity-financial-pause-v1`. It can pause only a previously ON
+setting, with the exact Root, unchanged protected observations, the approved
+capacity preimage and explicitly confirmed owner quiescence. It retains its
+predecessor digest in the existing private Root. It cannot activate a Root that
+was originally OFF; the earlier limited-canary activation condition is unchanged.
+
+Resumption requires a completed independently verified migration, or an exact
+verified rollback, plus unchanged financial tables, registry, binding and intake
+scope. Reconstructing the old Root in a comparison copy must recover the exact
+pre-pause digest. Only verified capacity journals and same-UUID draft-refresh
+predecessors may be reversed in that comparison; current data is not rolled back.
+The current full writable grid must match the verified postimage. An owner-only
+GET predicts the single layout property's peer hash without returning private
+property values; all other settings must remain unchanged. Every native update
+is single attempt and uses the existing physical size limit. Unproved delivery
+is read-only reconciliation, never permission to resend or enable processing.
+
 Restoration compares the entire writable postimage, including newly inserted
 cells and formatting. New drafts, registrations, products, notes, formulas or
 presentation changes stop it before a new intent. ScriptLock rechecks that exact

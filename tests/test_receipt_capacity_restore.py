@@ -30,10 +30,44 @@ def test_only_unordered_protection_and_fold_representation_is_normalized_without
     assert not r.source_equal(source,reordered)and r.source_digest(source)!=r.source_digest(reordered)
 
 
-def complete(monkeypatch):
-    native,config,args,calls,port,observer,plan,db,parent,ai=setup(monkeypatch)
-    archive=args['load_backup'](config['backup'])
-    c.cutover(native,config,**args)
+@pytest.fixture(scope='module')
+def migrated_image():
+    # Exercise the complete real migration once, then clone its verified
+    # durable postimage. Each fault case still executes the real restoration,
+    # ScriptLock, CAS and independent REST reader against isolated stores.
+    with pytest.MonkeyPatch.context()as monkeypatch:
+        native,config,args,calls,port,observer,plan,db,parent,ai=setup(monkeypatch)
+        archive=args['load_backup'](config['backup'])
+        c.cutover(native,config,**args)
+        protected=deepcopy((db.rows,parent.value,native.payload,port.state))
+        yield dict(payload=native.payload,expected_digest=native.expected_digest,spreadsheet_id=native.spreadsheet_id,
+            binding=deepcopy(native.transport.binding),state=deepcopy(port.state),flags=deepcopy(port.flags),
+            config=deepcopy(config),archive=deepcopy(archive),plan=deepcopy(plan),db=db,parent=parent,ai=ai,
+            guard=args['guard'],observe=args['observe'])
+        assert (db.rows,parent.value,native.payload,port.state)==protected
+        assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def complete(monkeypatch,migrated_image):
+    from app.receipt_reimport_production import ReimportStore
+    from test_receipt_reimport_production import MemoryTransport
+    from test_receipt_column_layout import ColumnScriptReview
+    from test_receipt_column_cutover import ScriptObserver
+    image=migrated_image
+    native=ReimportStore(MemoryTransport(image['payload']),image['expected_digest'],image['spreadsheet_id'])
+    native.transport.binding=deepcopy(image['binding'])
+    config,archive,plan=deepcopy((image['config'],image['archive'],image['plan']))
+    port=ColumnScriptReview(100);port.state=deepcopy(image['state']);port.flags=deepcopy(image['flags'])
+    port.bootstrap_transport=native.transport;observer=ScriptObserver(port);calls=[]
+    def invoke(action,key,file_id,payload):
+        calls.append(action)
+        return port.call(dict(action='column_cutover',command=dict(action=action,record_digest=key,file_id=file_id,payload_sha256=payload)))
+    port.cutover_columns=invoke
+    def status(enabled,stopped):
+        value=observer.registration_status(plan['cases'][0]['entry']['request_id'])
+        return value['registration_enabled']is enabled and value['backend_enabled']is enabled and value['stopped']is stopped
+    args=dict(load_backup=lambda _:deepcopy(archive),guard=image['guard'],observe=image['observe'],status=status)
+    db,parent,ai=image['db'],image['parent'],image['ai']
     rebuilt=r.archive_plan(archive,config['spreadsheet_id']);c.check_plan(rebuilt,archive,config)
     assert c.cases_digest(rebuilt)==c.cases_digest(plan)
     approval=dict(record_digest=c.digest(config),approval_reference='Synthetic explicit restoration with owner quiescent')
@@ -42,8 +76,8 @@ def complete(monkeypatch):
     return native,config,approval,kw,calls,port,observer,plan,db,parent,ai
 
 
-def test_actual_script_restores_exact_original_grid_and_same_uuid_without_accounting_or_ai(monkeypatch):
-    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch)
+def test_actual_script_restores_exact_original_grid_and_same_uuid_without_accounting_or_ai(monkeypatch,migrated_image):
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch,migrated_image)
     protected=deepcopy((db.rows,parent.value,native.value['receipt_hosted_v1']))
     assert r.restore(native,config,approval,**args)['written']==0
     assert calls[-4:]==['capacity_restore_pause','capacity_restore_apply','capacity_restore_finish','capacity_restore_resume']
@@ -55,8 +89,8 @@ def test_actual_script_restores_exact_original_grid_and_same_uuid_without_accoun
 
 
 @pytest.mark.parametrize('change',['owner_note','extra_item','new_registration','new_case','new_format','formula_same_value'])
-def test_restore_stops_over_any_new_input_registration_or_case_before_intent_or_rpc(monkeypatch,change):
-    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch)
+def test_restore_stops_over_any_new_input_registration_or_case_before_intent_or_rpc(monkeypatch,migrated_image,change):
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch,migrated_image)
     image,rows,history=r.current(observer,after=True)
     if change=='owner_note':image['cells'][10][1]['note']='New owner input'
     elif change=='extra_item':image['cells'][388][1]['userEnteredValue']=dict(stringValue='Additional product')
@@ -72,9 +106,9 @@ def test_restore_stops_over_any_new_input_registration_or_case_before_intent_or_
 
 @pytest.mark.parametrize('action',['capacity_restore_pause','capacity_restore_apply','capacity_restore_finish','capacity_restore_resume'])
 @pytest.mark.parametrize('when',['before','after'])
-def test_restore_unknown_delivery_preserves_native_fence_and_never_replays(monkeypatch,action,when):
+def test_restore_unknown_delivery_preserves_native_fence_and_never_replays(monkeypatch,migrated_image,action,when):
     from app.receipt_hosted import ReceiptOwner
-    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch)
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch,migrated_image)
     invoke=port.cutover_columns;attempts=[];protected=deepcopy((db.rows,parent.value))
     def uncertain(name,*values):
         attempts.append(name)
@@ -90,8 +124,8 @@ def test_restore_unknown_delivery_preserves_native_fence_and_never_replays(monke
     assert attempts==old and (db.rows,parent.value)==protected and db.calls==ai.analyze_receipt.call_count==0
 
 
-def test_script_rechecks_exact_restore_preimage_after_python_capture_before_any_write(monkeypatch):
-    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch)
+def test_script_rechecks_exact_restore_preimage_after_python_capture_before_any_write(monkeypatch,migrated_image):
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=complete(monkeypatch,migrated_image)
     invoke=port.cutover_columns
     def raced(name,*values):
         if name=='capacity_restore_pause':port.state['column_cells'].setdefault('11:2',{})['note']='New owner input after capture'

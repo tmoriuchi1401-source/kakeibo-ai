@@ -118,6 +118,9 @@ class OwnerReviewPort:
         return self._execute('receiptHostedColumnCutover',[dict(action=action,record_digest=record_digest,
             file_id=file_id,payload_sha256=payload_sha256)])
 
+    def capacity_financial_status(self):
+        return self._execute('receiptReviewCapacityFinancialStatus',[])
+
     def normal_scope(self,action,record_digest,file_id,payload_sha256):
         return self._execute('receiptHostedNormalScope',[dict(action=action,record_digest=record_digest,
             file_id=file_id,payload_sha256=payload_sha256)])
