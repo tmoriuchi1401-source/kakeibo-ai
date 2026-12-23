@@ -15,6 +15,8 @@ SCHEMA='receipt-capacity-derived-steps-v1'
 KEY='review_capacity_derived_steps'
 RESUME_SCHEMA='receipt-capacity-derived-steps-reconcile-v1'
 RESUME_KEY='review_capacity_derived_steps_reconcile'
+STOP_KEY='review_capacity_derived_steps_keep_stopped'
+STOP_RESUME_KEY='review_capacity_derived_steps_keep_stopped_reconcile'
 FIELDS=old.FIELDS
 LIMIT=64
 MAX_NEW_STEPS=8
@@ -61,13 +63,18 @@ def checked(value,config):
 
 def selection(env,config):
     info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
-    selected=[info[k]for k in (KEY,RESUME_KEY)if k in info]if type(info)is dict else []
+    selected=[info[k]for k in (KEY,RESUME_KEY,STOP_KEY,STOP_RESUME_KEY)if k in info]if type(info)is dict else []
     c.require(len(selected)<=1)
     if not selected:return None
     value=selected[0];c.require(type(value)is dict)
     c.require(not any(k in info for k in (old.KEY,'review_capacity_no_effect','review_capacity_no_effect_continuation',
         'review_pdf_draft_refresh','review_column_restore','review_column_no_effect')))
-    c.require(value.get('schema')==(RESUME_SCHEMA if RESUME_KEY in info else SCHEMA));return checked(value,config)
+    c.require(value.get('schema')==(RESUME_SCHEMA if RESUME_KEY in info or STOP_RESUME_KEY in info else SCHEMA));return checked(value,config)
+
+
+def keep_stopped(env):
+    info=json.loads(env.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON','null'))
+    return type(info)is dict and any(k in info for k in (STOP_KEY,STOP_RESUME_KEY))
 
 
 def interrupted(operation,config):
@@ -408,9 +415,9 @@ def finish(native,key,proof,*,rpc,status,verify,plan,observe,unrelated,guard):
     guard_record(whole[c.HISTORY][key],complete=True);c.save(native,whole);guard()
 
 
-def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,status,apply):
+def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,status,apply,keep_stopped=False):
     from . import receipt_capacity_no_effect as no_effect
-    started=time.monotonic();c.require(type(apply)is bool);original=preflight(native,config,approval);key=digest(config);guard()
+    started=time.monotonic();c.require(type(apply)is bool and type(keep_stopped)is bool);original=preflight(native,config,approval);key=digest(config);guard()
     archive=load_backup(config['backup']);plan=archive_plan(archive,config['spreadsheet_id']);c.check_plan(plan,archive,config)
     resuming=approval['schema']==RESUME_SCHEMA
     frozen=original['derived_steps']['before_operation']if resuming else original
@@ -420,8 +427,9 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     else:partial=partial_readback(plan,image,catalog,requests)
     c.require(partial['partial_source_digest']==approval['before_source_digest'])
     phase=original['phase'];observed_status=(False,True)
-    if resuming and phase=='verified':observed_status=(False,True)if status(False,True)else(False,False)
-    elif resuming and phase=='restart_started':observed_status=(False,False)if status(False,False)else(True,False)
+    if keep_stopped:c.require(phase in {'started','verified'} and status(False,True))
+    if not keep_stopped and resuming and phase=='verified':observed_status=(False,True)if status(False,True)else(False,False)
+    elif not keep_stopped and resuming and phase=='restart_started':observed_status=(False,False)if status(False,False)else(True,False)
     c.require(status(*observed_status));guard()
     reconciliation=None
     if resuming:
@@ -435,6 +443,11 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
             c.require(verify(plan,*observed_status)==record['readback']==original.get('readback'))
     counts=dict(found=len(plan['cases']),written=0,needs_review=len(plan['cases']),unchanged=0,failure=0)
     if not apply:return counts
+    # Generated controls can be complete while the receiver remains fenced.
+    # A fresh verified binding is a read-only terminal observation in this lane.
+    if keep_stopped and phase=='verified':
+        c.require(observe()==unrelated and status(False,True));guard()
+        return counts
     whole=deepcopy(native.value)
     if resuming:
         record=whole[c.HISTORY][key]['derived_steps'];last=record['steps'][-1]if record['steps']else None
@@ -482,5 +495,11 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     proof=verify(plan,False,True);c.require(proof['verified']is True)
     whole=deepcopy(native.value);op=whole[c.HISTORY][key];op.update(phase='verified',readback=deepcopy(proof));op['derived_steps']['readback']=deepcopy(proof)
     c.require(proof['postimage_digest']==op['derived_steps']['current_source_digest']);c.save(native,whole);guard()
-    finish(native,key,proof,rpc=rpc,status=status,verify=verify,plan=plan,observe=observe,unrelated=unrelated,guard=guard)
+    if keep_stopped:
+        guard_record(native.value[c.HISTORY][key],complete=False)
+        c.require(status(False,True) and verify(plan,False,True)==proof and observe()==unrelated);guard()
+        print(json.dumps(dict(event='receipt_capacity_controls_verified',generated_controls_complete=True,
+            migration_complete=False,receiver_stopped=True,financial_writes=0)),flush=True)
+    else:
+        finish(native,key,proof,rpc=rpc,status=status,verify=verify,plan=plan,observe=observe,unrelated=unrelated,guard=guard)
     return counts
