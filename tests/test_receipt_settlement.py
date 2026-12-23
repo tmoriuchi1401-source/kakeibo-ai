@@ -98,6 +98,11 @@ def test_ordinary_price_discount_bridge_requires_printed_final_base_and_tax(net,
                     text.replace(f'買物袋持参割 -{discount}',f'買物袋持参割 -{discount+1}'),
                     text+'\n10%対象100\n8%対象100',text+'\n商品券500'):
         with pytest.raises(StateError):printed_facts(invalid)
+    for label in ('割引券','割引クーポン','割引予定','値引き残高'):
+        with pytest.raises(StateError):printed_facts(text.replace('買物袋持参割',label))
+    with pytest.raises(StateError):printed_facts(text+f'\n値引き -{discount}')
+    for extra in ('割引券 -500','割引 100','値引き予定 -100'):
+        with pytest.raises(StateError):printed_facts(text+'\n'+extra)
 
 
 @pytest.mark.parametrize('text',[

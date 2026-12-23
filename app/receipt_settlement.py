@@ -41,6 +41,15 @@ def _amount(text, label):
     return amounts[0] if len(amounts) == 1 else None
 
 
+def _price_discount(text):
+    """One complete price-discount line, never a prefix of a voucher label."""
+    label=r'(?:買物袋持参割|値引き?|割引)'
+    lines=[line for line in _text(text).splitlines() if re.match(r'\s*'+label,line)]
+    if len(lines)!=1:return None
+    match=re.fullmatch(r'\s*'+label+r'\s*¥?\s*([-−▲△][0-9][0-9,]*)\s*円?\s*',lines[0])
+    return int(re.sub('[−▲△]','-',match[1]).replace(',','')) if match else None
+
+
 def voucher_kind(text):
     normalized = _text(text)
     # A future-action advertisement is not a redeemed monetary instrument.
@@ -131,7 +140,7 @@ def printed_facts(text, *, voucher_decision=None):
         # An ordinary printed price discount needs no voucher decision. A
         # monetary instrument still passes the explicit decision gate above.
         ordinary_discount = (voucher_kind(text) == 'none' and payable < gross
-            and _amount(text, r'(?:買物袋持参割|値引き?|割引)\s*') == payable - gross)
+            and _price_discount(text) == payable - gross)
         if (not ordinary_discount and voucher_decision != 'discount'
                 or rate not in (8, 10) or tax is None
                 or final_net is None or final_net * rate // 100 != tax
