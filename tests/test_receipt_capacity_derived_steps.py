@@ -189,11 +189,12 @@ def test_real_script_completes_only_missing_derived_controls_and_keeps_both_fail
     assert calls==history
 
 
-def test_actual_scan_selector_is_read_only_and_cannot_fall_through_to_normal_ai_intake(retained_fixture,monkeypatch,tmp_path):
+@pytest.mark.parametrize('selector',[s.KEY,s.STOP_KEY])
+def test_actual_scan_selector_is_read_only_and_cannot_fall_through_to_normal_ai_intake(retained_fixture,monkeypatch,tmp_path,selector):
     from app import receipt_review_column_cutover as operator,receipt_confirmation_production as context
     native,config,approval,args,calls,port,observer,plan,db,parent,ai=retained_fixture()
     target=tmp_path/'scan.json'
-    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_column_cutover=config,**{s.KEY:approval})),
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(review_column_cutover=config,**{selector:approval})),
         GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',GITHUB_REPOSITORY='owner/repo',GITHUB_ACTOR='owner',
         GITHUB_TRIGGERING_ACTOR='owner',MANUAL_SCOPE='drive_receipts',MANUAL_MODE='preview',
         RECEIPT_HOSTED_REVIEW_BINDING='synthetic-existing-binding',RECEIPT_REVIEW_ONLY_PARENT_SHA256='a'*64,RECEIPT_SCAN_PLAN=str(target))
@@ -277,3 +278,66 @@ def test_complete_derived_history_remains_valid_after_existing_exact_backup_rest
     old.guard_history(native.value)
     assert native.value[c.HISTORY][c.digest(config)]['derived_steps']==proof
     assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_keep_stopped_completes_controls_without_finish_resume_or_financial_effect(retained_fixture,monkeypatch):
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=retained_fixture()
+    before=deepcopy(native.value[c.HISTORY][c.digest(config)])
+    protected=deepcopy((db.rows,parent.value,port.state['requests'],port.state['cases']))
+    monkeypatch.setattr(s,'MAX_NEW_STEPS',1)
+    for window in range(8):
+        s.run(native,config,approval,**dict(args,keep_stopped=True))
+        op=native.value[c.HISTORY][c.digest(config)]
+        assert args['status'](False,True)
+        assert not {'capacity_finish','capacity_resume'} & set(calls)
+        if op['phase']=='verified':break
+        approval=resume_approval(native,config,observer)
+    else:pytest.fail('bounded controls did not complete')
+    assert window>0 and op['derived_steps']['phase']=='running'
+    assert op['derived_steps']['readback']==op['readback']
+    assert c.independent_readback(observer,plan,False,True)['verified']
+    assert op['completion']==before['completion'] and op['derived_steps']['before_operation']==before
+    assert (db.rows,parent.value,port.state['requests'],port.state['cases'])==protected
+    assert db.calls==ai.analyze_receipt.call_count==0
+    root=deepcopy(native.value);history=deepcopy(calls)
+    approval=resume_approval(native,config,observer)
+    s.run(native,config,approval,**dict(args,keep_stopped=True))
+    assert native.value==root and calls==history and args['status'](False,True)
+
+
+@pytest.mark.parametrize('delivered',[False,True])
+def test_keep_stopped_lost_reply_requires_new_bound_reconciliation_and_never_replays(retained_fixture,delivered):
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=retained_fixture()
+    flag='capacity_derived_step_lost_response'if delivered else'capacity_derived_step_fail_before_write'
+    port.flags[flag]=True
+    with pytest.raises(StateError):s.run(native,config,approval,**dict(args,keep_stopped=True))
+    root=deepcopy(native.value);history=deepcopy(calls)
+    with pytest.raises(StateError):s.run(native,config,approval,**dict(args,keep_stopped=True))
+    assert native.value==root and calls==history
+    port.flags.pop(flag)
+    s.run(native,config,resume_approval(native,config,observer),**dict(args,keep_stopped=True))
+    op=native.value[c.HISTORY][c.digest(config)];record=s.guard_record(op,complete=False)
+    assert op['phase']=='verified' and args['status'](False,True)
+    assert calls.count('capacity_apply_derived_step')==len(record['steps'])
+    assert record['resumptions'][0]['effect']==('delivered'if delivered else'no_effect')
+    assert not {'capacity_finish','capacity_resume'} & set(calls)
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('reconcile',[False,True])
+def test_keep_stopped_selector_uses_existing_bound_approval_and_rejects_mixed_lanes(retained_fixture,reconcile):
+    native,config,approval,*_=retained_fixture()
+    key=s.STOP_RESUME_KEY if reconcile else s.STOP_KEY
+    approval=dict(approval,schema=s.RESUME_SCHEMA if reconcile else s.SCHEMA)
+    env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({key:approval}))
+    assert s.selection(env,config)==approval and s.keep_stopped(env)
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps({key:approval,s.KEY:approval})
+    with pytest.raises(StateError):s.selection(env,config)
+
+
+def test_keep_stopped_refuses_unstopped_receiver_before_any_new_intent(retained_fixture):
+    native,config,approval,args,calls,port,observer,plan,db,parent,ai=retained_fixture()
+    root=deepcopy(native.value)
+    with pytest.raises(StateError):
+        s.run(native,config,approval,**dict(args,keep_stopped=True,status=lambda on,stop:not stop))
+    assert native.value==root and not calls and db.calls==ai.analyze_receipt.call_count==0
