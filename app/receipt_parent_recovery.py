@@ -258,6 +258,9 @@ def _run_from_environment(env,*,apply):
     from . import receipt_stopped_parent_recovery as stopped_preflight
     if type(selected)is dict and selected.get('schema')==stopped_preflight.SCHEMA:
         return stopped_preflight.run_from_environment(env,apply=apply)
+    from . import receipt_capacity_receiver_resume as receiver_resume
+    if type(selected)is dict and selected.get('schema')==receiver_resume.SCHEMA:
+        return receiver_resume.run_from_environment(env,apply=apply)
     from . import receipt_pdf_intake_recovery as pdf_intake
     if type(selected) is dict and selected.get('schema')in {pdf_intake.SCHEMA,pdf_intake.OBSERVED}:
         return pdf_intake.run_from_environment(env,apply=apply)

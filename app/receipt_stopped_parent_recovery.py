@@ -254,35 +254,40 @@ def reconcile(*,record,native,parent,binding,observe,guard,apply,operator,before
         financial_write_requests=0,AI_requests=0,receiver_stopped=True,old_attempt_archived=True,automatic_resume=False)
 
 
-def run_from_environment(env,*,apply):
-    from .receipt_confirmation_production import open_context
+def catalog_entries(catalog,plan,case_count):
+    """Preserve complete catalog history; count planned case columns."""
+    require(type(case_count)is int and len(plan['cases'])==case_count
+        and type(catalog)is dict and type(catalog.get('valueRanges'))is list and len(catalog['valueRanges'])>=2
+        and catalog['valueRanges'][0].get('values',[])==plan['catalog_rows']
+        and catalog['valueRanges'][1].get('values',[])==plan['request_rows'])
+    return [json.loads(row[4])for row in plan['catalog_rows'][1:]]
+
+
+def open_observation(env,settings,native,operation,case_count,*,keep_stopped):
+    """Existing owner/SA readers and backup, shared by metadata operators."""
     from .receipt_purpose_owner import review_source_folder
     from .receipt_hosted_review import open_registration_observer,_open_port
     from .receipt_review_capacity_restore import archive_plan
     from . import receipt_review_capacity_cutover as capacity,receipt_review_column_cutover as columns
-    from .google_clients import read_only_drive_service,read_only_sheets_service,drive_service
-    from .drive_run_state import StateBinding,DriveStateTransport
-    from .receipt_reimport_production import ReimportStore
+    from .google_clients import read_only_sheets_service
     from .pdf_intake_production import open_ownership_registry
     from .receipt_source_identity import FIELDS,observation
-    from .aupay_card_window_preview import GitHub
-    record=checked(configuration(env));require(env.get('MANUAL_SCOPE')=='receipt_confirmation'
-        and env.get('MANUAL_MODE')==record['mode']==('apply'if apply else'preview'))
-    github=GitHub(env);guard=lambda:execution_guard(env,record,github,failed_event=record['failed_event']);guard()
-    settings,native,_,_=open_context(env,False);operation=preflight(original_view(native,record),record)
     folder=review_source_folder(settings,native,env);owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder)
-    port,_=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
+    port,binding=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
     config=operation['config'];archive=capacity.backup.load(config['backup'],owner=native.value['manifest']['owner_email'],
         account=native.value['manifest']['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID'])
-    plan=archive_plan(archive,settings.spreadsheet_id);capacity.check_plan(plan,archive,config)
-    binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
-    parent=DriveStateTransport(read_only_drive_service(),binding);sheets=read_only_sheets_service()
+    require(binding['spreadsheet_id']==config['spreadsheet_id'])
+    plan=archive_plan(archive,config['spreadsheet_id']);capacity.check_plan(plan,archive,config)
+    require(len(plan['cases'])==case_count and plan['cases'])
+    probe=plan['cases'][0]['entry']['request_id'];sheets=read_only_sheets_service()
+    def receiver():return owner.registration_status(probe)
     def observe():
-        before=owner.catalog();entries=[json.loads(row[4])for row in before['valueRanges'][0].get('values',[])[1:]]
-        require(len(entries)==record['case_count'])
-        status=owner.registration_status(entries[0]['request_id'])
-        require(status['stopped']is True and status['registration_enabled']is False and status['backend_enabled']is False)
-        proof=capacity.independent_readback(owner,plan,False,True);require(proof==operation['readback'])
+        before=owner.catalog();entries=catalog_entries(before,plan,case_count);status=receiver()
+        require(all(type(status.get(k))is bool for k in ('stopped','registration_enabled','backend_enabled'))
+            and status['registration_enabled']is status['backend_enabled'])
+        if keep_stopped:require(status['stopped']and not status['registration_enabled']and not status['backend_enabled'])
+        proof=capacity.independent_readback(owner,plan,status['registration_enabled'],status['stopped'])
+        require(proof==operation['readback'])
         book,grid=columns.read_grid(owner);metadata={}
         for sid in sorted({e['source']['source_id']for e in entries if e.get('source')}):
             response=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=FIELDS),timeout=35,allow_redirects=False)
@@ -290,9 +295,28 @@ def run_from_environment(env,*,apply):
         require(owner.catalog()==before)
         return dict(financial_observation(settings,sheets),registry_sha256=digest(open_ownership_registry(env,settings).load()),
             ui_sha256=digest(dict(book=book,grid=grid,catalog=before)),sources_sha256=digest(metadata),receiver_sha256=digest(status))
+    return dict(owner=owner,port=port,plan=plan,observe=observe,receiver=receiver,
+        load_backup=lambda ref:capacity.backup.load(ref,owner=native.value['manifest']['owner_email'],
+            account=native.value['manifest']['sa_email'],folder=env['KAKEIBO_STATE_FOLDER_ID']),
+        verify=lambda p,on,stop:capacity.independent_readback(owner,p,on,stop))
+
+
+def run_from_environment(env,*,apply):
+    from .receipt_confirmation_production import open_context
+    from .google_clients import read_only_drive_service,drive_service
+    from .drive_run_state import StateBinding,DriveStateTransport
+    from .receipt_reimport_production import ReimportStore
+    from .aupay_card_window_preview import GitHub
+    record=checked(configuration(env));require(env.get('MANUAL_SCOPE')=='receipt_confirmation'
+        and env.get('MANUAL_MODE')==record['mode']==('apply'if apply else'preview'))
+    github=GitHub(env);guard=lambda:execution_guard(env,record,github,failed_event=record['failed_event']);guard()
+    settings,native,_,_=open_context(env,False);operation=preflight(original_view(native,record),record)
+    view=open_observation(env,settings,native,operation,record['case_count'],keep_stopped=True)
+    binding=StateBinding('production_run',settings.spreadsheet_id,env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
+    parent=DriveStateTransport(read_only_drive_service(),binding)
     if apply:
         writer=drive_service();parent=DriveStateTransport(writer,binding)
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
-    return reconcile(record=record,native=native,parent=parent,binding=binding,observe=observe,guard=guard,apply=apply,
+    return reconcile(record=record,native=native,parent=parent,binding=binding,observe=view['observe'],guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1),
         before_send=lambda:single_dispatch(env,record,github))

@@ -50,11 +50,31 @@ changes. The financial-pause checker still compares its entire original Root;
 unrelated state, corrupt archives and changed parent evidence remain denied.
 Physical predecessor bytes must also reconstruct exactly before archiving.
 
+The separate inactive receiver operator uses schema
+`receipt-stopped-capacity-receiver-resume-v1` under the same owner configuration
+and manual scope. It requires its own separately approved packet; the parent
+repair packet cannot select it. It verifies the immutable parent archive,
+released parent bytes and binding, completed generated controls, full financial
+and source observations and independent input/catalog/history readback. Catalog
+history may contain multiple request revisions for one case; all revisions stay
+intact and only distinct planned case columns determine the capacity case count.
+
+Before any receiver RPC, this operator appends a fresh durable resumption using
+the existing capacity journal. Its Root transport permits only exact predicted
+postimages and preserves hosted chunk bytes. It reuses the existing Script
+finish/resume lifecycle and full financial-pause preimage check. Native financial
+writes remain OFF; no parent, ledger, registry, source or access mutation is
+available. A completed identical packet is read-only; an uncertain partial packet
+cannot resend. A separately approved fresh packet after positive readback can
+observe an already delivered lifecycle transition without repeating its RPC.
+An owner STOP during restart blocks resume. The ordinary keep-stopped
+maintenance path continues to deny receiver resume.
+
 Synthetic coverage includes actual existing Script finish/resume RPCs and
-independent UI readback with the archive retained and native financial writes
-still OFF. Those tests call the existing finish helper with a synthetic guard;
-they do not connect or authorize a production STOP-resume entry. The ordinary
-keep-stopped maintenance path continues to deny receiver resume.
+independent UI readback, alternate valid hosted chunk compression, exact Root
+write limits, lost-response fences, immutable observations and native financial
+writes still OFF. This local implementation has not been published, deployed or
+activated, and does not change the currently approved STOP/OFF maintenance scope.
 
 Synthetic tests and code implementation are not live acceptance. Production use
 requires the completed generated-control readback, retained original failure

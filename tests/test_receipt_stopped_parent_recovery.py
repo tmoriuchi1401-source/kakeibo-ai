@@ -171,6 +171,17 @@ def test_noncanonical_predecessor_cannot_be_silently_normalized_by_archive(compl
     assert t.writes==parent.transport.writes==0
 
 
+def test_catalog_keeps_previous_request_revision_without_counting_the_case_twice():
+    rows=[['synthetic-header'],['one','','','',json.dumps(dict(source=None,case_id='synthetic-case',request_id='synthetic-old-request'))],
+        ['two','','','',json.dumps(dict(source=dict(source_id='synthetic-original'),case_id='synthetic-case',request_id='synthetic-current-request'))]]
+    plan=dict(cases=[dict(entry=dict(request_id='synthetic-current-request'))],catalog_rows=rows,request_rows=[['history-header']])
+    catalog=dict(valueRanges=[dict(values=deepcopy(rows)),dict(values=deepcopy(plan['request_rows']))])
+    entries=p.catalog_entries(catalog,plan,1)
+    assert len(entries)==2 and entries[0]['source']is None
+    catalog['valueRanges'][0]['values'][1][0]='Changed previous revision identity'
+    with pytest.raises(StateError):p.catalog_entries(catalog,plan,1)
+
+
 @pytest.mark.parametrize('fault',['mode','scope','authentication'])
 def test_environment_entry_denies_before_context_or_observer(monkeypatch,fault):
     from app import receipt_confirmation_production as c,receipt_parent_recovery as existing
