@@ -244,8 +244,9 @@ def normalize_readings(readings, texts, categories):
     try:
         text=texts.get(1,'')
         from .receipt_printed_discounts import positioned_facts
-        try:facts,discounts=positioned_facts(text)
-        except StateError:facts,discounts=printed_facts(text),None
+        # A conflicting/missing negative row must not be hidden by the older
+        # subtotal-only path. No-discount receipts also have positioned facts.
+        facts,discounts=positioned_facts(text)
         normalized = [add_external_tax(r[0].receipt, facts, categories,printed_discounts=discounts) for r in (a, b)]
     except StateError:
         return readings

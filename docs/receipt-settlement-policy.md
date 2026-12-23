@@ -40,6 +40,8 @@ equal discounts remain separate. Tax is added only when the printed subtotals,
 final tax base/tax where applicable, original item amounts, category allocation
 and payable amount agree. The final tax is not added a second time. No missing
 discount is inferred from a difference, and all product/discount rows remain.
+Failed position evidence never falls back to subtotal-only normalization;
+an unexplained or omitted negative printed row leaves both readings unchanged.
 
 For a still-unbalanced single receipt, one additional pass of the already pinned
 local OCR can supply settlement lines. Pairing requires unambiguous vertical

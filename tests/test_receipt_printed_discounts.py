@@ -138,3 +138,17 @@ def test_single_printed_tax_with_no_discounts_keeps_full_document_voucher_hold()
     assert proof.before_net==proof.after_gross==()
     assert [i.amount for i in normalized.items]==[500,500,80]
     assert 'ポイント券の値引き・支払手段の確認が必要' in apply_receipt_policy(normalized,CAT,text=text)[0]
+
+
+@pytest.mark.parametrize('text',[
+    '返品 -100\n小計1000\n消費税80\n総合計1080',
+    '値引 -100\n小計1000\n消費税80\n総合計1080',
+    '小計1000\n消費税80\n総合計1080\n値引 -100\n合計1080',
+])
+def test_failed_position_evidence_cannot_fall_back_to_tax_only_normalization(text):
+    result=receipt((500,500),1080)
+    reading=PageReceiptExtraction.model_validate(dict(receipts=[dict(bbox=dict(left=0,top=0,right=1,bottom=1),
+        receipt=result.model_dump(),item_boxes=[])],separation_complete=True,
+        mixed_page_kind_suspected=False,cross_page_continuation_suspected=False))
+    values=[reading,deepcopy(reading)];before=deepcopy(values)
+    assert normalize_readings(values,{1:text},CAT)==before and values==before
