@@ -27,7 +27,7 @@ def integer(value):
 
 
 def positioned_facts(text):
-    from .receipt_settlement import _text,printed_facts
+    from .receipt_settlement import _text,printed_facts,_single_total_line
     require(not re.search(r'内税|税含|税込価格',_text(text)))
     lines=_text(text).splitlines()
     def unique(label,*,optional=False,start=0):
@@ -37,7 +37,11 @@ def positioned_facts(text):
         require(len(matches)==1)
         return matches[0][0],integer(matches[0][1][1])
     net=unique(r'小計(?:\s*[0-9]+点)?|本体合計(?:\s*\([^\n]*\))?')
-    gross=unique(r'税込金額合計|総合計')
+    gross=unique(r'税込金額合計|総合計',optional=True)
+    if gross is None:
+        require(not any(re.match(r'^\s*(?:税込金額合計|総合計)',line)for line in lines))
+        gross=_single_total_line(text)
+        require(gross is not None)
     payable=unique(r'合計',optional=True) or gross
     require(net[0]<gross[0]<=payable[0])
     before=[];after=[]
