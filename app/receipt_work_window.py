@@ -62,12 +62,14 @@ class WorkWindow:
 
 def progress(root):
     value = root.get(PROGRESS, {'schema': 1, 'scan': '', 'pdf': '', 'pages': {}})
-    if (type(value) is not dict or set(value) != {'schema','scan','pdf','pages'}
+    if (type(value) is not dict or set(value)-{'preparation_turn'} != {'schema','scan','pdf','pages'}
             or type(value['schema']) is not int or value['schema'] != 1 or any(type(value[k]) is not str or
                 not re.fullmatch(r'[A-Za-z0-9:_-]{0,150}', value[k]) for k in ('scan','pdf'))
             or type(value['pages']) is not dict or any(type(k) is not str or
                 not re.fullmatch(r'[A-Za-z0-9_-]{1,150}',k) or type(v) is not str or
-                not re.fullmatch(r'[a-f0-9]{64}',v) for k,v in value['pages'].items())):
+                not re.fullmatch(r'[a-f0-9]{64}',v) for k,v in value['pages'].items())
+            or 'preparation_turn' in value and (type(value['preparation_turn'])is not str
+                or value['preparation_turn'] not in {'analysis','observe'})):
         raise StateError('receipt_intake_progress_invalid')
     return value
 
@@ -79,11 +81,17 @@ def rotate(values, cursor, *, key=lambda value: value['id']):
     return values[after:]+values[:after]
 
 
-def advance(store, kind, identity, guard, *, source_id=None):
-    if kind not in {'scan','pdf','page'}:
+def advance(store, kind, identity, guard, *, source_id=None, preparation_turn=None):
+    if kind not in {'scan','pdf','page','prepare'}:
         raise ValueError('receipt_progress_kind_invalid')
     value = deepcopy(progress(store.value))
-    if kind=='page':
+    if preparation_turn is not None:
+        if type(preparation_turn)is not str or preparation_turn not in {'analysis','observe'}:raise StateError('receipt_intake_progress_invalid')
+        value['preparation_turn']=preparation_turn
+    if kind=='prepare':
+        if type(identity)is not str or identity not in {'analysis','observe'}:raise StateError('receipt_intake_progress_invalid')
+        value['preparation_turn']=identity
+    elif kind=='page':
         if source_id is None:raise ValueError('receipt_progress_source_required')
         value['pages'][source_id]=identity
     else:value[kind]=identity

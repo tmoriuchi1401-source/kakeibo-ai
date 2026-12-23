@@ -306,6 +306,23 @@ def execute(env,apply,diagnostic=lambda _:None):
                 counts['found']+=1;counts['multipage_sources']=counts.get('multipage_sources',0)+1
             else:remaining.append(f)
         batch=remaining
+    next_preparation_turn=None
+    if window is not None and normal_authority is not None and batch and multipage_plans:
+        from .receipt_preparation_queue import preparation_turn
+        from time import time
+        turn=preparation_turn(store.value,multipage_plans,ownership,int(time()))
+        if turn is not None:
+            next_preparation_turn='observe'if turn=='analysis'else'analysis'
+            if turn=='analysis':
+                # A cold OCR observation can finish after its 120-second
+                # admission window and consume the cached page's 240-second
+                # latest start. Keep all existing budgets and alternate turns
+                # so neither the durable queue nor new originals starve.
+                blocked_sources.update(f['id']for f in batch)
+                counts['deferred']=counts.get('deferred',0)+len(batch)
+                counts['receipt_budget_deferred']=counts.get('receipt_budget_deferred',0)+len(batch)
+                event('preparation',outcome='deferred',reason='cached_analysis_priority')
+                batch=[]
     last_scanned=None
     for index,f in enumerate(batch):
         select_from('source',f,'id')
@@ -441,7 +458,10 @@ def execute(env,apply,diagnostic=lambda _:None):
     diagnostic('confirmation_apply')
     if window is not None and last_scanned is not None and normal_authority is not None:
         from .receipt_work_window import advance
-        advance(store,'scan',last_scanned,normal_authority.check)
+        advance(store,'scan',last_scanned,normal_authority.check,preparation_turn=next_preparation_turn)
+    elif next_preparation_turn is not None:
+        from .receipt_work_window import advance
+        advance(store,'prepare',next_preparation_turn,normal_authority.check)
     if not hosted_mode:review.finish_intake_scan(blocked_sources)
     # Optional new owner uses the SAME Actions receipt scope. Never let the
     # legacy confirmation writer and the new owner both post these originals.
