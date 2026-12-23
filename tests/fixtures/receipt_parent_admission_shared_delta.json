@@ -1,7 +1,7 @@
 {
   "base_git_sha": "1e2ed6ce02e3c503f954d0c5c31efb001b724ba7",
   "base_sha256": "f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f",
-  "after_sha256": "79f844eeb95f6f9932bf48c444f96785010c0d356e15115c7279ee28f0aa0f1e",
+  "after_sha256": "11b2b922ce7c7f64f247a997869c402305d0d3fe3e711a7bb9921019869e0b8d",
   "blocks": [
     {
       "before": "",
@@ -9,7 +9,7 @@
     },
     {
       "before": "",
-      "after": "            if source == 'receipts':\n                verify_receipt_parent_admission(env)\n"
+      "after": "            if source == 'receipts' and env.get('GITHUB_ACTIONS') == 'true':\n                verify_receipt_parent_admission(env)\n"
     },
     {
       "before": "                authority=ReviewOnlyReceiptAuthority(prepared,ledger);authority.check()\n",

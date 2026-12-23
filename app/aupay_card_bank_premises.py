@@ -23,7 +23,7 @@ REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
     # capability. Four exact blocks reverse to the preceding reviewed flow;
     # all bank/card mutation checks and default pending denial remain intact.
     # Recognition does not install or approve the new maintenance packet.
-    '7a47861365727145e2c8bb969be1d1773c0cce7cfa71535db5be60d1a073339e',
+    '4dad4f2d4a51e634f5fc13fe21267274d2790d78019a5153ebd905736e8442f6',
     # Receipt capacity maintenance uses the existing read-only parent only.
     # Exact two-block reversal to deployed main324 and all historical bank/card
     # mutation guards are enforced by test_review_bank_boundary. Recognition

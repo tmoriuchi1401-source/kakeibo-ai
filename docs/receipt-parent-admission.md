@@ -5,7 +5,7 @@ discovered financial OFF, STOP or an unresolved UI maintenance operation. The
 child then failed correctly, but the new pending parent also prevented later
 maintenance previews from entering the shared production path.
 
-The ordinary receipt apply path now reads the existing native store and checks
+The hosted ordinary receipt apply path now reads the existing native store and checks
 its existing owner fences before `ledger.begin`. Financial OFF, STOP, unresolved
 native history, invalid state or a changed wire prevent reservation and child
 execution. The child retains all its later checks. A failure after reservation
@@ -17,6 +17,8 @@ financial writer, ordinary source readiness check, parent schema, AI/privacy
 checks, Script deployment, schedules and other sources are unchanged.
 This adds a read of native state before ordinary receipt apply;
 it is not an analysis-only execution mode or permission to resume operation.
+The existing local CLI composition is preserved. Production main still requires
+the hosted execution boundary before reaching either composition path.
 
 Tests use the real parent and native owner boundaries to exercise maintenance,
 normal completion, an already pending parent, concurrent state change, preview

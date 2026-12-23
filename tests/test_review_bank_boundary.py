@@ -44,7 +44,7 @@ def without_all_inbox_delta(path, source):
         native_admission=json.loads((ROOT/'tests/fixtures/receipt_parent_admission_shared_delta.json').read_text(encoding='utf8'))
         assert native_admission['base_git_sha']=='1e2ed6ce02e3c503f954d0c5c31efb001b724ba7'
         assert native_admission['base_sha256']=='f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f'
-        assert native_admission['after_sha256']=='79f844eeb95f6f9932bf48c444f96785010c0d356e15115c7279ee28f0aa0f1e'
+        assert native_admission['after_sha256']=='11b2b922ce7c7f64f247a997869c402305d0d3fe3e711a7bb9921019869e0b8d'
         assert len(native_admission['blocks'])==4
         if 'def verify_receipt_parent_admission'in source:
             assert sha(source)==native_admission['after_sha256'],'unreviewed native parent admission'
