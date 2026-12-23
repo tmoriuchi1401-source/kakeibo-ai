@@ -44,6 +44,16 @@ def test_capacity_failure_reports_the_failing_condition_without_private_messages
     assert 'receipt_capacity_cutover_changed'not in json.dumps(diagnostic)
 
 
+def test_refresh_failure_keeps_its_static_condition_site_without_the_helper_message():
+    import json
+    from app import receipt_pdf_draft_refresh as refresh
+    from app.receipt_execution_diagnostics import failure
+    try:refresh.validate({})
+    except StateError as error:diagnostic=failure(error,phase='owner')
+    assert diagnostic['site'].startswith('receipt_pdf_draft_refresh.py:')
+    assert 'receipt_pdf_draft_refresh_changed'not in json.dumps(diagnostic)
+
+
 def test_script_accepts_only_the_scoped_modern_generated_color_and_rule_mask():
     from test_receipt_hosted_connection import script
     modern=dict(repeatCell=dict(range=dict(sheetId=1,startRowIndex=389,endRowIndex=390,startColumnIndex=1,endColumnIndex=2),

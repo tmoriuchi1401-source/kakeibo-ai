@@ -12,7 +12,7 @@ from test_receipt_pdf_draft_refresh import rig as pdf_rig
 from test_receipt_pdf_review import PDF_RAW
 
 
-def setup(monkeypatch,*,unsigned_prepared=False):
+def setup(monkeypatch,*,unsigned_prepared=False,provider_presentation=False):
     native,config,old_args,_,port,observer,_,main_db,parent,ai=capacity_setup(monkeypatch)
     capacity.cutover(native,config,**old_args);port.capacity=100
     if unsigned_prepared:
@@ -32,7 +32,18 @@ def setup(monkeypatch,*,unsigned_prepared=False):
     request=dict(schema=SCHEMA,state='draft',phase='intake',kind=entry['kind'],purpose=entry['purpose'],case_id=entry['case_id'],
         native_ref=deepcopy(entry['native_ref']),entry_digest=p.digest(entry),snapshot_digest=entry['baseline_digest'])
     whole=deepcopy(native.value);whole['receipt_hosted_v1']['requests'][entry['request_id']]=request;native.save(whole)
+    if provider_presentation:port.flags['model_dropdown_presentation']=True
     port.intake(entry,make_row(entry))
+    if provider_presentation:
+        col=port.state['column_grid'][0].index(entry['case_id'])
+        target=next(i for i,(_,key)in enumerate(p.layout.fields())if key==15)
+        port.state['column_cells'].setdefault(f'{target+1}:{col+1}',{})['dataValidation']=dict(
+            condition=dict(type='ONE_OF_LIST',values=[dict(userEnteredValue=v)for v in ['指定なし',*[f'商品{i}'for i in range(1,41)]]]),
+            strict=True,showCustomUi=True,customUiMode='ARROW',inputMessage='Owner retained guidance')
+        product=next(i for i,(_,key)in enumerate(p.layout.fields())if key==9)
+        grey=dict(red=.9372549,green=.9490196,blue=.95686275)
+        port.state['column_cells'].setdefault(f'{product+1}:{col+1}',{}).setdefault('userEnteredFormat',{}).update(
+            backgroundColor=grey,backgroundColorStyle=dict(rgbColor=deepcopy(grey)))
     if unsigned_prepared:
         col=port.state['column_grid'][0].index(entry['case_id'])
         for key in (7,99):
@@ -101,3 +112,21 @@ def test_actual_script_unsigned_preparation_refresh_preserves_edits_and_never_re
     assert port.state['requests']==history and service.store.load()==registry
     assert not db.writes and ai.analyze_receipt.call_count==0
     assert calls==['capacity_refresh_pause','capacity_refresh_apply','capacity_refresh_finish','capacity_refresh_resume']
+
+
+def test_actual_refresh_roundtrips_provider_presentation_and_quantized_generated_fill(monkeypatch):
+    native,batch,args,calls,port,observer,plan,service,db,ai=setup(monkeypatch,provider_presentation=True)
+    registry=deepcopy(service.store.load());history=deepcopy(port.state['requests']);financial=deepcopy(db.data)
+    result=operator.run(native,batch,**args)
+    assert result['review_rows']==1 and result['written']==0
+    col=port.state['column_grid'][0].index(plan['entry']['case_id'])
+    target=next(i for i,(_,key)in enumerate(p.layout.fields())if key==15)
+    rule=port.state['column_cells'][f'{target+1}:{col+1}']['dataValidation']
+    assert len(rule['condition']['values'])==101 and rule['customUiMode']=='ARROW'
+    assert rule['inputMessage']=='Owner retained guidance'and rule['strict']is True
+    product=next(i for i,(_,key)in enumerate(p.layout.fields())if key==9)
+    fill=port.state['column_cells'][f'{product+1}:{col+1}']['userEnteredFormat']
+    assert fill['backgroundColor']==fill['backgroundColorStyle']['rgbColor']==dict(red=1,green=.97,blue=.83)
+    assert port.state['requests']==history and service.store.load()==registry and db.data==financial
+    assert native.value['receipt_hosted_v1']['financial_write_enabled']is False
+    assert not db.writes and ai.analyze_receipt.call_count==0

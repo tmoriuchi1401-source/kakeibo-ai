@@ -539,8 +539,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     }
     if(refreshing) {
       const prior=rows.columnCells.get(r+':'+col)?.userEnteredFormat || {},grey={red:.94,green:.95,blue:.96},
-        generated=v=>v && Object.keys(v).every(k=>['red','green','blue','alpha'].includes(k)) &&
-          ['red','green','blue'].every(k=>Math.abs((v[k] || 0)-grey[k])<1e-6) && (v.alpha===undefined || v.alpha===1),
+        generated=v=>v && receiptCapacityColorEqual_(v,grey),
         style=prior.backgroundColorStyle;
       if((prior.backgroundColor && !generated(prior.backgroundColor)) ||
          style && (!style.rgbColor || !generated(style.rgbColor))) {
@@ -548,6 +547,15 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
       } else if(style) {
         value.userEnteredFormat.backgroundColorStyle={rgbColor:color};
         fields='userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle,dataValidation';
+      }
+      if(value.userEnteredFormat) {
+        value.userEnteredFormat={backgroundColorStyle:{rgbColor:color}};
+        fields='userEnteredFormat.backgroundColorStyle,dataValidation';
+      }
+      if(value.dataValidation) {
+        receiptCapacityValidationPatch_(rows.columnCells.get(r+':'+col)?.dataValidation,value.dataValidation);
+        value.dataValidation=receiptColumnValidationOwned_(value.dataValidation);
+        fields=fields.replace('dataValidation',receiptCapacityValidationMask_());
       }
     }
     requests.push({updateCells:{range:cell(r),rows:[{values:[value]}],fields}});

@@ -19,6 +19,14 @@ default. Only this default, for a previously absent `ONE_OF_LIST` rule with
 attributes or modes still cause full readback to fail. Existing modes must not
 change.
 
+The evidence-bound held PDF draft refresh uses the same field ownership and
+presentation-default handling. It retains guidance and custom rules, expands
+only exact standard forty-slot target choices, and checks the complete postimage.
+Only a known generated grey fill uses the cosmetic quantization tolerance;
+other owner formatting remains exact. Frozen hold labels stay bound to their
+native snapshot capacity. These changes do not alter receipt validation or grant
+posting authority.
+
 Generated fills use `userEnteredFormat.backgroundColorStyle.rgbColor`. The
 [Sheets CellFormat reference](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/cells#CellFormat)
 specifies that this style takes precedence over the deprecated background color.
