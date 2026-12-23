@@ -481,6 +481,7 @@ def original_metadata(port,sources,fixed_sources,folder,owner_email):
 def run_from_environment(settings,env,*,apply):
     from .receipt_hosted import production_authority
     from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    from .receipt_stopped_capacity_parent import StoppedCapacityReceiptAuthority,configuration as stopped_capacity_parent
     from .receipt_confirmation_production import open_context
     from .receipt_hosted_review import open_registration_observer,_open_port
     from .receipt_purpose_owner import review_only_configuration,review_source_folder
@@ -488,7 +489,9 @@ def run_from_environment(settings,env,*,apply):
     from .receipt_parent_recovery import financial_observation
     config=configuration(env);execution_request(env,config)
     require(type(apply) is bool and apply==(env['MANUAL_MODE']=='apply'))
-    authority=production_authority(settings,env);require(type(authority) is ReviewOnlyReceiptAuthority);authority.check()
+    authority=production_authority(settings,env)
+    expected=StoppedCapacityReceiptAuthority if stopped_capacity_parent(env)is not None else ReviewOnlyReceiptAuthority
+    require(type(authority) is expected);authority.check()
     from . import receipt_review_column_reconciliation as no_effect
     _,native,_,verify_source=open_context(env,apply);restore=restoration_configuration(env,config);reconciliation=no_effect.configuration(env,config)
     require(not restore or apply)  # Restoration has no implicit preview/apply conversion.
@@ -545,7 +548,12 @@ def run_from_environment(settings,env,*,apply):
         book=observer.book_metadata()
         require(book['spreadsheetId']==config['spreadsheet_id'])
         other_sheets=[s for s in book['sheets'] if s['properties']['title']!='確認']
-        result=dict(financial_observation(settings,sheets),sources=metadata,other_sheet_properties=other_sheets,
+        maintenance=stopped_capacity_parent(env)
+        if maintenance is None:financial=financial_observation(settings,sheets)
+        else:
+            from .receipt_stopped_capacity_parent import verify_financial
+            financial=verify_financial(financial_observation(settings,sheets,include_values=True),maintenance)
+        result=dict(financial,sources=metadata,other_sheet_properties=other_sheets,
             review_auxiliary_sha256=digest(observer.catalog()['valueRanges'][2:]),review_book_properties=book.get('properties',{}))
         if config['schema']==capacity.SCHEMA and (recovering is not None or closing is not None or completing is not None or stepping is not None):
             from .pdf_intake_production import open_ownership_registry
@@ -575,7 +583,7 @@ def run_from_environment(settings,env,*,apply):
             return receipt_capacity_derived_steps.run(native,config,stepping,load_backup=load_backup,
                 capture=lambda:capacity_restore_current(observer,after=True),observe=observe,guard=authority.check,port=port,
                 verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply,
-                keep_stopped=receipt_capacity_derived_steps.keep_stopped(env))
+                keep_stopped=receipt_capacity_derived_steps.keep_stopped(env),maintenance=stopped_capacity_parent(env))
         if completing:
             from .receipt_review_capacity_restore import current as capacity_restore_current
             return receipt_capacity_completion.complete(native,config,completing,load_backup=load_backup,

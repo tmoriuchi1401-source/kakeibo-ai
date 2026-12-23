@@ -1,0 +1,23 @@
+{
+  "base_git_sha": "1e2ed6ce02e3c503f954d0c5c31efb001b724ba7",
+  "base_sha256": "f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f",
+  "after_sha256": "79f844eeb95f6f9932bf48c444f96785010c0d356e15115c7279ee28f0aa0f1e",
+  "blocks": [
+    {
+      "before": "",
+      "after": "def verify_receipt_parent_admission(env: dict) -> None:\n    \"\"\"Observe existing native fences before reserving the financial parent.\n\n    Child checks still run after reservation. A maintenance STOP/OFF or an\n    unresolved native operation is never a reason to begin a new parent attempt.\n    This read-only check cannot release or reconcile an existing pending parent.\n    \"\"\"\n    from .receipt_confirmation_production import open_context\n    from .receipt_hosted import ReceiptOwner\n    try:\n        _, native, _, _ = open_context(env, False)\n        state = ReceiptOwner(native, financial_apply=True).read()\n    except StateError:\n        print(json.dumps(dict(event='receipt_parent_admission_denied',reason='native_fence',parent_reserved=False)),flush=True)\n        raise\n    if not state['financial_write_enabled'] or state['stopped']:\n        reason='native_STOP'if state['stopped']else'financial_OFF'\n        print(json.dumps(dict(event='receipt_parent_admission_denied',reason=reason,parent_reserved=False)),flush=True)\n        raise StateError('receipt_parent_admission_stopped')\n    if native.transport.read() != native.payload:\n        print(json.dumps(dict(event='receipt_parent_admission_denied',reason='native_changed',parent_reserved=False)),flush=True)\n        raise StateError('receipt_parent_admission_changed')\n\n\n"
+    },
+    {
+      "before": "",
+      "after": "            if source == 'receipts':\n                verify_receipt_parent_admission(env)\n"
+    },
+    {
+      "before": "                authority=ReviewOnlyReceiptAuthority(prepared,ledger);authority.check()\n",
+      "after": "                from .receipt_stopped_capacity_parent import configuration as stopped_capacity_parent,StoppedCapacityReceiptAuthority\n                authority_type=StoppedCapacityReceiptAuthority if stopped_capacity_parent(prepared)is not None else ReviewOnlyReceiptAuthority\n                authority=authority_type(prepared,ledger);authority.check()\n"
+    },
+    {
+      "before": "            verify_source_readiness(env, history)\n",
+      "after": "            from .receipt_stopped_capacity_parent import configuration as stopped_capacity_parent,verify_dependencies\n            if args.scope=='drive_receipts'and stopped_capacity_parent(env)is not None:\n                verify_dependencies(env,ledger)\n            else:verify_source_readiness(env, history)\n"
+    }
+  ]
+}

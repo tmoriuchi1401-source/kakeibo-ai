@@ -41,6 +41,17 @@ def sha(value): return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 def without_all_inbox_delta(path, source):
     if path=='app/production_flow.py':
+        native_admission=json.loads((ROOT/'tests/fixtures/receipt_parent_admission_shared_delta.json').read_text(encoding='utf8'))
+        assert native_admission['base_git_sha']=='1e2ed6ce02e3c503f954d0c5c31efb001b724ba7'
+        assert native_admission['base_sha256']=='f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f'
+        assert native_admission['after_sha256']=='79f844eeb95f6f9932bf48c444f96785010c0d356e15115c7279ee28f0aa0f1e'
+        assert len(native_admission['blocks'])==4
+        if 'def verify_receipt_parent_admission'in source:
+            assert sha(source)==native_admission['after_sha256'],'unreviewed native parent admission'
+            for block in native_admission['blocks']:
+                assert source.count(block['after'])==1
+                source=source.replace(block['after'],block['before'],1)
+            assert sha(source)==native_admission['base_sha256'],'native admission changed unrelated execution'
         capacity=json.loads((ROOT/'tests/fixtures/receipt_capacity_parent_shared_delta.json').read_text(encoding='utf8'))
         assert capacity['base_git_sha']=='3a010269383d2456a4d1d16f43e433b3fc4a2597'
         assert capacity['base_sha256']=='e181f4f400a252533319c1348233207cd80c3c602b3ffc93074f3e0a6f950fc1'

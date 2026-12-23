@@ -388,6 +388,30 @@ def source_environment(source: str, directory: Path, env: dict) -> dict:
     return result
 
 
+def verify_receipt_parent_admission(env: dict) -> None:
+    """Observe existing native fences before reserving the financial parent.
+
+    Child checks still run after reservation. A maintenance STOP/OFF or an
+    unresolved native operation is never a reason to begin a new parent attempt.
+    This read-only check cannot release or reconcile an existing pending parent.
+    """
+    from .receipt_confirmation_production import open_context
+    from .receipt_hosted import ReceiptOwner
+    try:
+        _, native, _, _ = open_context(env, False)
+        state = ReceiptOwner(native, financial_apply=True).read()
+    except StateError:
+        print(json.dumps(dict(event='receipt_parent_admission_denied',reason='native_fence',parent_reserved=False)),flush=True)
+        raise
+    if not state['financial_write_enabled'] or state['stopped']:
+        reason='native_STOP'if state['stopped']else'financial_OFF'
+        print(json.dumps(dict(event='receipt_parent_admission_denied',reason=reason,parent_reserved=False)),flush=True)
+        raise StateError('receipt_parent_admission_stopped')
+    if native.transport.read() != native.payload:
+        print(json.dumps(dict(event='receipt_parent_admission_denied',reason='native_changed',parent_reserved=False)),flush=True)
+        raise StateError('receipt_parent_admission_changed')
+
+
 def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
              ledger: ProductionLedger | None = None, canary_target: str = "", canary_source: str = "amazon", money_canary: bool = False,
              amazon_catchup: bool = False) -> dict:
@@ -464,7 +488,9 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
                 for name in ('GEMINI_API_KEY','GOOGLE_GMAIL_TOKEN_JSON','BANK_PDF_RECURRING_AUTHORITY_JSON',
                              'AUPAY_CARD_RECURRING_AUTHORITY_JSON','BANK_AUDIT_KEY_JSON','AUPAY_CARD_AUDIT_KEY_JSON'):
                     prepared.pop(name,None)
-                authority=ReviewOnlyReceiptAuthority(prepared,ledger);authority.check()
+                from .receipt_stopped_capacity_parent import configuration as stopped_capacity_parent,StoppedCapacityReceiptAuthority
+                authority_type=StoppedCapacityReceiptAuthority if stopped_capacity_parent(prepared)is not None else ReviewOnlyReceiptAuthority
+                authority=authority_type(prepared,ledger);authority.check()
                 # This path can write only existing review metadata. Its own
                 # durable intents/UNKNOWN remain fenced; the financial parent
                 # is never begun, completed, failed or automatically released.
@@ -482,6 +508,8 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         projection_replay=(source=="expenses_refresh" and env.get("KAKEIBO_PROJECTION_FOLDER_ID")
                            and ledger.value["sources"][source]["phase"]=="pending")
         if not projection_replay:
+            if source == 'receipts':
+                verify_receipt_parent_admission(env)
             ledger.begin(source, uuid4().hex)
         started = monotonic()
         try:
@@ -692,7 +720,10 @@ def main():
         ledger = ProductionLedger(DriveStateTransport(ledger_service, ledger_binding), ledger_binding)
         history = ledger.value["sources"]
         if args.scope in {"core", "drive_receipts", "drive_paypay", "card_expenses"}:
-            verify_source_readiness(env, history)
+            from .receipt_stopped_capacity_parent import configuration as stopped_capacity_parent,verify_dependencies
+            if args.scope=='drive_receipts'and stopped_capacity_parent(env)is not None:
+                verify_dependencies(env,ledger)
+            else:verify_source_readiness(env, history)
         if args.scope == "amazon_catchup" and any(item["phase"] != "ready" for item in history.values()):
             raise StateError("source_reconciliation_required")
         daily_counts={}
