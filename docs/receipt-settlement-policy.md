@@ -33,6 +33,29 @@ line must also equal the printed gross-to-payable reduction; absent, conflicting
 or ambiguous discount lines remain held.
 No OCR or Gemini response is retained as permanent history.
 
+Printed subtotal positions distinguish price discounts before the net subtotal
+from discounts between the gross subtotal and final payable amount. Every
+negative item must match the printed negative rows in order and amount; repeated
+equal discounts remain separate. Tax is added only when the printed subtotals,
+final tax base/tax where applicable, original item amounts, category allocation
+and payable amount agree. The final tax is not added a second time. No missing
+discount is inferred from a difference, and all product/discount rows remain.
+
+For a still-unbalanced single receipt, one additional pass of the already pinned
+local OCR can supply settlement lines. Pairing requires unambiguous vertical
+alignment, no overlapping financial boxes and sufficient confidence. Only exact
+financial-label spelling variants are normalized; product names are unchanged.
+Ambiguous or unavailable observations retain the original result. Sensitive
+evidence stops processing. This path does not call external AI or enable posting.
+
+Numeric tax facts are separate from voucher classification. Full primary and
+secondary source text still reaches the voucher policy, including text outside
+the subtotal block. A balanced result with unresolved voucher use remains held.
+The existing registered advertisement-only confirmation can accompany corrected
+positive product names when printed price-discount names/amounts and the total
+stay unchanged. A memo or checkbox without the bound confirmation is insufficient;
+new voucher product names and changed discount/tax names stay held.
+
 ## New analysis and existing cards
 
 Both independent readings of one receipt must individually satisfy the printed

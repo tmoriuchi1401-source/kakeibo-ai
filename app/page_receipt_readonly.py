@@ -160,6 +160,17 @@ class ReadonlyPageReceipts:
             texts,gates=unit_observations(payload,readings[1])
             from .receipt_settlement import normalize_readings
             readings=normalize_readings(readings,texts,self.categories)
+            # A missing tax may need the existing pinned OCR's printed lines.
+            # This is one local pass, never an AI retry or balancing adjustment.
+            if (all(len(r.receipts)==1 for r in readings)
+                    and all(sum(i.amount for i in r.receipts[0].receipt.items)<r.receipts[0].receipt.total for r in readings)):
+                from .receipt_settlement_ocr import settlement_text
+                secondary=settlement_text(payload,readings[1].receipts[0].bbox)
+                if secondary is not None:
+                    readings=normalize_readings(readings,{1:secondary},self.categories)
+                    # Financial-field extraction never discards uncertain
+                    # voucher use, tender or other full-document policy cues.
+                    texts[1]='\n'.join([texts.get(1,''),secondary])
             result=build_receipt_units(page,*readings,self.categories,previous=previous,unit_texts=texts,unit_gates=gates)
             report.update(result)
             if result['status']=='receipts_observed':
