@@ -22,17 +22,24 @@ modify an existing ledger or grant posting authority.
   manufacture a negative product. A future funding breakdown must preserve
   both gross expense and actual cash paid before enabling that posting.
 
-For an owner-confirmed discount, a pre-discount tax bridge may use **both
+For a printed ordinary price discount, or an owner-confirmed voucher discount,
+a pre-discount tax bridge may use **both
 printed net and gross subtotals** only when one explicit tax rate explains
 their difference and the separately printed final tax base plus final tax
 equals the payable amount. The final tax is not added again. This bridge is
 labelled `printed_subtotal_tax_bridge`, with bounded amounts/evidence digest.
+Without a voucher decision, a single explicitly labelled negative price-discount
+line must also equal the printed gross-to-payable reduction; absent, conflicting
+or ambiguous discount lines remain held.
 No OCR or Gemini response is retained as permanent history.
 
 ## New analysis and existing cards
 
-Two stable independent readings of one receipt can receive the same locally
-corroborated external tax correction before completion drafts. Multi-receipt
+Both independent readings of one receipt must individually satisfy the printed
+amount and category checks before either receives a tax row. Product names,
+quantities, amounts and counts remain unchanged; disagreement still produces
+the independent `reread_item_structure_changed` hard hold even if totals now
+balance. Tax normalization does not approve that receipt. Multi-receipt
 pages cannot acquire an unlocated tax item: their existing item-box gate is
 maintained. Low category confidence continues to require owner completion.
 

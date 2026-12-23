@@ -52,6 +52,27 @@ def test_new_single_receipt_tax_candidate_uses_existing_dry_run_writer_and_idemp
     assert runner.post_normal(key,uid,apply=True)['replay'] and db.data==saved and len(db.writes)==3
 
 
+def test_balanced_tax_does_not_allow_writer_when_product_readings_disagree():
+    from test_pdf_intake_runner import rig
+    from app.general_receipt_completion import draft
+    from app.page_receipt_model import PageUnit
+    from app.receipt_item_review import prepare,card
+    runner,key,uid,db=rig(item_count=1)
+    state=runner.store.load();page=state['pages'][key];unit=page['units'][uid]
+    values=pair();values[1].receipts[0].receipt.items[0].name='Different product'
+    normalized=normalize_readings(standalone_page_readings(values,CATEGORIES),
+        {1:'小計 1000\n消費税 80\n総合計 1080\n合計 1080'},CATEGORIES)
+    samples=[r.receipts[0].receipt for r in normalized]
+    assert all(sum(i.amount for i in r.items)==1080 for r in samples)
+    legacy=draft(PageUnit.model_validate(page['page']),unit['candidate']['manifest'],uid,samples,categories=CATEGORIES)
+    record=annotated(prepare(legacy,CATEGORIES),samples,CATEGORIES)
+    assert 'reread_item_structure_changed' in record['legacy']['hard_issues']
+    unit['candidate'].update(record=record,view=card(record,categories=CATEGORIES))
+    state['generation']+=1;runner.store.save(state)
+    result=runner.post_normal(key,uid,apply=True)
+    assert result['status']!='imported' and not db.writes
+
+
 @pytest.mark.parametrize('text',['','差額80円','小計 1000\n消費税 81\n合計 1080','小計 1000\n内税 80\n合計 1080'])
 def test_matching_geometry_never_supplies_missing_or_conflicting_tax_evidence(text):
     normalized=normalize_readings(standalone_page_readings(pair(),CATEGORIES),{1:text},CATEGORIES)

@@ -128,7 +128,12 @@ def printed_facts(text, *, voucher_decision=None):
         rates = set(re.findall(r'(\d+)%', normalized))
         rate = int(next(iter(rates))) if len(rates) == 1 else 0
         final_net = _amount(text, r'[0-9]+%\s*税抜対象額\s*')
-        if (voucher_decision != 'discount' or rate not in (8, 10) or tax is None
+        # An ordinary printed price discount needs no voucher decision. A
+        # monetary instrument still passes the explicit decision gate above.
+        ordinary_discount = (voucher_kind(text) == 'none' and payable < gross
+            and _amount(text, r'(?:買物袋持参割|値引き?|割引)\s*') == payable - gross)
+        if (not ordinary_discount and voucher_decision != 'discount'
+                or rate not in (8, 10) or tax is None
                 or final_net is None or final_net * rate // 100 != tax
                 or net * rate // 100 != gross - net
                 or final_net + tax != payable):
@@ -208,17 +213,16 @@ def add_printed_tax_input(result, note, categories):
 
 
 def normalize_readings(readings, texts, categories):
-    """Only stable single-unit shapes may gain an OCR-corroborated tax row.
+    """Validate printed tax independently in both single-unit readings.
 
     For multiple units, adding an unlocated item would weaken segmentation's
     item-box requirement, so leave those receipts held without changing them.
+    Product disagreements remain intact for the independent item corroboration
+    gate; a proven tax row must not hide or resolve them.
     """
     from .page_receipt_model import ordered
     a, b = [ordered(r) for r in readings]
     if len(a) != 1 or len(b) != 1:
-        return readings
-    shape = lambda r: [(i.name, i.quantity, i.amount) for i in r.items]
-    if shape(a[0].receipt) != shape(b[0].receipt) or a[0].receipt.total != b[0].receipt.total:
         return readings
     try:
         facts = printed_facts(texts.get(1, ''))
