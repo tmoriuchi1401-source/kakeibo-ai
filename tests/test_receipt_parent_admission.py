@@ -89,3 +89,24 @@ def test_changed_native_wire_denies_before_reservation(monkeypatch,tmp_path):
         flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']()
     assert parent.payload==wire and not child.called
     assert db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('purpose',['manual','pdf'])
+def test_typed_posting_still_requires_its_native_preflight_before_reservation(monkeypatch,tmp_path,purpose):
+    from app import receipt_manual_posting as manual,receipt_pdf_posting as pdf
+    native,_,env,db,parent,ai,_,_=setup(monkeypatch)
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']='{}'
+    selected=manual if purpose=='manual'else pdf
+    other=pdf if purpose=='manual'else manual
+    monkeypatch.setattr(selected,'configuration',lambda _:dict(synthetic='invalid_native'))
+    monkeypatch.setattr(other,'configuration',lambda _:None)
+    monkeypatch.setattr(selected,'execution_request',lambda *a,**k:None)
+    monkeypatch.setattr(confirmation,'open_context',lambda *a:(None,native,None,None))
+    def reject(*a,**k):raise StateError('synthetic_posting_native_fence')
+    monkeypatch.setattr(selected,'preflight',reject)
+    monkeypatch.setattr(flow,'verify_receipt_parent_admission',lambda *_:pytest.fail('ordinary_admission_reached'))
+    child=Mock();monkeypatch.setattr(flow,'invoke',child);wire=parent.payload
+    with pytest.raises(StateError,match='synthetic_posting_native_fence'):
+        flow.assemble(env,tmp_path,apply=True,bank_apply=False,ledger=parent)['receipts']()
+    assert parent.payload==wire and not child.called
+    assert db.calls==ai.analyze_receipt.call_count==0

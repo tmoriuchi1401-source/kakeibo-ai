@@ -1,7 +1,7 @@
 {
   "base_git_sha": "1e2ed6ce02e3c503f954d0c5c31efb001b724ba7",
   "base_sha256": "f94d4a5e076420cab0c507fa05cb48a9c90de175f7343c1b5002d3e8747e420f",
-  "after_sha256": "11b2b922ce7c7f64f247a997869c402305d0d3fe3e711a7bb9921019869e0b8d",
+  "after_sha256": "0299e617ae96bba75d833d96a8f6c62ad65887c0177a16526f768dd4a89e3a05",
   "blocks": [
     {
       "before": "",
@@ -9,7 +9,7 @@
     },
     {
       "before": "",
-      "after": "            if source == 'receipts' and env.get('GITHUB_ACTIONS') == 'true':\n                verify_receipt_parent_admission(env)\n"
+      "after": "            # Typed manual/PDF posting already passed its purpose-specific\n            # execution and native preflight above. Those bounded contracts\n            # deliberately require ordinary financial intake to remain OFF.\n            if (source == 'receipts' and env.get('GITHUB_ACTIONS') == 'true'\n                    and posting_plan is None and pdf_plan is None):\n                verify_receipt_parent_admission(env)\n"
     },
     {
       "before": "                authority=ReviewOnlyReceiptAuthority(prepared,ledger);authority.check()\n",

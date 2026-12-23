@@ -20,6 +20,12 @@ it is not an analysis-only execution mode or permission to resume operation.
 The existing local CLI composition is preserved. Production main still requires
 the hosted execution boundary before reaching either composition path.
 
+Typed manual/PDF posting retains its own execution request and native preflight
+before reservation. Those limited contracts require ordinary financial intake
+to be OFF; applying the normal intake-ON predicate to them would reject valid
+existing posting. A missing or invalid typed contract never skips normal
+admission. A failed purpose-specific preflight still prevents reservation.
+
 Tests use the real parent and native owner boundaries to exercise maintenance,
 normal completion, an already pending parent, concurrent state change, preview
 and a child failure after reservation. The exact additive shared-code fixture
@@ -30,7 +36,10 @@ pending parents remain unresolved until an evidence-bound operator is approved.
 ## Separately selected STOP-only maintenance
 
 `review_stopped_capacity_parent` is an explicit additional owner packet, absent
-by default. Installation and execution require a separate owner decision. It
+by default. Installation and execution require explicit owner authorization for
+these maintenance effects. An existing approval to complete the same bounded
+generated controls can cover this selection when its effects and limits remain
+identical; a new internal key alone does not expand that authorization. It
 binds the exact pending parent bytes and digest to a fresh existing STOP-only
 capacity continuation. All other parent stages and omitted native dependencies
 must remain READY. The same hosted owner, concurrency, ScriptLock, source/UI

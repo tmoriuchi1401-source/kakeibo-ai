@@ -508,7 +508,11 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         projection_replay=(source=="expenses_refresh" and env.get("KAKEIBO_PROJECTION_FOLDER_ID")
                            and ledger.value["sources"][source]["phase"]=="pending")
         if not projection_replay:
-            if source == 'receipts' and env.get('GITHUB_ACTIONS') == 'true':
+            # Typed manual/PDF posting already passed its purpose-specific
+            # execution and native preflight above. Those bounded contracts
+            # deliberately require ordinary financial intake to remain OFF.
+            if (source == 'receipts' and env.get('GITHUB_ACTIONS') == 'true'
+                    and posting_plan is None and pdf_plan is None):
                 verify_receipt_parent_admission(env)
             ledger.begin(source, uuid4().hex)
         started = monotonic()
