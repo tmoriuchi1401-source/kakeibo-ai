@@ -66,6 +66,30 @@ def test_capacity_refresh_plan_preserves_uuid_native_items_and_full_predecessor(
     assert (service.store.load(),entry,request,observation,db.data)==before and not db.writes
 
 
+def test_historical_capacity_label_stays_untouched_in_the_hundred_slot_receiver(monkeypatch):
+    from test_receipt_column_layout import ColumnScriptReview
+    from app.receipt_review_purposes import make_row
+    service,entry,request,_,db=rig(monkeypatch,42)
+    original=make_row(entry)
+    assert '上限40件'in original[111]
+    port=ColumnScriptReview(100);port.intake(entry,original)
+    observed=port.call(dict(action='pdf_draft_refresh_observe',entry=entry))
+    assert observed['untouched']is True and observed['row'][111]==original[111]
+    before=deepcopy(port.state)
+    plan=refresh.prepare(service,entry,request,observed,capacity=100)
+    assert len(json.loads(plan['entry']['native_snapshot_json'])['items_view']['item_ids'])==42
+    assert plan['before_row'][111]==original[111]and plan['entry']['request_id']==entry['request_id']
+    assert port.state==before and not db.writes and plan['posting_authority']is False
+
+
+def test_capacity_refresh_still_rejects_an_owner_edited_hold_reason(monkeypatch):
+    service,entry,request,observation,db=rig(monkeypatch,42)
+    observation['row'][111]='Owner retained reason'
+    observation['untouched']=False
+    with pytest.raises(StateError):refresh.prepare(service,entry,request,observation,capacity=100)
+    assert not db.writes
+
+
 @pytest.mark.parametrize('fault',['edited','formula','registered','started','source_version','stale_entry','physical40','legacy_projection'])
 def test_owner_input_identity_pending_state_and_unsupported_capacity_block_refresh(monkeypatch,fault):
     service,entry,request,observation,db=rig(monkeypatch)

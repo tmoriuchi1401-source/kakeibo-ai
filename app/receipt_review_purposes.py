@@ -57,6 +57,19 @@ def hold_label(reason):
     return HOLD_LABELS.get(reason,reason)
 
 
+def entry_hold_label(entry):
+    """A frozen capacity hold belongs to its snapshot's original slot count."""
+    reason=entry['hold_reason']
+    if reason!='native_pdf_unit_item_capacity':return hold_label(reason)
+    snapshot=json.loads(entry['native_snapshot_json'])
+    capacity=snapshot.get('items_capacity',PRIOR_ITEMS)
+    if (entry['kind']!='pdf_accounting' or type(capacity)is not int
+            or capacity not in {PRIOR_ITEMS,MAX_ITEMS}
+            or snapshot.get('items_hold')!=reason or snapshot.get('items_view')is not None):
+        raise StateError('review_purpose_native_snapshot_changed')
+    return f'PDFの商品数が上限{capacity}件を超過。欠落・集約・部分記帳せず保留（登録不可）'
+
+
 def literal(value):
     return (type(value) is str and len(value) <= 4000 and not value.startswith('=')
             or type(value) is int and abs(value) <= 99_999_999
@@ -163,14 +176,14 @@ def make_row(entry):
     check_case(entry)
     row = [''] * WIDTH
     row[:3] = [entry['case_id'],KINDS[entry['kind']][0],entry['original_url']]
-    row[6:9] = [hold_label(entry['hold_reason']) or '編集中・未登録',entry['draft']['note'],
+    row[6:9] = [entry_hold_label(entry) or '編集中・未登録',entry['draft']['note'],
                 '' if entry['hold_reason'] else 'ready:'+entry['request_id']]
     row[81:96] = machine(entry)
     row[98:] = [entry['purpose'],entry['draft'].get('date',''),entry['draft'].get('merchant',''),
                 entry['draft'].get('amount',''),entry['draft'].get('category',''),entry['draft'].get('payment',''),
                 entry['display']['existing_id'],entry['display']['before'],entry['draft'].get('item',''),
                 entry['draft'].get('action',''),entry['display']['pages'],entry['draft'].get('partition',''),
-                entry['draft'].get('kind',''),hold_label(entry['hold_reason'])]
+                entry['draft'].get('kind',''),entry_hold_label(entry)]
     if entry['kind']=='legacy_manual':
         for i in range(8):row[9+i*9:18+i*9]=['','','','','','商品','指定なし','採用',False]
         row[3:6]=[entry['draft']['amount'],0,entry['draft']['amount']]

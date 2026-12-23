@@ -14,8 +14,16 @@ const PURPOSE_KINDS={medical:['医療','ACCOUNTING_POST','receipt_confirmation',
   money:['金銭照合','RECONCILIATION_REVIEW','money',['action']],
   correction:['既存取引修正','TRANSACTION_CORRECTION','corrections',['date','merchant','amount','category','item']],
   hold:['保留','DISPLAY_ONLY','legacy_hold',[]]};
-function purposeHoldLabel_(reason) {
-  if(reason==='native_pdf_unit_item_capacity')return 'PDFの商品数が上限'+receiptColumnLayout_().max_items+'件を超過。欠落・集約・部分記帳せず保留（登録不可）';
+function purposeHoldLabel_(reason,entry=null) {
+  if(reason==='native_pdf_unit_item_capacity') {
+    let capacity=receiptColumnLayout_().max_items;
+    if(entry!==null) {
+      const snapshot=JSON.parse(entry.native_snapshot_json);capacity=snapshot.items_capacity??40;
+      if(entry.kind!=='pdf_accounting' || !Number.isInteger(capacity) || ![40,100].includes(capacity) ||
+         snapshot.items_hold!==reason || snapshot.items_view!==null)throw Error('review_purpose_native_snapshot_changed');
+    }
+    return 'PDFの商品数が上限'+capacity+'件を超過。欠落・集約・部分記帳せず保留（登録不可）';
+  }
   if(reason==='native_pdf_sensitive_manual_connection_required')return '医療・給与を含むPDFの既存手入力接続を確認待ち（登録不可）';
   if(reason==='native_pdf_native_complete')return '旧履歴では処理完了。再登録せず保持（登録不可）';
   if(reason==='native_pdf_existing_confirmation_hold')return '保存済み入力・確認準備との照合待ち。旧履歴を保持（登録不可）';
@@ -83,9 +91,9 @@ function purposeReviewRow_(e) {
   purposeReviewCase_(e);
   const row=Array(112).fill('');
   row.splice(0,3,e.case_id,PURPOSE_KINDS[e.kind][0],e.original_url);
-  row.splice(6,3,purposeHoldLabel_(e.hold_reason) || '編集中・未登録',e.draft.note,e.hold_reason?'':'ready:'+e.request_id);
+  row.splice(6,3,purposeHoldLabel_(e.hold_reason,e) || '編集中・未登録',e.draft.note,e.hold_reason?'':'ready:'+e.request_id);
   row.splice(81,15,...purposeReviewMachine_(e));
-  const values={...e.draft,...e.display,purpose:e.purpose,reason:purposeHoldLabel_(e.hold_reason)};
+  const values={...e.draft,...e.display,purpose:e.purpose,reason:purposeHoldLabel_(e.hold_reason,e)};
   row.splice(98,14,...PURPOSE_FIELDS.map(f=>values[f]??''));
   if(e.kind==='legacy_manual') {
     for(let i=0;i<8;i++)row.splice(9+9*i,9,'','','','','','商品','指定なし','採用',false);
@@ -168,7 +176,7 @@ function purposeResultBinding_(r,e) {
 }
 function purposeReviewResultFormula_(e,at=n=>'INDEX('+receiptReviewColumn_(n)+':'+receiptReviewColumn_(n)+',ROW())') {
   const quoted=s=>'"'+String(s).replace(/"/g,'""')+'"';
-  if(e.hold_reason)return '='+quoted(purposeHoldLabel_(e.hold_reason));
+  if(e.hold_reason)return '='+quoted(purposeHoldLabel_(e.hold_reason,e));
   const tab="'_receipt_requests'!",catalog="'_receipt_cases'!";
   const value=(key,expression)=>'REGEXMATCH(res,"""'+key+'"":"""&'+expression+'&"""" )';
   const zero='REGEXMATCH(res,"""financial_write_count"":0[,}]")';
