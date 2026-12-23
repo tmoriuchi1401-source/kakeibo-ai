@@ -574,7 +574,8 @@ def run_from_environment(settings,env,*,apply):
             from .receipt_review_capacity_restore import current as capacity_restore_current
             return receipt_capacity_derived_steps.run(native,config,stepping,load_backup=load_backup,
                 capture=lambda:capacity_restore_current(observer,after=True),observe=observe,guard=authority.check,port=port,
-                verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply)
+                verify=lambda plan,on,stop:capacity.independent_readback(observer,plan,on,stop),status=status,apply=apply,
+                keep_stopped=receipt_capacity_derived_steps.keep_stopped(env))
         if completing:
             from .receipt_review_capacity_restore import current as capacity_restore_current
             return receipt_capacity_completion.complete(native,config,completing,load_backup=load_backup,
