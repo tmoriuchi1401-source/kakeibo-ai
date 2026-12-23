@@ -450,8 +450,13 @@ function receiptCapacityVerifyCapturedInputs_(before,plan) {
   // and its full writable digest checked. Reuse that same fresh observation;
   // a second network reader is neither a newer ownership grant nor necessary.
   const m=REVIEW_COLUMN_LAYOUT,cells=before.cells,g=before.properties.gridProperties;
-  const scalar=cell=>{
-    const value=cell.effectiveValue || cell.userEnteredValue || {},keys=Object.keys(value);
+  const scalar=(cell,key)=>{
+    const entered=cell.userEnteredValue || {},formula=entered.formulaValue!==undefined;
+    if(formula && ![4,5,6,'item_count'].includes(key))throw Error('receipt_capacity_captured_input');
+    // Google omits effectiveValue for a formula displaying an empty string.
+    // Its formulaValue is not a literal input; real calculation errors below
+    // remain invalid. Full source/input and final formula checks still apply.
+    const value=cell.effectiveValue || (formula?{}:entered),keys=Object.keys(value);
     if(!keys.length)return '';
     if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]))throw Error('receipt_capacity_captured_input');
     return value[keys[0]];
@@ -462,7 +467,7 @@ function receiptCapacityVerifyCapturedInputs_(before,plan) {
      cells.slice(m.fields.length).some(row=>row.some(cell=>scalar(cell)!=='')))throw Error('receipt_capacity_captured_input');
   const cases=new Map(plan.cases.map(item=>[item.column,item]));
   for(let col=1;col<g.columnCount;col++) {
-    const values=m.fields.map((_,row)=>scalar(cells[row][col])),item=cases.get(col);
+    const values=m.fields.map(([,key],row)=>scalar(cells[row][col],key)),item=cases.get(col);
     if(!item){if(values.some(v=>v!==''))throw Error('receipt_capacity_captured_input');continue;}
     const row=receiptColumnFrom_(values,item.entry,m),inputs=v=>v.filter((_,i)=>![4,5,6].includes(i));
     if(receiptCanonical_(inputs(row))!==receiptCanonical_(inputs(item.expanded)))throw Error('receipt_capacity_captured_input');

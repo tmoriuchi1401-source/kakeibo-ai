@@ -117,13 +117,14 @@ def ordinary_effect(record,native,port,db,financial,readers=None):
     from .models import ReceiptResult,ReceiptItem
     from .receipt_validation import validate_receipt_result
     from . import receipt_review_cases as cases
+    from .receipt_review_layout import MAX_ITEMS
     state=ReceiptOwner(native,financial_apply=True).read();item=state['records'][record['source_id']]
     require(state['financial_write_enabled']is True and not state['stopped']and 'review_only_plan'not in state
         and all(q['state']!='started'and q.get('posting',{}).get('phase','complete')=='complete'for q in state['requests'].values())
         and all(r['state']in {'posted','review','held','validated_unposted'}for r in state['records'].values()))
     plan=item['native_plan'];proof=item['native_readback'];rid=record['request_id']
     require(item['state']=='posted'and plan['source']==item['source']and item['source']['classification']=='normal'
-        and plan.get('mode')in {None,'receipt-existing-purchase-link-v1'}and 2<=len(plan['rows'])<=42)
+        and plan.get('mode')in {None,'receipt-existing-purchase-link-v1'}and 2<=len(plan['rows'])<=MAX_ITEMS+2)
     if rid is not None:
         frozen=port.read(rid);entry=cases.check_case(item['entry']);row=frozen['row'];request=state['requests'][rid]
         require(entry['request_id']==item['active_request']==rid and entry['source']==item['source']and frozen['entry']==entry
