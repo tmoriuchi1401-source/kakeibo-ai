@@ -22,19 +22,59 @@ modify an existing ledger or grant posting authority.
   manufacture a negative product. A future funding breakdown must preserve
   both gross expense and actual cash paid before enabling that posting.
 
-For an owner-confirmed discount, a pre-discount tax bridge may use **both
+For a printed ordinary price discount, or an owner-confirmed voucher discount,
+a pre-discount tax bridge may use **both
 printed net and gross subtotals** only when one explicit tax rate explains
 their difference and the separately printed final tax base plus final tax
 equals the payable amount. The final tax is not added again. This bridge is
 labelled `printed_subtotal_tax_bridge`, with bounded amounts/evidence digest.
+Without a voucher decision, a single explicitly labelled negative price-discount
+line must also equal the printed gross-to-payable reduction; absent, conflicting
+or ambiguous discount lines remain held.
 No OCR or Gemini response is retained as permanent history.
+
+Printed subtotal positions distinguish price discounts before the net subtotal
+from discounts between the gross subtotal and final payable amount. Every
+negative item must match the printed negative rows in order and amount; repeated
+equal discounts remain separate. Tax is added only when the printed subtotals,
+final tax base/tax where applicable, original item amounts, category allocation
+and payable amount agree. The final tax is not added a second time. No missing
+discount is inferred from a difference, and all product/discount rows remain.
+Failed position evidence never falls back to subtotal-only normalization;
+an unexplained or omitted negative printed row leaves both readings unchanged.
+
+For a still-unbalanced single receipt, one additional pass of the already pinned
+local OCR can supply settlement lines. Pairing requires unambiguous vertical
+alignment, no overlapping financial boxes and sufficient confidence. Only exact
+financial-label spelling variants are normalized; product names are unchanged.
+Ambiguous or unavailable observations retain the original result. Sensitive
+evidence stops processing. This path does not call external AI or enable posting.
+
+Numeric tax facts are separate from voucher classification. Full primary and
+secondary source text still reaches the voucher policy, including text outside
+the subtotal block. A balanced result with unresolved voucher use remains held.
+The existing registered advertisement-only confirmation can accompany corrected
+positive product names when printed price-discount names/amounts and the total
+stay unchanged. A memo or checkbox without the bound confirmation is insufficient;
+new voucher product names and changed discount/tax names stay held.
 
 ## New analysis and existing cards
 
-Two stable independent readings of one receipt can receive the same locally
-corroborated external tax correction before completion drafts. Multi-receipt
+Both independent readings of one receipt must individually satisfy the printed
+amount and category checks before either receives a tax row. Product names,
+quantities, amounts and counts remain unchanged; disagreement still produces
+the independent `reread_item_structure_changed` hard hold even if totals now
+balance. Tax normalization does not approve that receipt. Multi-receipt
 pages cannot acquire an unlocated tax item: their existing item-box gate is
 maintained. Low category confidence continues to require owner completion.
+
+For a single receipt, the AI prompt requests the existing supported whole-page
+box and empty optional item boxes. Requiring a separate spatial box for every
+product created malformed-coordinate failures on long ordinary receipts even
+though there was no assignment between receipts to resolve. Runtime coordinate
+validation remains strict: malformed saved boxes are not repaired or guessed.
+Two independent readings, receipt identity, privacy and item checks still apply;
+multiple-receipt pages retain mandatory item positions.
 
 An existing card can be revised only before posting authority, confirmation
 journal, prepared posting or write intent exists. Source/page/frozen Unit

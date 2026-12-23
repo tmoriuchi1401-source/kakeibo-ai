@@ -19,6 +19,11 @@ BUSINESS_RECORD_SHA256 = "1558548ced53ca1689e5f076424b79c4fa88c95877bf35492eafb9
 # Both contracts are reviewed; bank content changes require separate review.
 HISTORICAL_BANK_CODE_SHA256 = "3546b0022cc33d5cfec5721ab41540bd69d57c505e52c8df7be05889bfbb7995"
 REVIEWED_BANK_CODE_SHA256 = frozenset({HISTORICAL_BANK_CODE_SHA256,
+    # Receipt native admission and separately selected STOP-only metadata
+    # capability. Four exact blocks reverse to the preceding reviewed flow;
+    # all bank/card mutation checks and default pending denial remain intact.
+    # Recognition does not install or approve the new maintenance packet.
+    '2a51628e01efae3253f8c11fcaf500560cb289da41a0d2ade40cad421435aefa',
     # Receipt capacity maintenance uses the existing read-only parent only.
     # Exact two-block reversal to deployed main324 and all historical bank/card
     # mutation guards are enforced by test_review_bank_boundary. Recognition

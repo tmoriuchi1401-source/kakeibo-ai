@@ -691,6 +691,10 @@ def production_authority(settings,env):
         env['KAKEIBO_STATE_FOLDER_ID'],env['KAKEIBO_RUN_LEDGER_FILE_ID'])
     ledger=ProductionLedger(DriveStateTransport(read_only_drive_service(),binding),binding)
     authority=ReviewOnlyReceiptAuthority if 'RECEIPT_REVIEW_ONLY_PARENT_SHA256' in env else ProductionReceiptAuthority
+    from .receipt_stopped_capacity_parent import configuration as stopped_capacity_parent,StoppedCapacityReceiptAuthority
+    if stopped_capacity_parent(env)is not None:
+        if authority is not ReviewOnlyReceiptAuthority:raise StateError('receipt_stopped_capacity_parent_changed')
+        authority=StoppedCapacityReceiptAuthority
     return authority(env,ledger)
 
 

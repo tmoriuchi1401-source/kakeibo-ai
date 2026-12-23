@@ -1,0 +1,208 @@
+"""Synthetic admission proof; no real actor, source, client or financial grant."""
+from copy import deepcopy
+from hashlib import sha256
+import base64,json
+from unittest.mock import Mock
+import pytest
+from app import production_flow as flow,receipt_stopped_capacity_parent as p,receipt_capacity_derived_steps as s
+from app.page_receipt_model import digest
+from app.drive_run_state import StateError
+from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority,NativeReceiptWriter
+from test_receipt_capacity_normal_maintenance import setup
+from test_receipt_capacity_derived_steps import retained_fixture,resume_approval
+
+
+def fixture(monkeypatch,mode='preview'):
+    native,config,env,db,parent,ai,_,_=setup(monkeypatch,mode)
+    parent.begin('receipts','e'*32);parent.fail('receipts')
+    approval=dict(schema=s.RESUME_SCHEMA,record_digest=digest(config),operation_digest='d'*64,
+        before_native_sha256=sha256(native.payload).hexdigest(),before_source_digest='a'*64,
+        failed_run_id='987654321',approval_reference='Synthetic explicit STOP maintenance')
+    packet=dict(schema=p.SCHEMA,approval_reference='Synthetic separately approved unchanged pending parent',
+        parent_exact_b64=base64.b64encode(parent.payload).decode(),parent_sha256=sha256(parent.payload).hexdigest(),
+        **{k:approval[k]for k in ('before_native_sha256','record_digest','operation_digest')},financial_rebase=None)
+    packet['evidence_reference']=digest(packet)
+    approval['approval_reference']=p.reference(packet)
+    env.update(RECEIPT_REVIEW_ONLY_PARENT_SHA256=packet['parent_sha256'],GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({
+        'review_column_cutover':config,s.STOP_RESUME_KEY:approval,p.KEY:packet}))
+    return native,config,env,db,parent,ai,approval,packet
+
+
+def bind(env,native,config,approval,parent):
+    packet=dict(schema=p.SCHEMA,approval_reference='Synthetic STOP maintenance on exact immutable parent',
+        parent_exact_b64=base64.b64encode(parent.payload).decode(),parent_sha256=sha256(parent.payload).hexdigest(),
+        **{k:approval[k]for k in ('before_native_sha256','record_digest','operation_digest')},financial_rebase=None)
+    packet['evidence_reference']=digest(packet)
+    approval['approval_reference']=p.reference(packet)
+    env.update(RECEIPT_REVIEW_ONLY_PARENT_SHA256=packet['parent_sha256'],GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({
+        'review_column_cutover':config,s.STOP_RESUME_KEY:approval,p.KEY:packet}))
+    return packet
+
+
+def test_explicit_metadata_authority_preserves_pending_and_cannot_write_finance(monkeypatch):
+    native,_,env,db,parent,ai,_,_=fixture(monkeypatch)
+    before=deepcopy((native.value,db.rows,parent.value));wire=parent.payload
+    with pytest.raises(StateError):ReviewOnlyReceiptAuthority(env,parent).check()
+    authority=p.StoppedCapacityReceiptAuthority(env,parent);authority.check()
+    with pytest.raises(StateError,match='financial_write_forbidden'):
+        NativeReceiptWriter(db,authority,clock=lambda:'synthetic').apply({},verify_intent=lambda _:pytest.fail('financial intent reached'))
+    assert parent.payload==wire and (native.value,db.rows,parent.value)==before
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('fault',['missing_record','untyped_stop','schedule','other_scope','wrong_actor','rerun','parent_change','claim_attempt','bad_binding','bad_root_pin','bank_pending','bad_reference'])
+def test_unbound_or_broader_request_never_gets_metadata_authority(monkeypatch,fault):
+    native,_,env,db,parent,ai,approval,packet=fixture(monkeypatch)
+    owner=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])
+    if fault=='missing_record':owner.pop(p.KEY)
+    elif fault=='untyped_stop':owner[s.RESUME_KEY]=owner.pop(s.STOP_RESUME_KEY)
+    elif fault=='schedule':env['GITHUB_EVENT_NAME']='schedule'
+    elif fault=='other_scope':env['MANUAL_SCOPE']='core'
+    elif fault=='wrong_actor':env['GITHUB_TRIGGERING_ACTOR']='different-synthetic-owner'
+    elif fault=='rerun':env['GITHUB_RUN_ATTEMPT']='2'
+    elif fault=='parent_change':parent.begin('bank','f'*32)
+    elif fault=='claim_attempt':env['RECEIPT_PARENT_ATTEMPT']='e'*32
+    elif fault=='bad_binding':env['RECEIPT_REVIEW_ONLY_PARENT_SHA256']='0'*64
+    elif fault=='bad_root_pin':
+        owner[p.KEY]['before_native_sha256']='0'*64
+        owner[p.KEY]['evidence_reference']=digest({k:v for k,v in owner[p.KEY].items()if k!='evidence_reference'})
+    elif fault=='bad_reference':owner[s.STOP_RESUME_KEY]['approval_reference']='Synthetic unbound reference'
+    elif fault=='bank_pending':
+        parent.begin('bank','f'*32);owner[p.KEY].update(parent_exact_b64=base64.b64encode(parent.payload).decode(),parent_sha256=sha256(parent.payload).hexdigest())
+        owner[p.KEY]['evidence_reference']=digest({k:v for k,v in owner[p.KEY].items()if k!='evidence_reference'})
+        env['RECEIPT_REVIEW_ONLY_PARENT_SHA256']=owner[p.KEY]['parent_sha256']
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(owner)
+    before=deepcopy((native.value,db.rows,parent.value));wire=parent.payload
+    with pytest.raises(StateError):p.StoppedCapacityReceiptAuthority(env,parent).check()
+    assert parent.payload==wire and (native.value,db.rows,parent.value)==before
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('mode',['preview','apply'])
+def test_existing_shared_owner_never_claims_or_releases_pending_parent(monkeypatch,tmp_path,mode):
+    native,_,env,db,parent,ai,_,_=fixture(monkeypatch,mode)
+    env.pop('RECEIPT_REVIEW_ONLY_PARENT_SHA256')
+    env.update(GEMINI_API_KEY='SYNTHETIC_NEVER_AI',GOOGLE_GMAIL_TOKEN_JSON='SYNTHETIC_NEVER_MAIL')
+    wire=parent.payload;before=deepcopy((native.value,db.rows,parent.value));seen=[]
+    def child(source,*,apply,env):
+        assert source=='receipts'and apply==(mode=='apply')
+        assert not set(env)&{'GEMINI_API_KEY','GOOGLE_GMAIL_TOKEN_JSON','RECEIPT_PARENT_ATTEMPT'}
+        p.StoppedCapacityReceiptAuthority(env,parent).check();seen.append(source)
+        return dict(found=1,written=0,needs_review=1,failure=0)
+    monkeypatch.setattr(flow,'invoke',child)
+    assert flow.assemble(env,tmp_path,apply=mode=='apply',bank_apply=False,ledger=parent)['receipts']()['written']==0
+    assert seen==['receipts']and parent.payload==wire and (native.value,db.rows,parent.value)==before
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_authority_admission_cannot_substitute_for_native_preflight(monkeypatch):
+    native,config,env,db,parent,ai,approval,_=fixture(monkeypatch)
+    p.StoppedCapacityReceiptAuthority(env,parent).check()
+    with pytest.raises(StateError):s.preflight(native,config,approval)
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_every_omitted_native_dependency_still_must_be_ready(monkeypatch):
+    from app import google_clients as clients,drive_run_state as state
+    _,_,env,_,parent,_,_,_=fixture(monkeypatch)
+    env.update(SPREADSHEET_ID='synthetic-sheet',KAKEIBO_STATE_FOLDER_ID='synthetic-folder',
+        AMAZON_STATE_FILE_ID='synthetic-amazon-file',AUPAY_CARD_STATE_FILE_ID='synthetic-card-file',BANK_STATE_FILE_ID='synthetic-bank-file')
+    monkeypatch.setattr(clients,'read_only_drive_service',lambda:object())
+    monkeypatch.setattr(state,'DriveStateTransport',lambda *a:object())
+    calls=[]
+    class Native:
+        def __init__(self,*a):calls.append(1)
+        def inspect(self):return dict(phase='pending'if len(calls)==2 else'ready')
+    monkeypatch.setattr(state,'DurableState',Native)
+    wire=parent.payload
+    with pytest.raises(StateError):p.verify_dependencies(env,parent)
+    assert len(calls)==2 and parent.payload==wire
+
+
+def test_real_script_windows_preserve_failed_parent_and_both_old_intents(retained_fixture,monkeypatch):
+    from app.production_ledger import ProductionLedger
+    from test_receipt_reimport_production import MemoryTransport
+    native,config,approval,args,calls,port,observer,plan,db,old_parent,ai=retained_fixture()
+    with pytest.MonkeyPatch.context()as seed:
+        seed.setattr(s,'MAX_NEW_STEPS',0)
+        assert s.run(native,config,approval,**args,keep_stopped=True)['written']==0
+    parent=ProductionLedger(MemoryTransport(old_parent.payload),old_parent.binding)
+    parent.begin('receipts','e'*32);parent.fail('receipts');wire=parent.payload
+    env=fixture(monkeypatch,'apply')[2]
+    before=deepcopy(native.value[s.c.HISTORY][digest(config)])
+    approval=resume_approval(native,config,observer)
+    monkeypatch.setattr(s,'MAX_NEW_STEPS',1);windows=0
+    while native.value[s.c.HISTORY][digest(config)]['phase']!='verified':
+        packet=bind(env,native,config,approval,parent)
+        authority=p.StoppedCapacityReceiptAuthority(env,parent)
+        assert s.run(native,config,approval,**dict(args,guard=authority.check),keep_stopped=True,maintenance=packet)['written']==0
+        assert parent.payload==wire and args['status'](False,True)
+        windows+=1;assert windows<10
+        record=s.guard_record(native.value[s.c.HISTORY][digest(config)],complete=False)
+        assert record['resumptions'][-1]['approval']['approval_reference']==p.reference(packet)
+        approval=resume_approval(native,config,observer)
+    operation=native.value[s.c.HISTORY][digest(config)]
+    assert operation['completion']==before['completion']and operation['derived_steps']['before_operation']==before['derived_steps']['before_operation']
+    assert not set(calls)&{'capacity_finish','capacity_resume'}
+    assert db.calls==ai.analyze_receipt.call_count==0 and windows>1
+    packet=bind(env,native,config,approval,parent);raw=native.payload;history=deepcopy(calls)
+    assert s.run(native,config,approval,**dict(args,guard=p.StoppedCapacityReceiptAuthority(env,parent).check),keep_stopped=True,maintenance=packet)['written']==0
+    assert native.payload==raw and calls==history and parent.payload==wire
+
+
+@pytest.mark.parametrize('mode',['preview','apply'])
+@pytest.mark.parametrize('selected',[False,True])
+def test_actual_main_entry_keeps_default_denial_and_selected_parent_exact(monkeypatch,tmp_path,capsys,mode,selected):
+    import sys
+    from app import private_state_bindings as bindings,google_clients as clients,drive_run_state as state
+    native,_,env,db,parent,ai,_,_=fixture(monkeypatch,mode)
+    env.update(SPREADSHEET_ID=parent.binding.spreadsheet_id,KAKEIBO_STATE_FOLDER_ID=parent.binding.folder_id,
+        KAKEIBO_RUN_LEDGER_FILE_ID=parent.binding.file_id,AMAZON_STATE_FILE_ID='synthetic-amazon-file',
+        AUPAY_CARD_STATE_FILE_ID='synthetic-card-file',BANK_STATE_FILE_ID='synthetic-bank-file')
+    if not selected:
+        owner=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);owner.pop(p.KEY)
+        env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(owner)
+    monkeypatch.setattr(flow.os,'environ',dict(env))
+    monkeypatch.setattr(sys,'argv',['synthetic-production','--mode',mode,'--scope','drive_receipts'])
+    monkeypatch.setattr(flow.subprocess,'check_output',lambda *a,**k:env['GITHUB_SHA'])
+    monkeypatch.setattr(bindings,'decode_environment',lambda value,*,canary_target:(value,canary_target))
+    for name in ('read_only_drive_service','drive_service'):monkeypatch.setattr(clients,name,lambda:object())
+    monkeypatch.setattr(flow,'DriveStateTransport',lambda *a:object())
+    monkeypatch.setattr(flow,'ProductionLedger',lambda *a:parent)
+    monkeypatch.setattr(state,'DriveStateTransport',lambda *a:object())
+    inspected=[]
+    class Native:
+        def __init__(self,*a):inspected.append(1)
+        def inspect(self):return dict(phase='ready')
+    monkeypatch.setattr(state,'DurableState',Native)
+    calls=[]
+    def child(source,*,apply,env):
+        p.StoppedCapacityReceiptAuthority(env,parent).check();calls.append(source)
+        return dict(found=1,written=0,needs_review=1,failure=0)
+    monkeypatch.setattr(flow,'invoke',child)
+    wire=parent.payload;before=deepcopy((native.value,db.rows,parent.value))
+    if selected:flow.main()
+    else:
+        with pytest.raises(SystemExit):flow.main()
+    report=json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report['success']is selected
+    assert calls==(['receipts']if selected else[])and len(inspected)==(3 if selected else 0)
+    assert parent.payload==wire and (native.value,db.rows,parent.value)==before
+    assert db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_production_factory_selects_only_explicit_stopped_metadata_type(monkeypatch):
+    from types import SimpleNamespace
+    from app import receipt_hosted as hosted,google_clients as clients,drive_run_state as state
+    _,_,env,_,parent,_,_,_=fixture(monkeypatch)
+    env.update(KAKEIBO_STATE_FOLDER_ID=parent.binding.folder_id,KAKEIBO_RUN_LEDGER_FILE_ID=parent.binding.file_id)
+    monkeypatch.setattr(clients,'read_only_drive_service',lambda:object())
+    monkeypatch.setattr(state,'DriveStateTransport',lambda *a:parent.transport)
+    authority=hosted.production_authority(SimpleNamespace(spreadsheet_id=parent.binding.spreadsheet_id),env)
+    assert type(authority)is p.StoppedCapacityReceiptAuthority
+    authority.check()
+    owner=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']);owner.pop(p.KEY)
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(owner)
+    authority=hosted.production_authority(SimpleNamespace(spreadsheet_id=parent.binding.spreadsheet_id),env)
+    assert type(authority)is ReviewOnlyReceiptAuthority
+    with pytest.raises(StateError):authority.check()

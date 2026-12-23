@@ -78,6 +78,33 @@ def test_coupon_tax_bridge_not_final_tax_added_twice():
     with pytest.raises(StateError,match='tender_model_required'):printed_facts(BELC,voucher_decision='tender')
 
 
+@pytest.mark.parametrize('net,discount,rate',[(1000,10,8),(2000,20,10),(1013,2,8)])
+def test_ordinary_price_discount_bridge_requires_printed_final_base_and_tax(net,discount,rate):
+    gross=net+net*rate//100
+    payable=gross-discount
+    final_base=next(n for n in range(net-discount,net+1) if n+n*rate//100==payable)
+    text=(f'小計 {net}\n税込金額合計 {gross}\n買物袋持参割 -{discount}\n'
+          f'合計 {payable}\n{rate}%税抜対象額 {final_base}\n{rate}%税額 {final_base*rate//100}')
+    facts=printed_facts(text)
+    raw=receipt((net,-discount),payable)
+    fixed=add_external_tax(raw,facts,CAT)
+    assert facts.voucher_decision is None and facts.method=='printed_subtotal_tax_bridge'
+    assert [i.amount for i in fixed.items]==[net,-discount,gross-net]
+    assert sum(i.amount for i in fixed.items)==payable
+    assert add_external_tax(fixed,facts,CAT)==fixed
+    for invalid in (text.replace(f'{rate}%税額 {final_base*rate//100}',''),
+                    text.replace(f'{rate}%税抜対象額 {final_base}',f'{rate}%税抜対象額 {final_base+1}'),
+                    text.replace(f'買物袋持参割 -{discount}',''),
+                    text.replace(f'買物袋持参割 -{discount}',f'買物袋持参割 -{discount+1}'),
+                    text+'\n10%対象100\n8%対象100',text+'\n商品券500'):
+        with pytest.raises(StateError):printed_facts(invalid)
+    for label in ('割引券','割引クーポン','割引予定','値引き残高'):
+        with pytest.raises(StateError):printed_facts(text.replace('買物袋持参割',label))
+    with pytest.raises(StateError):printed_facts(text+f'\n値引き -{discount}')
+    for extra in ('割引券 -500','割引 100','値引き予定 -100'):
+        with pytest.raises(StateError):printed_facts(text+'\n'+extra)
+
+
 @pytest.mark.parametrize('text',[
     STAR.replace('消費税 81','消費税 82'),
     STAR.replace('消費税 81','消費税 -81'),
@@ -193,6 +220,44 @@ def test_future_page_normalization_preserves_unit_identity_and_replay():
     assert normalized==normalize_readings(normalized,{1:STAR},CAT)
     assert normalized[0].receipts[0].receipt.total==1096
     assert len(reading.receipts[0].receipt.items)==2
+
+
+@pytest.mark.parametrize('disagreement',['name','quantity','redistributed_amounts','missing_item'])
+def test_tax_normalization_keeps_independent_product_disagreement_held(disagreement):
+    runner,key,uid,db=rig()
+    p=PageUnit.model_validate(runner.store.load()['pages'][key]['page'])
+    manifest=runner.store.load()['pages'][key]['units'][uid]['candidate']['manifest']
+    original=receipt();other=deepcopy(original)
+    if disagreement=='name':other.items[0].name='別の商品'
+    elif disagreement=='quantity':other.items[0].quantity=2
+    elif disagreement=='redistributed_amounts':
+        other.items[0].amount+=1;other.items[1].amount-=1
+    else:
+        other.items.pop();other.items[0].amount=1015
+    readings=[PageReceiptExtraction.model_validate({'receipts':[{
+        'bbox':{'left':0,'top':0,'right':1,'bottom':1},'receipt':r.model_dump(),'item_boxes':[]}],
+        'separation_complete':True,'mixed_page_kind_suspected':False,
+        'cross_page_continuation_suspected':False}) for r in (original,other)]
+    before=deepcopy(readings)
+    normalized=normalize_readings(readings,{1:STAR},CAT)
+    results=[r.receipts[0].receipt for r in normalized]
+    assert all(sum(i.amount for i in r.items)==r.total for r in results)
+    assert all(r.items[-1].name=='外税' and r.items[-1].amount==81 for r in results)
+    value=draft(p,manifest,uid,results,categories=CAT,text=STAR)
+    assert 'reread_item_structure_changed' in value['hard_issues']
+    assert value['accounting_allowed'] is False and db.writes==[]
+    assert readings==before
+    assert normalize_readings(normalized,{1:STAR},CAT)==normalized
+
+
+def test_tax_normalization_requires_each_reading_to_match_printed_amounts():
+    reading=PageReceiptExtraction.model_validate({'receipts':[{
+        'bbox':{'left':0,'top':0,'right':1,'bottom':1},'receipt':receipt().model_dump(),'item_boxes':[]}],
+        'separation_complete':True,'mixed_page_kind_suspected':False,
+        'cross_page_continuation_suspected':False})
+    other=deepcopy(reading);other.receipts[0].receipt.items[0].amount-=1
+    readings=[reading,other];before=deepcopy(readings)
+    assert normalize_readings(readings,{1:STAR},CAT)==before
 
 
 def test_voucher_classification_is_hard_not_cell_completion_bypass():

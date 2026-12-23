@@ -382,6 +382,8 @@ def guard_record(operation,*,complete):
             and type(proof['step'])is int and 0<=proof['step']<=len(record['steps'])
             and proof['approval'].get('schema')==RESUME_SCHEMA and proof['phase']in {'started','verified','restart_started'})
         checked(proof['approval'],operation['config']);c.require(proof['approval']['before_source_digest']==proof['after_source_digest'])
+        from .receipt_stopped_capacity_parent import reference_proof
+        reference_proof(proof['approval']['approval_reference'])
         if proof['effect']!='read_only':c.require(proof['step']>0 and record['steps'][proof['step']-1]['phase']=='verified'
             and record['steps'][proof['step']-1]['after_source_digest']==proof['after_source_digest'])
         # Reconstruct the exact operation that this separately bound approval
@@ -415,13 +417,20 @@ def finish(native,key,proof,*,rpc,status,verify,plan,observe,unrelated,guard):
     guard_record(whole[c.HISTORY][key],complete=True);c.save(native,whole);guard()
 
 
-def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,status,apply,keep_stopped=False):
+def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,status,apply,keep_stopped=False,maintenance=None):
     from . import receipt_capacity_no_effect as no_effect
     started=time.monotonic();c.require(type(apply)is bool and type(keep_stopped)is bool);original=preflight(native,config,approval);key=digest(config);guard()
     archive=load_backup(config['backup']);plan=archive_plan(archive,config['spreadsheet_id']);c.check_plan(plan,archive,config)
     resuming=approval['schema']==RESUME_SCHEMA
     frozen=original['derived_steps']['before_operation']if resuming else original
-    unrelated=observe();no_effect.observation(native.value,key,interrupted(frozen,config),unrelated)
+    unrelated=observe()
+    if maintenance is None:no_effect.observation(native.value,key,interrupted(frozen,config),unrelated)
+    else:
+        from .receipt_stopped_capacity_parent import checked as maintenance_checked,validate_observation,reference
+        maintenance=maintenance_checked(maintenance)
+        c.require(keep_stopped and resuming and all(maintenance[k]==approval[k]for k in ('before_native_sha256','record_digest','operation_digest')))
+        c.require(approval['approval_reference']==reference(maintenance))
+        validate_observation(native.value,key,interrupted(frozen,config),unrelated,maintenance)
     image,catalog,requests=capture()
     if resuming:c.require(catalog==plan['catalog_rows']and requests==plan['request_rows']);partial=dict(partial_source_digest=source_digest(c.source_guard(image)))
     else:partial=partial_readback(plan,image,catalog,requests)
@@ -434,6 +443,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     reconciliation=None
     if resuming:
         record=guard_record(original,complete=False);last=record['steps'][-1]if record['steps']else None
+        from .receipt_stopped_capacity_parent import reference_proof
+        c.require(maintenance is not None or not any(reference_proof(p['approval']['approval_reference'])is not None for p in record['resumptions']))
         if last and last['phase']=='started':reconciliation=reconcile_pending(plan,image,last,record.get('values',{}))
         else:
             c.require(record['current_source_digest']==approval['before_source_digest'])

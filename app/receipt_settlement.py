@@ -41,6 +41,15 @@ def _amount(text, label):
     return amounts[0] if len(amounts) == 1 else None
 
 
+def _price_discount(text):
+    """One complete price-discount line, never a prefix of a voucher label."""
+    label=r'(?:買物袋持参割|値引き?|割引)'
+    lines=[line for line in _text(text).splitlines() if re.match(r'\s*'+label,line)]
+    if len(lines)!=1:return None
+    match=re.fullmatch(r'\s*'+label+r'\s*¥?\s*([-−▲△][0-9][0-9,]*)\s*円?\s*',lines[0])
+    return int(re.sub('[−▲△]','-',match[1]).replace(',','')) if match else None
+
+
 def voucher_kind(text):
     normalized = _text(text)
     # A future-action advertisement is not a redeemed monetary instrument.
@@ -58,15 +67,16 @@ COUPON_ADVERTISEMENT_NOTE = '原本の券利用：なし（広告のみ）'
 def confirmed_advertisement(record, current, *, confirmed):
     """A registered full-item confirmation, never a bare memo or AI decision.
 
-    Positive rows retain the old unchanged-input rule. An explicit unchanged
-    price discount may accompany a bound product-amount correction; vouchers,
-    tenders, changed discounts/names and unbalanced totals stay held.
+    Positive-only rows retain the unchanged-input rule. An explicit unchanged
+    price discount may accompany a bound product-name/amount correction;
+    vouchers, tenders, changed discount/tax names and unbalanced totals stay held.
     """
     original = record['legacy']['parsed']
     if (not confirmed or current['action'] != '記帳する'
             or 'review_evidence' in record and current.get('structure_confirmation') != '確認済み'
             or current['memo'].splitlines().count(COUPON_ADVERTISEMENT_NOTE) != 1
             or voucher_kind('\n'.join(v for v in current['memo'].splitlines() if v != COUPON_ADVERTISEMENT_NOTE)) != 'none'
+            or any(voucher_kind(i['name'])!='none' for i in current['items'])
             or original['transaction_kind'] != 'purchase'
             or any(voucher_kind(v) != 'none' for v in [original['payment_method'], original['note'],
                 *(i['name'] for i in original['items'])])):
@@ -80,11 +90,11 @@ def confirmed_advertisement(record, current, *, confirmed):
     discounts=[i for i in current['items'] if i['kind']=='discount']
     price_discount=(len(current['items'])==len(record['items']) and bool(discounts)
         and any(i['kind']=='product' and i['amount']>0 for i in current['items'])
-        and all(i['kind']==old['kind'] and i['name']==old['name']
+        and all(i['kind']==old['kind'] and (i['kind']=='product' or i['name']==old['name'])
             and (i['amount']==old['amount']<0 if i['kind']=='discount'
                  else i['kind'] in {'product','tax'} and i['amount']>=0)
             for i,old in zip(current['items'],record['items']))
-        and all(re.search('割引|値引',_text(i['name']))
+        and all((re.search('割引|値引',_text(i['name'])) or _text(i['name']).strip()=='買物袋持参割')
             and not re.search('(?i)ポイント|券|ギフト|クーポン|チャージ|カード|支払|利用|残高|引換|point|gift|coupon|voucher|tender|balance|charge',_text(i['name'])) for i in discounts)
         and sum(i['amount']for i in current['items'])==current['amount']==original['total'])
     return unchanged or price_discount
@@ -128,7 +138,12 @@ def printed_facts(text, *, voucher_decision=None):
         rates = set(re.findall(r'(\d+)%', normalized))
         rate = int(next(iter(rates))) if len(rates) == 1 else 0
         final_net = _amount(text, r'[0-9]+%\s*税抜対象額\s*')
-        if (voucher_decision != 'discount' or rate not in (8, 10) or tax is None
+        # An ordinary printed price discount needs no voucher decision. A
+        # monetary instrument still passes the explicit decision gate above.
+        ordinary_discount = (voucher_kind(text) == 'none' and payable < gross
+            and _price_discount(text) == payable - gross)
+        if (not ordinary_discount and voucher_decision != 'discount'
+                or rate not in (8, 10) or tax is None
                 or final_net is None or final_net * rate // 100 != tax
                 or net * rate // 100 != gross - net
                 or final_net + tax != payable):
@@ -141,7 +156,7 @@ def printed_facts(text, *, voucher_decision=None):
     return SettlementFacts(net, gross, tax, payable, method, digest(evidence), voucher_decision)
 
 
-def add_external_tax(result, facts, categories):
+def add_external_tax(result, facts, categories, *, printed_discounts=None):
     """Idempotent explicit tax row, assigned only to one proven category.
 
     Multi-category/tax-rate allocation remains held until its taxable bases
@@ -158,6 +173,11 @@ def add_external_tax(result, facts, categories):
     negatives = sum(i.amount for i in result.items if i.amount < 0)
     net = sum(i.amount for i in positives)
     payable = facts.gross + negatives
+    if printed_discounts is not None:
+        from .receipt_printed_discounts import validate as validate_discounts
+        proof=validate_discounts(printed_discounts,facts,[i for i in result.items if i.amount<0])
+        net+=sum(proof.before_net)
+        payable=facts.gross+sum(proof.after_gross)
     if facts.method == 'confirmed_net_external_tax':
         net += negatives  # The explicit input names the already-discounted tax base.
         payable = facts.gross
@@ -172,9 +192,11 @@ def add_external_tax(result, facts, categories):
             return result
         raise StateError('settlement_existing_tax_conflict')
     major, minor = next(iter(pairs))
+    note='原本税根拠:'+facts.method+':'+facts.evidence_digest
+    if printed_discounts is not None:note+='; 原本値引位置根拠:'+printed_discounts.evidence_digest
     result.items.append(ReceiptItem(name='外税', quantity=1, amount=facts.tax,
         major_category=major, minor_category=minor, confidence=min(i.confidence for i in positives),
-        note='原本税根拠:'+facts.method+':'+facts.evidence_digest))
+        note=note))
     return result
 
 
@@ -208,21 +230,24 @@ def add_printed_tax_input(result, note, categories):
 
 
 def normalize_readings(readings, texts, categories):
-    """Only stable single-unit shapes may gain an OCR-corroborated tax row.
+    """Validate printed tax independently in both single-unit readings.
 
     For multiple units, adding an unlocated item would weaken segmentation's
     item-box requirement, so leave those receipts held without changing them.
+    Product disagreements remain intact for the independent item corroboration
+    gate; a proven tax row must not hide or resolve them.
     """
     from .page_receipt_model import ordered
     a, b = [ordered(r) for r in readings]
     if len(a) != 1 or len(b) != 1:
         return readings
-    shape = lambda r: [(i.name, i.quantity, i.amount) for i in r.items]
-    if shape(a[0].receipt) != shape(b[0].receipt) or a[0].receipt.total != b[0].receipt.total:
-        return readings
     try:
-        facts = printed_facts(texts.get(1, ''))
-        normalized = [add_external_tax(r[0].receipt, facts, categories) for r in (a, b)]
+        text=texts.get(1,'')
+        from .receipt_printed_discounts import positioned_facts
+        # A conflicting/missing negative row must not be hidden by the older
+        # subtotal-only path. No-discount receipts also have positioned facts.
+        facts,discounts=positioned_facts(text)
+        normalized = [add_external_tax(r[0].receipt, facts, categories,printed_discounts=discounts) for r in (a, b)]
     except StateError:
         return readings
     result = deepcopy(readings)

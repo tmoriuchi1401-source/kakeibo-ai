@@ -1,9 +1,41 @@
 """Reject oversize returned fields locally without dropping receipt details."""
 import json
+from copy import deepcopy
 import pytest
 from pydantic import ValidationError
 from app.page_receipt_ai import parse_wire_response,response_wire_schema
 from test_receipt_wire_quantity import wire
+
+
+@pytest.mark.parametrize('count',[42,51,100])
+def test_long_single_receipt_keeps_every_product_without_optional_item_geometry(count):
+    from app.page_receipt_readonly import standalone_page_readings
+    from app.page_receipt_model import build_receipt_units,PageUnit
+    from test_pdf_intake_authority import page
+    value=wire();one=value['receipts'][0];template=one['receipt']['items'][0]
+    one['receipt'].update(total=count*10,items=[dict(template,name=f'Product {n}',amount=10,quantity=None) for n in range(count)])
+    one['bbox']=[0,0,1000,1000];one['item_boxes']=[]
+    before=deepcopy(value)
+    parsed=parse_wire_response(json.dumps(value))
+    categories=[(template['major_category'],template['minor_category'])]
+    readings=standalone_page_readings([parsed,deepcopy(parsed)],categories)
+    result=build_receipt_units(PageUnit.model_validate(page()),*readings,categories)
+    assert result['status']=='receipts_observed' and len(result['units'])==1
+    items=result['units'][0]['parsed']['items']
+    assert len(items)==count and sum(i['amount'] for i in items)==count*10
+    assert [i['name'] for i in items]==[f'Product {n}' for n in range(count)]
+    assert all(i['quantity'] is None for i in items) and value==before
+    assert result['units'][0]['accounting_status']=='not_written'
+
+
+@pytest.mark.parametrize('count',[1,2])
+@pytest.mark.parametrize('box',[[1000,68,102],[1000,107,101,893],[0,0,1001,1000],
+                               [True,0,10,10],[0,0,10.0,10],[1,2,3,4,5]])
+def test_malformed_item_coordinates_are_still_rejected_without_repair(count,box):
+    value=wire();value['receipts']=[deepcopy(value['receipts'][0]) for _ in range(count)]
+    value['receipts'][0]['item_boxes']=[box];before=deepcopy(value)
+    with pytest.raises(ValidationError):parse_wire_response(json.dumps(value))
+    assert value==before
 
 
 @pytest.mark.parametrize('target,field,limit',[

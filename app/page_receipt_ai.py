@@ -189,7 +189,8 @@ class GeminiPageReceipts:
 すべての領域はymin<ymaxかつxmin<xmax。上下・左右が逆転した領域や面積0の領域を返さない。
 座標はレシート内の相対座標ではなく、すべてページ画像全体の同じ座標系。
 bboxはヘッダ・全明細・合計を含むレシート全体の外接領域。すべてのitem_boxesをbboxの中へ含める。
-item_boxesは各明細に一対一で対応し、itemsと同じ順序。位置を確認できなければ分離不完全とする。
+1枚だけのページはbbox=[0,0,1000,1000]、item_boxes=[]とし、全明細の読取りに集中する。
+複数枚のページではitem_boxesは各明細に一対一で対応し、itemsと同じ順序。位置を確認できなければ分離不完全とする。
 上から下、同じ高さは左から右。ページ間の続きと思われる場合はcross_page_continuation_suspected=true。
 医療/給与等が混在する疑いならmixed_page_kind_suspected=true。分離が不明ならseparation_complete=false。
 支払日YYYY-MM-DD、原本の正のtotal、明細とtotal整合、既存カテゴリだけを使用。新カテゴリ禁止。
