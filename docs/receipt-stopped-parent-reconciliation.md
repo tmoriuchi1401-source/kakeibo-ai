@@ -73,8 +73,9 @@ maintenance path continues to deny receiver resume.
 Synthetic coverage includes actual existing Script finish/resume RPCs and
 independent UI readback, alternate valid hosted chunk compression, exact Root
 write limits, lost-response fences, immutable observations and native financial
-writes still OFF. This local implementation has not been published, deployed or
-activated, and does not change the currently approved STOP/OFF maintenance scope.
+writes still OFF. Code publication does not activate either operator. Their
+separately approved packets and production gates remain required, including the
+currently approved STOP/OFF maintenance boundary.
 
 Synthetic tests and code implementation are not live acceptance. Production use
 requires the completed generated-control readback, retained original failure
