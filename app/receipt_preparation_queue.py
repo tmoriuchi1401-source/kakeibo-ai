@@ -3,7 +3,7 @@
 Alternate completed-observation analysis and cold observation when both exist.
 No source exclusion, new service, AI call, timer reset or reserve reduction.
 """
-from .receipt_work_window import progress
+from .receipt_work_window import read_preparation_turn as current_turn
 
 
 def pending_analysis(plans,registry,now):
@@ -26,4 +26,4 @@ def pending_analysis(plans,registry,now):
 def preparation_turn(root,plans,registry,now):
     """A scheduling hint only; ordinary fresh effect gates remain mandatory."""
     if not pending_analysis(plans,registry,now):return None
-    return progress(root).get('preparation_turn','analysis')
+    return current_turn(root)

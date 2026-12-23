@@ -48,7 +48,8 @@ def test_turn_metadata_preserves_all_existing_cursors_and_hosted_bytes():
   writes.append(deepcopy(value));store.value=deepcopy(value)
  store.save=save;guard=Mock()
  windows.advance(store,'prepare','observe',guard)
- assert store.value==dict(old,**{windows.PROGRESS:dict(old[windows.PROGRESS],preparation_turn='observe')})
+ assert store.value==dict(old,**{windows.PREPARATION_QUEUE:dict(schema=1,turn='observe')})
+ assert store.value[windows.PROGRESS]==old[windows.PROGRESS]
  windows.advance(store,'scan','source-c',guard,preparation_turn='analysis')
  assert store.value['keep']==old['keep']and store.value[windows.PROGRESS]['pages']==old[windows.PROGRESS]['pages']
  assert store.value[windows.PROGRESS]['pdf']=='source-b'and store.value[windows.PROGRESS]['scan']=='source-c'
@@ -73,7 +74,7 @@ def test_open_transient_circuit_does_not_take_a_cached_analysis_turn():
 @pytest.mark.parametrize('bad',[True,{},[],None,'reset_timer'])
 def test_invalid_turn_never_resets_progress(bad):
  with pytest.raises(StateError,match='progress_invalid'):
-  windows.progress({windows.PROGRESS:dict(schema=1,scan='',pdf='',pages={},preparation_turn=bad)})
+  windows.read_preparation_turn({windows.PREPARATION_QUEUE:dict(schema=1,turn=bad)})
 
 
 def test_actual_scanner_alternates_cached_analysis_and_new_observation_without_shortening_bounds(monkeypatch,tmp_path):
@@ -104,14 +105,16 @@ def test_actual_scanner_alternates_cached_analysis_and_new_observation_without_s
  # First turn: cached, fully observed queue reaches the existing worker early.
  result=runtime.execute(env,True);first=json.loads(path.read_text())
  assert result['deferred']==1 and first['sources']==[]and len(first['multipage_sources'])==1
- assert not downloads.called and now[0]==0 and store.value[windows.PROGRESS]['preparation_turn']=='observe'
+ assert not downloads.called and now[0]==0 and windows.read_preparation_turn(store.value)=='observe'
+ assert windows.PROGRESS not in store.value # No invented/reset old cursor.
  now[0]+=71 # Existing worker setup; the ordinary 600-second reserve stays.
  assert windows.WorkWindow(env,clock=lambda:now[0]).can_start('analysis')
  # Next turn: genuinely new sources get the ordinary cold scan, not exclusion.
  now[0]=0;runtime.execute(env,True);second=json.loads(path.read_text())
  assert len(second['sources'])==1 and second['sources'][0]['source_id']=='synthetic-new-cold-original'
- assert store.value[windows.PROGRESS]['preparation_turn']=='analysis'
+ assert windows.read_preparation_turn(store.value)=='analysis'
  assert store.value[windows.PROGRESS]['scan']=='synthetic-new-cold-original'
+ assert set(store.value[windows.PROGRESS])=={'schema','scan','pdf','pages'}
  assert downloads.call_count==1 and now[0]==206
  now[0]+=71
  assert not windows.WorkWindow(env,clock=lambda:now[0]).can_start('analysis')
@@ -119,7 +122,16 @@ def test_actual_scanner_alternates_cached_analysis_and_new_observation_without_s
  now[0]=0;runtime.execute(env,True)
  assert downloads.call_count==1 and now[0]==0
  assert len(writes)==3 and db.rows==finance and registry.io.raw==original_registry
- final=deepcopy(store.value);final.pop(windows.PROGRESS);assert final==initial
+ final=deepcopy(store.value);final.pop(windows.PROGRESS);final.pop(windows.PREPARATION_QUEUE);assert final==initial
  assert windows.STAGE_RESERVE_SECONDS['analysis']==600 and windows.FINISH_SECONDS==840
  assert windows.COMPLETION_SECONDS==1800 and windows.PREPARE_SECONDS==120
  assert authority.check.called
+
+
+def test_guard_refresh_cannot_overwrite_a_newer_root_even_with_matching_transport():
+ store=SimpleNamespace(value={},payload=b'old')
+ store.transport=SimpleNamespace(read=lambda:store.payload);store.save=Mock()
+ def changed_guard():store.payload=b'new'
+ with pytest.raises(StateError,match='progress_changed'):
+  windows.advance(store,'prepare','observe',changed_guard)
+ store.save.assert_not_called();assert store.value=={}

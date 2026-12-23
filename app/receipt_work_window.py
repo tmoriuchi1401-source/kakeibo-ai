@@ -12,6 +12,7 @@ from .drive_run_state import StateError
 
 START_ENV = 'RECEIPT_WORK_WINDOW_START'
 PROGRESS = 'receipt_intake_progress_v1'
+PREPARATION_QUEUE = 'receipt_preparation_turn_v1'
 PREPARE_SECONDS = 120
 FINISH_SECONDS = 840  # New work never receives the completion-only allowance.
 COMPLETION_SECONDS = 1800  # Shared preparation/worker hard bound; receipts only.
@@ -62,16 +63,22 @@ class WorkWindow:
 
 def progress(root):
     value = root.get(PROGRESS, {'schema': 1, 'scan': '', 'pdf': '', 'pages': {}})
-    if (type(value) is not dict or set(value)-{'preparation_turn'} != {'schema','scan','pdf','pages'}
+    if (type(value) is not dict or set(value) != {'schema','scan','pdf','pages'}
             or type(value['schema']) is not int or value['schema'] != 1 or any(type(value[k]) is not str or
                 not re.fullmatch(r'[A-Za-z0-9:_-]{0,150}', value[k]) for k in ('scan','pdf'))
             or type(value['pages']) is not dict or any(type(k) is not str or
                 not re.fullmatch(r'[A-Za-z0-9_-]{1,150}',k) or type(v) is not str or
-                not re.fullmatch(r'[a-f0-9]{64}',v) for k,v in value['pages'].items())
-            or 'preparation_turn' in value and (type(value['preparation_turn'])is not str
-                or value['preparation_turn'] not in {'analysis','observe'})):
+                not re.fullmatch(r'[a-f0-9]{64}',v) for k,v in value['pages'].items())):
         raise StateError('receipt_intake_progress_invalid')
     return value
+
+
+def read_preparation_turn(root):
+    value=root.get(PREPARATION_QUEUE,dict(schema=1,turn='analysis'))
+    if (type(value)is not dict or set(value)!={'schema','turn'}or type(value['schema'])is not int
+            or value['schema']!=1 or type(value['turn'])is not str or value['turn']not in {'analysis','observe'}):
+        raise StateError('receipt_intake_progress_invalid')
+    return value['turn']
 
 
 def rotate(values, cursor, *, key=lambda value: value['id']):
@@ -85,22 +92,30 @@ def advance(store, kind, identity, guard, *, source_id=None, preparation_turn=No
     if kind not in {'scan','pdf','page','prepare'}:
         raise ValueError('receipt_progress_kind_invalid')
     value = deepcopy(progress(store.value))
-    if preparation_turn is not None:
-        if type(preparation_turn)is not str or preparation_turn not in {'analysis','observe'}:raise StateError('receipt_intake_progress_invalid')
-        value['preparation_turn']=preparation_turn
     if kind=='prepare':
         if type(identity)is not str or identity not in {'analysis','observe'}:raise StateError('receipt_intake_progress_invalid')
-        value['preparation_turn']=identity
+        if preparation_turn is not None and preparation_turn!=identity:raise StateError('receipt_intake_progress_invalid')
+        preparation_turn=identity
     elif kind=='page':
         if source_id is None:raise ValueError('receipt_progress_source_required')
         value['pages'][source_id]=identity
     else:value[kind]=identity
     progress({PROGRESS: value})
-    if value == store.value.get(PROGRESS):
-        return
+    progress_changed=kind!='prepare'and value!=store.value.get(PROGRESS)
+    queue_changed=False
+    if preparation_turn is not None:
+        if type(preparation_turn)is not str or preparation_turn not in {'analysis','observe'}:raise StateError('receipt_intake_progress_invalid')
+        # Preserve the old four-field cursor codec for compatible rollback.
+        # Validate any existing turn before changing that separate metadata.
+        read_preparation_turn(store.value)
+        queue=dict(schema=1,turn=preparation_turn)
+        queue_changed=queue!=store.value.get(PREPARATION_QUEUE)
+    if not progress_changed and not queue_changed:return
+    before_payload=store.payload
     guard()
-    if store.transport.read() != store.payload:
+    if store.payload!=before_payload or store.transport.read() != before_payload:
         raise StateError('receipt_intake_progress_changed')
     root = deepcopy(store.value)
-    root[PROGRESS] = value
+    if progress_changed:root[PROGRESS] = value
+    if queue_changed:root[PREPARATION_QUEUE]=queue
     store.save(root,preserve_hosted=True)

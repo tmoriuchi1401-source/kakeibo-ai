@@ -15,10 +15,11 @@ cached multipage plans and defers cold observations. The observation turn runs
 the ordinary cold scan. Existing source/page rotation stays intact. This is
 ordering in the existing owner and registry, not another worker or service.
 
-The existing Root progress record gains the optional bounded field
-`preparation_turn`, either `analysis` or `observe`; an absent field starts with
-an analysis turn. Only the existing authenticated normal preparation path saves
-it, using the same freshness guard and lossless hosted-chunk preservation.
+The existing Root stores the bounded metadata `receipt_preparation_turn_v1`,
+with schema 1 and turn `analysis` or `observe`; an absent record starts with
+an analysis turn. The original four-field intake-progress codec is unchanged.
+Only the existing authenticated normal preparation path saves the turn, using
+the same freshness guard and lossless hosted-chunk preservation.
 Updating a scan cursor and turn uses one metadata save. The independent scan,
 PDF and page cursors and all input/history data remain intact. New originals are
 deferred for that turn, never persistently excluded. No due normal queue, an
@@ -33,10 +34,10 @@ the ordinary worker. A failed or unanswered progress write stops the scan; the
 new helper introduces no retry. A positively delivered turn with a later worker
 failure still alternates on the next run.
 
-The older reader rejects this additional progress field. Production activation
-must use matching main/validated code under the existing single owner and retain
-the exact preceding Root/settings for a separately checked rollback. Never run
-an older owner over a new record or silently discard progress to accommodate it.
+The older progress reader remains compatible and ignores the separate optional
+turn metadata. Production activation still requires matching main/validated code
+under the existing single owner and retention of the preceding Root/settings.
+Do not discard either scheduling record during a rollback.
 
 Synthetic scanner tests alternate three real preparation calls: no cold download
 on the analysis turns, the normal download on the observation turn, unchanged
