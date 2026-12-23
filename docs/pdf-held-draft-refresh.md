@@ -5,6 +5,14 @@ snapshot. Consequently an existing 42-line PDF draft can retain its old
 `native_pdf_unit_item_capacity` hold even after the receiver has 100 slots.
 Increasing physical capacity alone does not repair that draft.
 
+The displayed capacity hold also remains bound to the frozen native snapshot.
+A historical snapshot without `items_capacity` uses its original forty slots;
+an explicit hundred-slot snapshot uses one hundred. Python and Script use the
+same rule. Changing the current layout capacity must not make the retained
+forty-slot reason look like an owner edit. Actual edits to that reason still
+prevent an untouched-draft refresh. This changes no saved entry, input, UUID,
+approval or financial eligibility by itself.
+
 The existing hosted review-only owner supports an explicit `review_column_refresh`
 selection beside its completed `review_column_cutover` configuration. It requires
 fresh owner quiescence, financial-OFF, a verified completed capacity migration,
