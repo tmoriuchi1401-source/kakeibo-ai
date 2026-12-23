@@ -14,7 +14,7 @@ from .receipt_parent_recovery import execution_guard,configuration,financial_obs
 from .production_ledger import ProductionLedger,validate_ledger
 from .receipt_storage import metadata_wire,MAX_TEXT_UNITS
 
-SCHEMA='receipt-stopped-preflight-parent-reconciliation-v1'
+SCHEMA='receipt-stopped-preflight-parent-reconciliation-v2'
 HISTORY='receipt_stopped_preflight_parent_history'
 OBS=('financial_sha256','financial_metadata_sha256','ui_sha256','registry_sha256','sources_sha256','receiver_sha256')
 
@@ -27,17 +27,20 @@ def checked(record):
     fields={'schema','approval_reference','mode','dispatch_floor','failed_run','failed_sha','failed_event','failure_boundary',
         'confirmed_no_business_effects','failure_evidence_sha256','parent_sha256','parent_attempt',
         'initial_parent_exact_b64','native_file_id','native_sha256','manifest_digest',
-        'capacity_record_digest','capacity_operation_digest','case_count','evidence_reference',*OBS}
+        'capacity_record_digest','capacity_operation_digest','case_count','evidence_reference',
+        'paused_record_digest','resumption_count','parent_binding',*OBS}
     require(type(record)is dict and set(record)==fields and record['schema']==SCHEMA
         and record['confirmed_no_business_effects']is True
         and record['failure_boundary']=='native_preflight_before_business_effects'
-        and record['failed_event']in {'schedule','workflow_dispatch'}
-        and record['mode']in {'preview','apply'}and type(record['dispatch_floor'])is int and record['dispatch_floor']>=0
+        and type(record['failed_event'])is str and record['failed_event']in {'schedule','workflow_dispatch'}
+        and type(record['mode'])is str and record['mode']in {'preview','apply'}and type(record['dispatch_floor'])is int and record['dispatch_floor']>=0
         and type(record['approval_reference'])is str and 1<=len(record['approval_reference'])<=500
         and type(record['failed_run'])is int and record['failed_run']>0
-        and type(record['case_count'])is int and 1<=record['case_count']<=511)
+        and type(record['case_count'])is int and 1<=record['case_count']<=511
+        and type(record['resumption_count'])is int and 0<=record['resumption_count']<=64)
     excluded={'schema','approval_reference','mode','dispatch_floor','failed_run','failed_sha','failed_event','failure_boundary',
-        'confirmed_no_business_effects','parent_attempt','initial_parent_exact_b64','native_file_id','case_count'}
+        'confirmed_no_business_effects','parent_attempt','initial_parent_exact_b64','native_file_id','case_count',
+        'resumption_count','parent_binding'}
     require(all(type(record[k])is str and re.fullmatch('[a-f0-9]{64}',record[k])for k in fields-excluded))
     require(type(record['failed_sha'])is str and re.fullmatch('[a-f0-9]{40}',record['failed_sha'])
         and type(record['parent_attempt'])is str and re.fullmatch('[a-f0-9]{32}',record['parent_attempt'])
@@ -46,11 +49,22 @@ def checked(record):
     try:raw=base64.b64decode(record['initial_parent_exact_b64'],validate=True)
     except ValueError:raise StateError('receipt_stopped_parent_reconciliation_changed')from None
     require(len(raw)<=65536 and record['evidence_reference']==digest({k:v for k,v in record.items()if k!='evidence_reference'}))
+    parent_binding(record)
     return deepcopy(record)
+
+
+def parent_binding(record):
+    from .drive_run_state import StateBinding
+    value=record['parent_binding']
+    require(type(value)is dict and set(value)=={'spreadsheet_id','folder_id','file_id'}
+        and all(type(v)is str and re.fullmatch('[A-Za-z0-9_-]{10,150}',v)for v in value.values())
+        and value['file_id']not in {value['spreadsheet_id'],record['native_file_id']})
+    return StateBinding('production_run',**value)
 
 
 def parent_proposal(raw,binding,record):
     record=checked(record);require(sha256(raw).hexdigest()==record['parent_sha256'])
+    require(binding==parent_binding(record))
     value=validate_ledger(raw,binding);initial=validate_ledger(base64.b64decode(record['initial_parent_exact_b64']),binding)
     require(all(v['phase']=='ready'and not v['attempt']and not v['error']for v in initial['sources'].values()))
     expected=deepcopy(initial['sources']['receipts']);expected.update(phase='pending',attempt=record['parent_attempt'],error='source_execution_failed')
@@ -81,12 +95,24 @@ def preflight(native,record):
     require(native.storage_enabled and native.transport.binding.file_id==record['native_file_id']
         and sha256(native.payload).hexdigest()==record['native_sha256']
         and digest(native.value['manifest'])==record['manifest_digest'])
+    # Read-only reconciliation must reproduce precise preceding physical
+    # bytes, rather than silently canonicalizing a differently encoded Root.
+    require(metadata_wire(native.value,native.payload)==native.payload)
     operation=native.value[capacity.HISTORY][record['capacity_record_digest']]
     require(digest(operation)==record['capacity_operation_digest']and operation['phase']=='verified'
         and digest(operation['config'])==record['capacity_record_digest'])
     verified=steps.guard_record(operation,complete=False)
     require(verified['readback'].get('verified')is True and operation['readback']==verified['readback']
         and type(operation['cases'])is int and operation['cases']==record['case_count'])
+    from . import receipt_capacity_financial_pause as pause
+    paused=native.value.get(pause.KEY,{}).get(record['paused_record_digest'])
+    require(type(paused)is dict and paused.get('phase')=='paused'
+        and digest(paused['record'])==record['paused_record_digest']
+        and paused['record']['capacity_configuration']==operation['config']
+        and paused['record']['native_file_id']==record['native_file_id']
+        and len(verified['resumptions'])==record['resumption_count']
+        and native.spreadsheet_id==record['parent_binding']['spreadsheet_id'])
+    pause.checked(paused['record'])
     # Validate every unrelated native fence with the same ordinary owner. Only
     # this fully verified paused UI lifecycle is projected in memory. Actual
     # Root phase/flags remain unchanged and no financial authority is issued.
@@ -103,15 +129,62 @@ def original_view(native,record):
     """Read back a saved archive by reconstructing its exact preceding wire."""
     archive=native.value.get(HISTORY,{}).get(record['evidence_reference'])
     if archive is None:return native
+    archive_checked(archive,record)
+    prior=deepcopy(native.value);prior[HISTORY].pop(record['evidence_reference'])
+    if not archive['history_previously_present']:require(not prior[HISTORY]);prior.pop(HISTORY)
+    return SimpleNamespace(value=prior,payload=metadata_wire(prior,native.payload),
+        storage_enabled=native.storage_enabled,transport=native.transport,spreadsheet_id=native.spreadsheet_id)
+
+
+def archive_checked(archive,record):
+    record=checked(record)
     require(type(archive)is dict and set(archive)=={'schema','record','original_parent_exact_b64',
         'expected_parent_after_sha256','operator','history_previously_present','financial_write_reached','automatic_resume'}
         and archive['schema']==SCHEMA and archive['record']==record and archive['financial_write_reached']is False
         and archive['automatic_resume']is False and type(archive['history_previously_present'])is bool)
     operator_check(archive['operator'])
-    prior=deepcopy(native.value);prior[HISTORY].pop(record['evidence_reference'])
-    if not archive['history_previously_present']:require(not prior[HISTORY]);prior.pop(HISTORY)
-    return SimpleNamespace(value=prior,payload=metadata_wire(prior,native.payload),
-        storage_enabled=native.storage_enabled,transport=native.transport)
+    require(type(archive['original_parent_exact_b64'])is str and len(archive['original_parent_exact_b64'])<=88000)
+    try:raw=base64.b64decode(archive['original_parent_exact_b64'],validate=True)
+    except ValueError:raise StateError('receipt_stopped_parent_reconciliation_changed')from None
+    proposed=parent_proposal(raw,parent_binding(record),record)
+    require(sha256(proposed).hexdigest()==archive['expected_parent_after_sha256'])
+    return archive
+
+
+def capacity_restore_comparison(value,root,paused):
+    """Exclude only this verified archive in the existing comparison copy.
+
+    The financial pause still reconstructs and compares its complete original
+    Root. Actual archive bytes are retained in the live Root. This helper is
+    not receiver resume, financial authority or a parent-delivery observation.
+    """
+    from . import receipt_review_capacity_cutover as capacity,receipt_capacity_derived_steps as steps
+    history=root.get(HISTORY,{})
+    require(type(history)is dict and len(history)<=64)
+    matches=[]
+    for key,archive in history.items():
+        require(type(archive)is dict and type(archive.get('record'))is dict)
+        record=checked(archive['record']);require(key==record['evidence_reference'])
+        archive_checked(archive,record)
+        if record['paused_record_digest']==digest(paused['record']):matches.append((key,archive,record))
+    require(len(matches)<=1)
+    if not matches:return value
+    key,archive,record=matches[0];config=paused['record']['capacity_configuration'];ckey=digest(config)
+    require(record['capacity_record_digest']==ckey and record['manifest_digest']==digest(root['manifest'])
+        and record['native_file_id']==paused['record']['native_file_id']
+        and record['parent_binding']['spreadsheet_id']==root['manifest']['spreadsheet_id']
+        and root['receipt_hosted_v1']['financial_write_enabled']is False)
+    operation=root[capacity.HISTORY][ckey];current=steps.guard_record(operation,complete=True)
+    require(record['resumption_count']<=len(current['resumptions']))
+    before=deepcopy(operation);before['phase']='verified';before['derived_steps']['phase']='running'
+    before['derived_steps']['resumptions']=before['derived_steps']['resumptions'][:record['resumption_count']]
+    require(digest(before)==record['capacity_operation_digest'])
+    require(value.get(HISTORY)==history)
+    value=deepcopy(value)
+    value[HISTORY].pop(key)
+    if not archive['history_previously_present']:
+        require(not value[HISTORY]);value.pop(HISTORY)
+    return value
 
 
 def operator_check(operator):

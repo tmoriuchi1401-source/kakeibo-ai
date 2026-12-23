@@ -11,29 +11,44 @@ from app.drive_run_state import StateError
 from app.production_ledger import ProductionLedger
 from app.receipt_reimport_production import ReimportStore
 from test_receipt_reimport_production import MemoryTransport
-from test_receipt_capacity_derived_steps import retained_fixture
 
 
 @pytest.fixture(scope='module')
-def completed(retained_fixture):
-    native,config,approval,args,_,_,_,_,_,parent,_=retained_fixture()
-    assert steps.run(native,config,approval,**args,keep_stopped=True)['written']==0
-    assert native.value[steps.c.HISTORY][digest(config)]['phase']=='verified'
-    # This operator targets the already migrated physical store. Materialize
-    # that format only in the isolated completed synthetic fixture.
+def completed():
     from app import receipt_storage as storage
-    value=deepcopy(native.value);value[storage.MARKER]=dict(schema=storage.SCHEMA)
-    # The reused UI fixture predates normal inbox operation. This synthetic
-    # target uses a normal owner, not the historical review-only owner.
-    value['receipt_hosted_v1'].pop('review_only_plan')
-    transport=MemoryTransport(storage.encoded(storage.encode_root(value)))
-    transport.binding=deepcopy(native.transport.binding)
-    native=ReimportStore(transport,native.expected_digest,native.spreadsheet_id)
-    return native,config,parent
+    import test_receipt_capacity_derived_steps as fixtures
+    original=fixtures.setup
+    def physical_normal_setup(patch):
+        result=original(patch);native=result[0]
+        value=deepcopy(native.value);value[storage.MARKER]=dict(schema=storage.SCHEMA)
+        value['receipt_hosted_v1'].pop('review_only_plan')
+        # Seed the isolated physical normal owner BEFORE its pause preimage is
+        # captured. Keep object/transport identities used by real Script ports.
+        native.transport.payload=storage.encoded(storage.encode_root(value))
+        parsed=ReimportStore(native.transport,native.expected_digest,native.spreadsheet_id)
+        native.__dict__.update(parsed.__dict__)
+        return result
+    with pytest.MonkeyPatch.context()as patch:
+        patch.setattr(fixtures,'setup',physical_normal_setup)
+        native,config,approval,args,_,port,observer,plan,_,parent,_=fixtures.interrupted_fixture(patch)
+        with pytest.MonkeyPatch.context()as first:
+            first.setattr(steps,'MAX_NEW_STEPS',0)
+            assert steps.run(native,config,approval,**args,keep_stopped=True)['written']==0
+        from app import receipt_stopped_capacity_parent as stopped
+        pending=ProductionLedger(MemoryTransport(parent.payload),parent.binding)
+        pending.begin('receipts','e'*32);pending.fail('receipts')
+        approval=fixtures.resume_approval(native,config,observer)
+        packet=dict(schema=stopped.SCHEMA,approval_reference='Synthetic separately approved STOP controls only',
+            parent_exact_b64=base64.b64encode(pending.payload).decode(),parent_sha256=sha256(pending.payload).hexdigest(),
+            financial_rebase=None,**{k:approval[k]for k in ('before_native_sha256','record_digest','operation_digest')})
+        packet['evidence_reference']=digest(packet);approval['approval_reference']=stopped.reference(packet)
+        assert steps.run(native,config,approval,**args,keep_stopped=True,maintenance=packet)['written']==0
+        assert native.value[steps.c.HISTORY][digest(config)]['phase']=='verified'
+        return native,config,parent,deepcopy(port.state),deepcopy(port.flags),deepcopy(plan),args
 
 
 def rig(completed,mode='apply'):
-    old,config,old_parent=completed
+    old,config,old_parent,*_=completed
     transport=MemoryTransport(old.payload);transport.binding=deepcopy(old.transport.binding)
     native=ReimportStore(transport,old.expected_digest,old.spreadsheet_id)
     parent=ProductionLedger(MemoryTransport(old_parent.payload),old_parent.binding)
@@ -50,6 +65,9 @@ def rig(completed,mode='apply'):
         initial_parent_exact_b64=base64.b64encode(initial).decode(),native_file_id=transport.binding.file_id,
         native_sha256=sha256(native.payload).hexdigest(),manifest_digest=digest(native.value['manifest']),
         capacity_record_digest=digest(config),capacity_operation_digest=digest(operation),case_count=operation['cases'],
+        paused_record_digest=next(iter(native.value['receipt_capacity_financial_pause_history'])),
+        resumption_count=len(operation['derived_steps']['resumptions']),
+        parent_binding={k:getattr(parent.binding,k)for k in ('spreadsheet_id','folder_id','file_id')},
         **{k:'c'*64 for k in p.OBS})
     record['evidence_reference']=digest(record)
     observed={k:record[k]for k in p.OBS}
@@ -142,6 +160,17 @@ def test_root_change_during_postarchive_observation_blocks_parent_release(comple
     assert t.writes==1 and parent.transport.writes==0
 
 
+def test_noncanonical_predecessor_cannot_be_silently_normalized_by_archive(completed):
+    args,t,parent,_=rig(completed)
+    t.payload=json.dumps(json.loads(t.payload),indent=2).encode('utf8')
+    native=ReimportStore(t,args['native'].expected_digest,args['native'].spreadsheet_id)
+    record=deepcopy(args['record']);record['native_sha256']=sha256(t.payload).hexdigest()
+    record['evidence_reference']=digest({k:v for k,v in record.items()if k!='evidence_reference'})
+    args.update(native=native,record=record)
+    with pytest.raises(StateError):p.reconcile(**args)
+    assert t.writes==parent.transport.writes==0
+
+
 @pytest.mark.parametrize('fault',['mode','scope','authentication'])
 def test_environment_entry_denies_before_context_or_observer(monkeypatch,fault):
     from app import receipt_confirmation_production as c,receipt_parent_recovery as existing
@@ -156,6 +185,76 @@ def test_environment_entry_denies_before_context_or_observer(monkeypatch,fault):
     env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(dict(receipt_parent_reconciliation=record)),
         MANUAL_SCOPE='core'if fault=='scope'else'receipt_confirmation',MANUAL_MODE='apply'if fault=='mode'else'preview')
     with pytest.raises(StateError):existing._run_from_environment(env,apply=False)
+
+
+def completed_comparison(args):
+    root=deepcopy(args['native'].value)
+    operation=root[steps.c.HISTORY][args['record']['capacity_record_digest']]
+    operation['phase']='complete';operation['derived_steps']['phase']='complete'
+    from app import receipt_capacity_financial_pause as pause
+    paused=root[pause.KEY][args['record']['paused_record_digest']]
+    return root,paused
+
+
+def test_exact_archive_is_retained_while_pause_preimage_is_verified(completed):
+    from app import receipt_capacity_financial_pause as pause
+    args,t,parent,_=rig(completed);p.reconcile(**args)
+    root,paused=completed_comparison(args);before=deepcopy(root)
+    expected=root[steps.c.HISTORY][args['record']['capacity_record_digest']]['readback']['postimage_digest']
+    assert pause.restored_preimage(root,paused)==expected
+    assert root==before and root['receipt_hosted_v1']['financial_write_enabled']is False
+    assert root[p.HISTORY]==args['native'].value[p.HISTORY]
+    assert t.writes==parent.transport.writes==1
+
+
+@pytest.mark.parametrize('fault',['operator','parent_wire','parent_postimage','binding','resumption_prefix','unrelated_root','archive_namespace'])
+def test_archive_projection_never_ignores_unbound_or_unrelated_changes(completed,fault):
+    from app import receipt_capacity_financial_pause as pause
+    args,_,_,_=rig(completed);p.reconcile(**args);root,paused=completed_comparison(args)
+    key=args['record']['evidence_reference'];archive=root[p.HISTORY][key]
+    if fault=='operator':archive['operator']['attempt']=2
+    elif fault=='parent_wire':archive['original_parent_exact_b64']=base64.b64encode(b'unknown').decode()
+    elif fault=='parent_postimage':archive['expected_parent_after_sha256']='0'*64
+    elif fault=='binding':
+        record=archive['record'];record['parent_binding']['folder_id']='different-synthetic-folder'
+        record['evidence_reference']=digest({k:v for k,v in record.items()if k!='evidence_reference'})
+        root[p.HISTORY]={record['evidence_reference']:archive}
+    elif fault=='resumption_prefix':
+        root[steps.c.HISTORY][args['record']['capacity_record_digest']]['derived_steps']['resumptions']=[]
+    elif fault=='unrelated_root':root['unrelated_new_input']='Must remain fenced'
+    else:root[p.HISTORY]['another-unbound-archive']=deepcopy(archive)
+    before=deepcopy(root)
+    with pytest.raises((StateError,ValueError)):pause.restored_preimage(root,paused)
+    assert root==before
+
+
+def test_real_script_finish_and_pause_comparison_keep_archive_and_financial_off(completed):
+    """Actual Script RPC/readback composition, not a production resume grant.
+
+    Existing finish is called directly with a synthetic guard. Admission for a
+    real STOP-resume remains a separately implemented/approved entry.
+    """
+    from app import receipt_capacity_financial_pause as pause
+    from test_receipt_column_layout import ColumnScriptReview
+    from test_receipt_column_cutover import ScriptObserver
+    args,t,_,_=rig(completed);p.reconcile(**args)
+    native=ReimportStore(t,args['native'].expected_digest,args['native'].spreadsheet_id)
+    port=ColumnScriptReview(100);port.state=deepcopy(completed[3]);port.flags=deepcopy(completed[4]);port.bootstrap_transport=t
+    observer=ScriptObserver(port);plan=deepcopy(completed[5]);callbacks=completed[6]
+    key=args['record']['capacity_record_digest'];proof=native.value[steps.c.HISTORY][key]['readback']
+    before=deepcopy((native.value[p.HISTORY],port.state['requests'],port.state['cases']))
+    def rpc(action):
+        return port.call(dict(action='column_cutover',command=dict(action='capacity_'+action,record_digest=key,
+            file_id=t.binding.file_id,payload_sha256=sha256(native.payload).hexdigest())))
+    def status(on,stop):
+        result=observer.registration_status(plan['cases'][0]['entry']['request_id'])
+        return result['registration_enabled']is on and result['backend_enabled']is on and result['stopped']is stop
+    steps.finish(native,key,proof,rpc=rpc,status=status,verify=lambda plan,on,stop:steps.c.independent_readback(observer,plan,on,stop),
+        plan=plan,observe=callbacks['observe'],unrelated=callbacks['observe'](),guard=Mock())
+    paused=native.value[pause.KEY][args['record']['paused_record_digest']]
+    assert pause.restored_preimage(native.value,paused)==proof['postimage_digest']
+    assert native.value['receipt_hosted_v1']['financial_write_enabled']is False and status(True,False)
+    assert (native.value[p.HISTORY],port.state['requests'],port.state['cases'])==before
 
 
 @pytest.mark.parametrize('fault',[None,'second_run','rerun','bool_attempt','wrong_head','incomplete_inventory','duplicate_id','bool_id','negative_total'])

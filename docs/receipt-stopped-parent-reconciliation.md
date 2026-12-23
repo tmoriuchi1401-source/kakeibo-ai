@@ -13,7 +13,7 @@ attempt with positively established zero business effects. A generic child error
 successful CI or unchanged total is insufficient evidence.
 
 Use the existing owner configuration `receipt_parent_reconciliation` with schema
-`receipt-stopped-preflight-parent-reconciliation-v1`, existing manual confirmation
+`receipt-stopped-preflight-parent-reconciliation-v2`, existing manual confirmation
 scope, owner authentication and shared production concurrency. The private packet
 binds the failed run/event/commit, failure evidence, exact old and current parent,
 native physical bytes and manifest, fully verified paused capacity operation,
@@ -39,6 +39,22 @@ also binds it to a single new dispatch, preventing a fresh run from repeating an
 unanswered first archive write whose postimage is absent. Public run metadata is
 only a replay fence; the existing authenticated owner guard is still mandatory.
 An incomplete run inventory, rerun or competing dispatch denies writes.
+
+The version-2 packet also binds the complete parent storage identity, the exact
+active financial-pause record and the count of pre-existing capacity resumptions.
+For the existing financial-pause preimage check, only this validated immutable
+archive is excluded from its comparison copy. The live archive remains intact.
+The current complete capacity journal must reconstruct the exact earlier
+verified operation by removing only later resumptions and lifecycle phase
+changes. The financial-pause checker still compares its entire original Root;
+unrelated state, corrupt archives and changed parent evidence remain denied.
+Physical predecessor bytes must also reconstruct exactly before archiving.
+
+Synthetic coverage includes actual existing Script finish/resume RPCs and
+independent UI readback with the archive retained and native financial writes
+still OFF. Those tests call the existing finish helper with a synthetic guard;
+they do not connect or authorize a production STOP-resume entry. The ordinary
+keep-stopped maintenance path continues to deny receiver resume.
 
 Synthetic tests and code implementation are not live acceptance. Production use
 requires the completed generated-control readback, retained original failure
