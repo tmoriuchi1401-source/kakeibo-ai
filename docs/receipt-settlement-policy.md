@@ -43,6 +43,14 @@ balance. Tax normalization does not approve that receipt. Multi-receipt
 pages cannot acquire an unlocated tax item: their existing item-box gate is
 maintained. Low category confidence continues to require owner completion.
 
+For a single receipt, the AI prompt requests the existing supported whole-page
+box and empty optional item boxes. Requiring a separate spatial box for every
+product created malformed-coordinate failures on long ordinary receipts even
+though there was no assignment between receipts to resolve. Runtime coordinate
+validation remains strict: malformed saved boxes are not repaired or guessed.
+Two independent readings, receipt identity, privacy and item checks still apply;
+multiple-receipt pages retain mandatory item positions.
+
 An existing card can be revised only before posting authority, confirmation
 journal, prepared posting or write intent exists. Source/page/frozen Unit
 identity are unchanged. New candidate/item digests invalidate old snapshots.
