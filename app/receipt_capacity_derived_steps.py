@@ -10,6 +10,7 @@ import json,re,time
 from . import receipt_review_capacity_cutover as c,receipt_capacity_completion as old
 from .receipt_review_capacity_restore import source_digest,source_equal,snapshot_digest,archive_plan
 from .page_receipt_model import digest
+from .receipt_generated_validation import MASK as VALIDATION_MASK,patch as validation_patch,owned as owned_validation,postimage as validation_postimage
 
 SCHEMA='receipt-capacity-derived-steps-v1'
 KEY='review_capacity_derived_steps'
@@ -146,8 +147,8 @@ def partial_readback(plan,image,catalog,requests):
             elif row<388 and type(key)is int and key in allowed and actual.get('dataValidation')!=original.get('dataValidation'):
                 product=(key-9)//9 if 9<=key<81 else 8+(key-112)//9 if key>=112 else -1
                 rule=lambda n:dict(condition=dict(type='ONE_OF_LIST',values=[dict(userEnteredValue=v)for v in ['指定なし',*[f'商品{i}'for i in range(1,n+1)]]]),strict=True,showCustomUi=True)
-                c.require(product>=0 and key-layout.item_offset(product)==6 and original.get('dataValidation')==rule(40)
-                    and actual.get('dataValidation')==rule(100))
+                c.require(product>=0 and key-layout.item_offset(product)==6 and owned_validation(original.get('dataValidation'))==rule(40)
+                    and actual.get('dataValidation')==validation_patch(original.get('dataValidation'),rule(100)))
                 check=deepcopy(actual);check['dataValidation']=deepcopy(original['dataValidation']);c.require(check==original)
                 projected['cells'][mapped][col]['dataValidation']=deepcopy(original['dataValidation'])
     proof=old.partial_readback(plan,projected,catalog,requests)
@@ -174,9 +175,15 @@ def check_proposal(value,plan):
                 and all(type(v)is int for v in region.values()) and region['sheetId']==sid
                 and 0<=region['startRowIndex']<region['endRowIndex']<=len(layout_fields)
                 and 1<=region['startColumnIndex']<region['endColumnIndex'] and set(range(region['startColumnIndex'],region['endColumnIndex']))<=columns
-                and body['fields']in {'dataValidation','userEnteredFormat.backgroundColor,dataValidation'}
+                and body['fields']in {'dataValidation','userEnteredFormat.backgroundColor,dataValidation',VALIDATION_MASK,'userEnteredFormat.backgroundColor,'+VALIDATION_MASK,'userEnteredFormat.backgroundColorStyle,dataValidation','userEnteredFormat.backgroundColorStyle,'+VALIDATION_MASK}
                 and type(body['cell'])is dict and set(body['cell'])<= {'dataValidation','userEnteredFormat'}
-                and set(body['cell'].get('userEnteredFormat',{}))<= {'backgroundColor'})
+                and set(body['cell'].get('userEnteredFormat',{}))<= {'backgroundColor','backgroundColorStyle'})
+            if 'backgroundColorStyle'in body['cell'].get('userEnteredFormat',{}):
+                c.require('userEnteredFormat.backgroundColorStyle'in body['fields']
+                    and set(body['cell']['userEnteredFormat'])=={'backgroundColorStyle'}
+                    and set(body['cell']['userEnteredFormat']['backgroundColorStyle'])=={'rgbColor'})
+            if VALIDATION_MASK in body['fields']:
+                c.require(type(body['cell'].get('dataValidation'))is dict and not set(body['cell']['dataValidation'])-{'condition','strict','showCustomUi'})
             count+=(region['endRowIndex']-region['startRowIndex'])*(region['endColumnIndex']-region['startColumnIndex'])
             for row in range(region['startRowIndex'],region['endRowIndex']):
                 key=layout_fields[row][1]
@@ -222,10 +229,12 @@ def verify_delta(plan,before,after,proposal):
             for row in range(r['startRowIndex'],r['endRowIndex']):
                 for col in range(r['startColumnIndex'],r['endColumnIndex']):
                     target=expected['cells'][row][col];actual=after['cells'][row][col]
-                    if 'dataValidation'in wanted:target['dataValidation']=deepcopy(wanted['dataValidation'])
+                    if VALIDATION_MASK in body['fields']:target['dataValidation']=validation_postimage(target.get('dataValidation'),wanted['dataValidation'],actual.get('dataValidation'))
+                    elif 'dataValidation'in wanted:target['dataValidation']=deepcopy(wanted['dataValidation'])
                     else:target.pop('dataValidation',None)
-                    if body['fields']!='dataValidation':
-                        color=wanted.get('userEnteredFormat',{}).get('backgroundColor')
+                    if 'userEnteredFormat.backgroundColor'in body['fields']:
+                        fmt_wanted=wanted.get('userEnteredFormat',{})
+                        color=fmt_wanted.get('backgroundColor',fmt_wanted.get('backgroundColorStyle',{}).get('rgbColor'))
                         observed=actual.get('userEnteredFormat',{});c.require(color_equal(observed.get('backgroundColor'),color))
                         fmt=target.setdefault('userEnteredFormat',{});fmt['backgroundColor']=deepcopy(observed['backgroundColor'])
                         if 'backgroundColorStyle'in observed:
@@ -263,7 +272,7 @@ def capture_preimage(plan,image,proposal,values=None):
     if kind=='decoration':
         for item in proposal['payload']:
             b=item['repeatCell'];r=b['range'];paths=['dataValidation']
-            if b['fields']!='dataValidation':paths+=['userEnteredFormat.backgroundColor','userEnteredFormat.backgroundColorStyle']
+            if 'userEnteredFormat.backgroundColor'in b['fields']:paths+=['userEnteredFormat.backgroundColor','userEnteredFormat.backgroundColorStyle']
             for row in range(r['startRowIndex'],r['endRowIndex']):
                 for col in range(r['startColumnIndex'],r['endColumnIndex']):put(row,col,paths)
     elif kind=='formulas':

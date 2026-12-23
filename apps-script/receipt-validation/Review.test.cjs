@@ -52,6 +52,12 @@ function patchCellMasked(cell,patch,mask) {
     const last=path.at(-1);if(from && Object.hasOwn(from,last))target[last]=clone(from[last]);else delete target[last];
   }
   if(cell.dataValidation?.condition?.type==='BOOLEAN')delete cell.dataValidation.showCustomUi;
+  if(input.model_dropdown_presentation && cell.dataValidation?.condition?.type==='ONE_OF_LIST' &&
+     cell.dataValidation.showCustomUi===true && !Object.hasOwn(cell.dataValidation,'customUiMode'))cell.dataValidation.customUiMode='ARROW';
+  // The documented modern RGB style is also exposed through the deprecated
+  // RGB alias on subsequent REST reads. Both represent the same generated fill.
+  if(mask.split(',').includes('userEnteredFormat.backgroundColorStyle') && cell.userEnteredFormat?.backgroundColorStyle?.rgbColor)
+    cell.userEnteredFormat.backgroundColor=clone(cell.userEnteredFormat.backgroundColorStyle.rgbColor);
   // Optional real-API representation observed after a generated background
   // update: the RGB style alias follows that background. No other mask grows.
   if(input.model_color_alias && mask.split(',').includes('userEnteredFormat.backgroundColor') && cell.userEnteredFormat?.backgroundColor)
@@ -556,6 +562,8 @@ for(const command of input.commands || []) {
     }
     else if(command.action==='capacity_batches')outputs.push(ctx.receiptCapacityBatches_(command.items,command.kind));
     else if(command.action==='capacity_derived_batch')outputs.push(ctx.receiptCapacityDerivedBatch_(command.requests));
+    else if(command.action==='capacity_validation_owned')outputs.push(ctx.receiptColumnValidationOwned_(command.rule));
+    else if(command.action==='capacity_validation_patch')outputs.push(ctx.receiptCapacityValidationPatch_(command.before,command.wanted));
     else if(command.action==='capacity_color_equal')outputs.push(ctx.receiptCapacityColorEqual_(command.actual,command.generated));
     else if(command.action==='capacity_derived_unpack')outputs.push(ctx.receiptCapacityDerivedUnpack_(command.value,command.values || null));
     else if(command.action==='capacity_derived_unpack_digest')outputs.push(ctx.receiptCapacitySnapshotDigest_(ctx.receiptCapacityDerivedUnpack_(command.value,command.values || null)));
