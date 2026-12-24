@@ -14,6 +14,7 @@ from .receipt_review_column_cutover import HISTORY
 from .receipt_review_column_migration import restorable_cells
 from . import receipt_review_capacity_backup as backup, receipt_review_capacity_migration as migration
 from . import receipt_review_layout as layout
+from .receipt_generated_validation import owned as owned_validation,patch as validation_patch
 
 SCHEMA='receipt-review-capacity-cutover-v1'
 
@@ -145,7 +146,8 @@ def promoted_decoration(entry,key,original):
     elif offset==6:validation=rule(['指定なし',*[f'商品{n}'for n in range(1,101)]])
     elif offset==7:validation=rule(['採用','除外'])
     prior=original.get('dataValidation');old_target=rule(['指定なし',*[f'商品{n}'for n in range(1,41)]])
-    if key!=8 and prior and not(offset==6 and prior==old_target):validation=prior
+    if key!=8 and prior and not(offset==6 and owned_validation(prior)==old_target):validation=prior
+    elif validation is not None:validation=validation_patch(prior,validation)
     if validation is None:result.pop('dataValidation',None)
     else:result['dataValidation']=deepcopy(validation)
     return result
@@ -196,9 +198,9 @@ def check_readback(plan,current,catalog,requests):
                 promoted=entry['schema']=='receipt-review-b1'and 40<len(entry['candidate_rows'])<=100
                 generated=False
                 if promoted and type(key)is int and key in allowed_by_col[col]:expected=promoted_decoration(entry,key,expected);generated=True
-                elif row<388 and type(key)is int and key in allowed_by_col[col]and expected.get('dataValidation')==target40:
+                elif row<388 and type(key)is int and key in allowed_by_col[col]and owned_validation(expected.get('dataValidation'))==target40:
                     product=(key-9)//9 if 9<=key<81 else 8+(key-112)//9 if key>=112 else -1
-                    if product>=0 and key-layout.item_offset(product)==6:expected['dataValidation']=target100
+                    if product>=0 and key-layout.item_offset(product)==6:expected['dataValidation']=validation_patch(expected.get('dataValidation'),target100)
             if col in by_column and generated:
                 from .receipt_capacity_derived_steps import generated_cell_equal
                 require(generated_cell_equal(actual,expected))

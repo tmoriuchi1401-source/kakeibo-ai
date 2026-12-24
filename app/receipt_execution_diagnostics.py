@@ -17,7 +17,10 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'receipt_review_capacity_backup.py','receipt_review_capacity_cutover.py','receipt_review_capacity_migration.py','receipt_review_capacity_restore.py',
     'receipt_source_operation.py','receipt_native_migration.py','receipt_shared_sources.py','receipt_pdf_items.py','receipt_intake_review.py',
     'receipt_posted_completion.py','receipt_pdf_analysis_recovery.py','receipt_scan_pdf_reviews.py','receipt_registered_pdf.py','receipt_pdf_posting.py','pdf_intake_runner.py','receipt_native_source_observer.py',
-    'receipt_pdf_intake_recovery.py','receipt_pdf_intake_proof.py'})
+    'receipt_pdf_intake_recovery.py','receipt_pdf_intake_proof.py','receipt_capacity_derived_steps.py',
+    'receipt_capacity_derived_values.py','receipt_generated_validation.py','receipt_capacity_completion.py',
+    'receipt_stopped_capacity_parent.py','receipt_capacity_blank_grid_proof.py','receipt_pdf_draft_refresh.py',
+    'receipt_pdf_draft_refresh_readback.py','receipt_pdf_draft_refresh_operator.py','receipt_pdf_draft_refresh_hosted.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
 RPC_ERRORS=frozenset({'transport_timeout','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
 BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS',
@@ -102,7 +105,7 @@ def failure(error, phase=None):
         if id(error) in seen or error.__cause__ is None:break
         seen.add(id(error));error=error.__cause__
     frames=[f for f in traceback.extract_tb(error.__traceback__) if Path(f.filename).name in FILES]
-    if len(frames)>1 and Path(frames[-1].filename).name in {'receipt_review_column_cutover.py','receipt_parent_recovery.py'} and frames[-1].name=='require':
+    if len(frames)>1 and Path(frames[-1].filename).name in {'receipt_review_column_cutover.py','receipt_parent_recovery.py','receipt_review_capacity_cutover.py','receipt_stopped_capacity_parent.py','receipt_capacity_blank_grid_proof.py','receipt_pdf_draft_refresh.py'} and frames[-1].name=='require':
         frames.pop()  # Report the failing condition, not the shared helper line.
     return safe(dict(phase=phase or _current_phase,exception_class=type(error).__name__ if type(error).__name__ in CLASSES else 'OtherError',
         rpc_error=getattr(error,'receipt_rpc_error',None),

@@ -479,6 +479,10 @@ function receiptColumnLinkRequests_(sheetId,target) {
   }));
   return requests;
 }
+function receiptColumnValidationOwned_(rule) {
+  if(!rule)return null;
+  return Object.fromEntries(['condition','strict','showCustomUi'].filter(key=>Object.hasOwn(rule,key)).map(key=>[key,rule[key]]));
+}
 function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
   const m=receiptColumnLayout_(),sheet=ss.getSheetByName('確認'),c=receiptReviewConfig_();
   const rows=shared?shared.rows:receiptColumnRead_(c,sheet,receiptReviewCatalog_(base).entries),index=rows.findIndex(row=>row[0]===e.case_id && row[93]===e.request_id);
@@ -503,7 +507,7 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     if(oldTarget) {
       const previous={condition:{type:'ONE_OF_LIST',values:['指定なし',...Array.from({length:40},(_,n)=>'商品'+(n+1))].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true};
       const observed=rows.columnCells.get(r+':'+col)?.dataValidation;
-      if(receiptCanonical_(observed || null)!==receiptCanonical_(previous))return; // Preserve an owner's custom validation.
+      if(receiptCanonical_(receiptColumnValidationOwned_(observed))!==receiptCanonical_(previous))return; // Preserve an owner's custom validation.
     }
     let color=editable.has(logical)?product>=0 && product%2?{red:1,green:.94,blue:.83}:{red:1,green:.97,blue:.83}:key===6?{red:.86,green:.95,blue:.88}:key===4 || key===5?{red:.87,green:.94,blue:1}:{red:.94,green:.95,blue:.96};
     let fields=oldTarget?'dataValidation':'userEnteredFormat.backgroundColor,dataValidation';
@@ -530,13 +534,12 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
     if(promotedField && logical!==8) {
       const existing=rows.columnCells.get(r+':'+col)?.dataValidation;
       const priorTarget={condition:{type:'ONE_OF_LIST',values:['指定なし',...Array.from({length:40},(_,n)=>'商品'+(n+1))].map(userEnteredValue=>({userEnteredValue}))},strict:true,showCustomUi:true};
-      const generatedTarget=product>=0 && logical-receiptColumnOffset_(product,m)===6 && receiptCanonical_(existing || null)===receiptCanonical_(priorTarget);
+      const generatedTarget=product>=0 && logical-receiptColumnOffset_(product,m)===6 && receiptCanonical_(receiptColumnValidationOwned_(existing))===receiptCanonical_(priorTarget);
       if(existing && !generatedTarget)value.dataValidation=existing; // Keep an owner's custom rule verbatim.
     }
     if(refreshing) {
       const prior=rows.columnCells.get(r+':'+col)?.userEnteredFormat || {},grey={red:.94,green:.95,blue:.96},
-        generated=v=>v && Object.keys(v).every(k=>['red','green','blue','alpha'].includes(k)) &&
-          ['red','green','blue'].every(k=>Math.abs((v[k] || 0)-grey[k])<1e-6) && (v.alpha===undefined || v.alpha===1),
+        generated=v=>v && receiptCapacityColorEqual_(v,grey),
         style=prior.backgroundColorStyle;
       if((prior.backgroundColor && !generated(prior.backgroundColor)) ||
          style && (!style.rgbColor || !generated(style.rgbColor))) {
@@ -544,6 +547,15 @@ function receiptColumnDecorate_(ss,number,e,base,verify=true,shared=null) {
       } else if(style) {
         value.userEnteredFormat.backgroundColorStyle={rgbColor:color};
         fields='userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle,dataValidation';
+      }
+      if(value.userEnteredFormat) {
+        value.userEnteredFormat={backgroundColorStyle:{rgbColor:color}};
+        fields='userEnteredFormat.backgroundColorStyle,dataValidation';
+      }
+      if(value.dataValidation) {
+        receiptCapacityValidationPatch_(rows.columnCells.get(r+':'+col)?.dataValidation,value.dataValidation);
+        value.dataValidation=receiptColumnValidationOwned_(value.dataValidation);
+        fields=fields.replace('dataValidation',receiptCapacityValidationMask_());
       }
     }
     requests.push({updateCells:{range:cell(r),rows:[{values:[value]}],fields}});

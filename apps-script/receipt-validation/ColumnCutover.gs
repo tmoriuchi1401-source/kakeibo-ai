@@ -361,9 +361,13 @@ function receiptCapacityDerivedBatch_(requests) {
        !purposeKeys_(r,['sheetId','startRowIndex','endRowIndex','startColumnIndex','endColumnIndex']) ||
        !Object.values(r).every(Number.isInteger) || r.sheetId<0 || r.startRowIndex<0 || r.endRowIndex>2000 ||
        r.startRowIndex>=r.endRowIndex || r.startColumnIndex<1 || r.endColumnIndex>512 || r.startColumnIndex>=r.endColumnIndex ||
-       !['dataValidation','userEnteredFormat.backgroundColor,dataValidation'].includes(b.fields) ||
+       !['dataValidation','userEnteredFormat.backgroundColor,dataValidation',receiptCapacityValidationMask_(),
+          'userEnteredFormat.backgroundColor,'+receiptCapacityValidationMask_(),'userEnteredFormat.backgroundColorStyle,dataValidation',
+          'userEnteredFormat.backgroundColorStyle,'+receiptCapacityValidationMask_()].includes(b.fields) ||
        !b.cell || Object.keys(b.cell).some(k=>!['dataValidation','userEnteredFormat'].includes(k)) ||
-       b.cell.userEnteredFormat && Object.keys(b.cell.userEnteredFormat).some(k=>k!=='backgroundColor'))throw Error('receipt_capacity_derived_batch');
+       b.cell.userEnteredFormat && Object.keys(b.cell.userEnteredFormat).some(k=>!['backgroundColor','backgroundColorStyle'].includes(k)))throw Error('receipt_capacity_derived_batch');
+    if(b.cell.userEnteredFormat?.backgroundColorStyle && (!b.fields.includes('userEnteredFormat.backgroundColorStyle') ||
+       !purposeKeys_(b.cell.userEnteredFormat,['backgroundColorStyle']) || !purposeKeys_(b.cell.userEnteredFormat.backgroundColorStyle,['rgbColor'])))throw Error('receipt_capacity_derived_batch');
     const width=r.endColumnIndex-r.startColumnIndex;
     for(let start=r.startRowIndex;start<r.endRowIndex;) {
       const rows=Math.min(r.endRowIndex-start,Math.floor((limit-count)/width));
@@ -387,15 +391,38 @@ function receiptCapacityColorEqual_(actual,generated) {
     ['red','green','blue'].every(k=>Math.abs((actual[k]??0)-(generated[k]??0))<1/255+1e-7) &&
     (actual.alpha??1)===(generated.alpha??1);
 }
+function receiptCapacityValidationMask_() {return 'dataValidation.condition,dataValidation.strict,dataValidation.showCustomUi';}
+function receiptCapacityValidationPatch_(before,wanted) {
+  if(wanted===undefined || wanted===null)return null;
+  const keys=['condition','strict','showCustomUi'];
+  if(typeof wanted!=='object' || Array.isArray(wanted) || Object.keys(wanted).some(k=>!keys.includes(k) &&
+     (!before || !Object.hasOwn(before,k) || receiptCanonical_(wanted[k])!==receiptCanonical_(before[k]))))throw Error('receipt_capacity_validation_patch_changed');
+  const value=before?JSON.parse(JSON.stringify(before)):{};
+  for(const key of keys) {if(Object.hasOwn(wanted,key))value[key]=wanted[key];else delete value[key];}
+  return value;
+}
 function receiptCapacityDerivedNext_(plan,fresh,archive,ss,ports) {
   const shared=receiptCapacityRows_(plan,plan.before,archive.request_rows),m=REVIEW_COLUMN_LAYOUT;
   for(const item of plan.cases)receiptColumnDecorate_(ss,0,item.entry,ports,false,shared);
   const pending=shared.decorationRequests.filter(request=>{
     const b=request.updateCells,r=b.range,wanted=b.rows[0].values[0],actual=fresh.before.cells[r.startRowIndex][r.startColumnIndex];
-    if(receiptCanonical_(actual.dataValidation??null)!==receiptCanonical_(wanted.dataValidation??null))return true;
+    if(receiptCanonical_(actual.dataValidation??null)!==receiptCanonical_(receiptCapacityValidationPatch_(actual.dataValidation,wanted.dataValidation)))return true;
     return b.fields!=='dataValidation' && !receiptCapacityColorEqual_(actual.userEnteredFormat?.backgroundColor,wanted.userEnteredFormat?.backgroundColor);
   });
-  const decoration=receiptCapacityDerivedBatch_(receiptCapacityDecorationRequests_(pending,true));
+  const requests=receiptCapacityDecorationRequests_(pending,true).map(request=>{
+    const body=request.repeatCell;
+    // The API may return presentation attributes absent from our authored rule.
+    // Patch only the generated fields, preserving every other rule attribute.
+    let fields=body.cell.dataValidation?body.fields.replace('dataValidation',receiptCapacityValidationMask_()):body.fields;
+    const cell=JSON.parse(JSON.stringify(body.cell));
+    if(cell.dataValidation)cell.dataValidation=receiptColumnValidationOwned_(cell.dataValidation);
+    if(cell.userEnteredFormat?.backgroundColor) {
+      cell.userEnteredFormat={backgroundColorStyle:{rgbColor:cell.userEnteredFormat.backgroundColor}};
+      fields=fields.replace('userEnteredFormat.backgroundColor','userEnteredFormat.backgroundColorStyle');
+    }
+    return {repeatCell:{...body,cell,fields}};
+  });
+  const decoration=receiptCapacityDerivedBatch_(requests);
   if(decoration.length)return receiptCapacityDerivedProposal_('decoration',decoration);
   const formulas=[];let size=2;
   for(const [i,item]of plan.cases.entries()) {

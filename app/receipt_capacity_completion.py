@@ -75,11 +75,11 @@ def partial_readback(plan,current,catalog,requests):
                     for field in ('userEnteredFormat','dataValidation'):
                         if field in expected:target[field]=deepcopy(expected[field])
                         else:target.pop(field,None)
-                elif row<388 and original.get('dataValidation')==rule(40):
+                elif row<388 and c.owned_validation(original.get('dataValidation'))==rule(40):
                     product=(key-9)//9 if 9<=key<81 else 8+(key-112)//9 if key>=112 else -1
                     if product>=0 and key-layout.item_offset(product)==6:
                         c.require(actual.get('dataValidation')==original['dataValidation'])
-                        target['dataValidation']=rule(100)
+                        target['dataValidation']=c.validation_patch(original.get('dataValidation'),rule(100))
     # Initial geometry shifts the old warning mask; finalization extends only
     # this generated mask. Other protection IDs/permissions remain exact.
     for old in before['sheet_metadata'].get('protectedRanges',[]):

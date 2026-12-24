@@ -1,13 +1,15 @@
 """Independent complete REST comparison of a quiescent PDF draft refresh."""
 from copy import deepcopy
-import json,math
+import json
 from . import receipt_pdf_draft_refresh as p,receipt_review_layout as layout
 from .receipt_review_column_migration import entered,literal,scalar
 from . import receipt_review_capacity_cutover as capacity
 from .receipt_review_capacity_restore import source_digest,source_shape,current
+from .receipt_generated_validation import owned as owned_validation,postimage as validation_postimage
+from .receipt_capacity_derived_steps import color_equal
 
 
-def decoration(entry,key,original):
+def decoration(entry,key,original,*,observed=None):
     result=deepcopy(original);allowed=capacity.editable(entry,False)
     if type(key)is not int or key not in allowed:return result
     product=(key-9)//layout.ITEM_WIDTH if 9<=key<81 else layout.LEGACY_ITEMS+(key-layout.PREFIX_WIDTH)//layout.ITEM_WIDTH if key>=layout.PREFIX_WIDTH else -1
@@ -15,12 +17,17 @@ def decoration(entry,key,original):
     color=dict(red=1,green=.94,blue=.83)if product>=0 and product%2 else dict(red=1,green=.97,blue=.83)
     grey=dict(red=.94,green=.95,blue=.96)
     def generated(v):
-        return type(v)is dict and bool(v)and not set(v)-{'red','green','blue','alpha'}and all(
-            type(v.get(k,0))in {int,float}and math.isfinite(v.get(k,0))and abs(v.get(k,0)-grey[k])<1e-6 for k in grey)and v.get('alpha',1)==1
+        return type(v)is dict and bool(v)and color_equal(v,grey)
     fmt=original.get('userEnteredFormat',{});style=fmt.get('backgroundColorStyle')
     if (not fmt.get('backgroundColor')or generated(fmt['backgroundColor']))and (not style or generated(style.get('rgbColor'))):
+        actual_style=None
+        if observed is not None:
+            actual_format=observed.get('userEnteredFormat',{})
+            p.require(color_equal(actual_format.get('backgroundColor'),color))
+            color=deepcopy(actual_format['backgroundColor']);actual_style=actual_format.get('backgroundColorStyle')
+            if actual_style is not None:p.require(set(actual_style)=={'rgbColor'}and actual_style['rgbColor']==color)
         result.setdefault('userEnteredFormat',{})['backgroundColor']=color
-        if style:result['userEnteredFormat']['backgroundColorStyle']=dict(rgbColor=color)
+        if style or actual_style:result['userEnteredFormat']['backgroundColorStyle']=dict(rgbColor=color)
     rule=lambda values:dict(condition=dict(type='ONE_OF_LIST',values=[dict(userEnteredValue=v)for v in values]),strict=True,showCustomUi=True)
     categories=[c if type(c)is list else c.split('｜')for c in entry['categories']]
     validation=None
@@ -33,9 +40,12 @@ def decoration(entry,key,original):
     elif offset==6:validation=rule(['指定なし',*[f'商品{n}'for n in range(1,layout.MAX_ITEMS+1)]])
     elif offset==7:validation=rule(['採用','除外'])
     prior=original.get('dataValidation');old_target=rule(['指定なし',*[f'商品{n}'for n in range(1,layout.PRIOR_ITEMS+1)]])
-    if key!=8 and prior and not(offset==6 and prior==old_target):validation=prior
+    authored=True
+    if key!=8 and prior and not(offset==6 and owned_validation(prior)==old_target):validation=prior;authored=False
     if validation is None:result.pop('dataValidation',None)
-    else:result['dataValidation']=deepcopy(validation)
+    else:
+        if authored:validation=validation_postimage(prior,validation,(observed or{}).get('dataValidation'))
+        result['dataValidation']=deepcopy(validation)
     return result
 
 
@@ -78,7 +88,7 @@ def check(before,plans,after,before_catalog,before_requests,catalog,requests):
                     value=columns_values[col][row]
                     if value!=''or expected.get('userEnteredValue'):expected['userEnteredValue']=literal(value)
                     logical_key={'purpose':98,'date':99,'merchant':100,'amount':101}.get(key,key)
-                    expected=decoration(entry,logical_key,expected)
+                    expected=decoration(entry,logical_key,expected,observed=actual)
             p.require(actual==expected)
     metadata=deepcopy(before['sheet_metadata']);cases=[]
     latest={entry['case_id']:entry for row in catalog[1:]for entry in [json.loads(row[4])]}
