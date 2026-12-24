@@ -97,3 +97,14 @@ retained-input models are development evidence. They are not live Google
 acceptance, actual bookkeeping, or iPhone device acceptance. The owner must
 independently reconcile the deployed migration and then execute ordinary receipt
 dry-run, duplicate/amount/item checks and real ledger readback.
+
+## Child result channel
+
+The source child returns exactly one result object on stdout. Checkpoint and
+controls-verified progress events go to stderr, so a completed bounded window
+cannot make the parent reject its result as `source_result_invalid`. The parent
+keeps its strict whole-output parser; it does not pick an apparently successful
+last line from mixed output. Progress records still carry no source text or
+financial authority. A failed run is reconciled from its retained intents and
+independent readback before any new window; changing this channel never permits
+replaying a previous request.
