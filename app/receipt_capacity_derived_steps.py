@@ -6,7 +6,7 @@ independent writable-grid readback before the next delta can be prepared.
 """
 from copy import deepcopy
 from hashlib import sha256
-import json,re,time
+import json,re,sys,time
 from . import receipt_review_capacity_cutover as c,receipt_capacity_completion as old
 from .receipt_review_capacity_restore import source_digest,source_equal,snapshot_digest,archive_plan
 from .page_receipt_model import digest
@@ -490,7 +490,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         record=guard_record(native.value[c.HISTORY][key],complete=False)
         c.require(not record['steps']or record['steps'][-1]['phase']=='verified')
         print(json.dumps(dict(event='receipt_capacity_checkpoint',verified_steps=len(record['steps']),
-            migration_complete=False,financial_writes=0)),flush=True)
+            migration_complete=False,financial_writes=0)),file=sys.stderr,flush=True)
         return counts
     for admitted in range(LIMIT):
         if admitted>=MAX_NEW_STEPS or time.monotonic()-started>=MAX_RUN_SECONDS:return checkpoint()
@@ -519,7 +519,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         guard_record(native.value[c.HISTORY][key],complete=False)
         c.require(status(False,True) and verify(plan,False,True)==proof and observe()==unrelated);guard()
         print(json.dumps(dict(event='receipt_capacity_controls_verified',generated_controls_complete=True,
-            migration_complete=False,receiver_stopped=True,financial_writes=0)),flush=True)
+            migration_complete=False,receiver_stopped=True,financial_writes=0)),file=sys.stderr,flush=True)
     else:
         finish(native,key,proof,rpc=rpc,status=status,verify=verify,plan=plan,observe=observe,unrelated=unrelated,guard=guard)
     return counts
