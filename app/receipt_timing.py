@@ -15,7 +15,7 @@ STAGES={'preparation','execution','drive_read','pdf_decode','pdf_render','local_
 PHASES={'preparation','execution','synthetic'}
 LEVELS={'run','source','page','unit'}
 REASONS={'none','time_start','finish_reserve','sheet_attempts','gemini_attempts',
-         'circuit_open','page_limit','unit_limit','preparation_incomplete','admission_blocked'}
+         'circuit_open','page_limit','unit_limit','preparation_incomplete','admission_blocked','cached_analysis_priority'}
 FIELDS=('phase','stage','level','entity','source','page','unit','event_type','outcome','reason','elapsed_ms','exclusive_ms',
         'budget_kind','since_start_ms','start_limit_ms','reserve_ms','sheet_attempts','gemini_attempts',
         'time_start_blocked','finish_reserve_blocked','sheet_attempts_blocked')
