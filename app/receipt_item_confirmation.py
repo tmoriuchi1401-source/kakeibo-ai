@@ -25,7 +25,13 @@ def annotated(record, readings, categories, *, adjustment_targets=None):
         same_shape=all(shape(s.name,s.quantity,s.amount)==
             shape(original['name'],original['quantity'],original['amount']) for s in samples)
         pairs={(s.major_category,s.minor_category) for s in samples}
-        stable=mapped and len(pairs)==1 and next(iter(pairs)) in set(categories) and all(s.confidence>=.8 for s in samples)
+        # Quantity is separate evidence. Its absence/disagreement does not
+        # invalidate an independently matching product label, line amount and
+        # category. Retain mapped/same_shape and the structural gate verbatim;
+        # category prefill grants no quantity, confirmation or posting proof.
+        category_mapped=all(shape(s.name,None,s.amount)==
+            shape(original['name'],None,original['amount']) for s in samples)
+        stable=category_mapped and len(pairs)==1 and next(iter(pairs)) in set(categories) and all(s.confidence>=.8 for s in samples)
         # Only the two narrow reread gates may coexist with local prefill.
         # Voucher classification is a posting gate, not a reason to erase a
         # separately corroborated product category. The gate itself remains.
