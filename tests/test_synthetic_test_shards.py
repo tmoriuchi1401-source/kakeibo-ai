@@ -20,6 +20,17 @@ def test_real_pytest_inventory_is_complete_disjoint_and_deterministic():
     assert max(map(len,groups))-min(map(len,groups))<=1
 
 
+def test_large_inventory_does_not_queue_twenty_seven_files_behind_one_slow_batch():
+    files=[f'tests/test_{i:04}.py'for i in range(429)]
+    groups=runner.partition(files)
+    # The cancelled general CI had a final 26-file batch after the other
+    # fifteen children had finished. Bound queued work without removing tests,
+    # changing the privacy selection or adding hosted workers.
+    assert max(map(len,groups))<=7
+    assert sorted(file for group in groups for file in group)==files
+    assert runner.WORKERS==2
+
+
 @pytest.mark.parametrize('codes',[(0,0,0),(1,0,0),(0,1,0),(0,0,2),(0,5,0),(5,5,5)])
 def test_all_batches_keep_selection_failures_and_private_temp_isolation(monkeypatch,codes):
     calls=[]
@@ -51,7 +62,7 @@ def test_available_core_takes_next_batch_before_slow_batch_finishes(monkeypatch)
         def wait(self):return 0
     monkeypatch.setattr(runner.subprocess,'Popen',Child)
     monkeypatch.setattr(runner.time,'sleep',lambda _:None)
-    assert runner.run(runner.GENERAL,[f'tests/test_{i:02}.py'for i in range(40)])==0
+    assert runner.run(runner.GENERAL,[f'tests/test_{i:02}.py'for i in range(80)])==0
     assert len(calls)==runner.BATCHES and peak==runner.WORKERS==2
     assert queued_before_slow_finish and not active
 
