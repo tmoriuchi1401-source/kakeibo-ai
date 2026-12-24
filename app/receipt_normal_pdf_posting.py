@@ -19,15 +19,27 @@ def require(value):
     if not value:raise StateError('receipt_normal_pdf_unknown_no_retry')
 
 
-def normal_context(runtime):
+def normal_context(runtime,*,financial=True):
+    """Planning retains the hosted owner/STOP fences without money rights.
+
+    Every effect caller keeps the default financial requirement. A readonly
+    runtime must have both native and owner apply disabled; this does not
+    create a permit, claim a request or enable the receiver.
+    """
     from .receipt_purpose_owner import NativePurposeServices
-    from .receipt_hosted_writer import NativeReceiptWriter,ProductionReceiptAuthority
+    from .receipt_hosted_writer import NativeReceiptWriter,ProductionReceiptAuthority,ReviewOnlyReceiptAuthority
     from .receipt_hosted_review import OwnerReviewPort
+    require(type(financial)is bool)
     state=runtime.owner.store.value['receipt_hosted_v1']
-    require(runtime.native_apply is True and runtime.owner.financial_apply is True
+    write_mode=(runtime.native_apply is True and runtime.owner.financial_apply is True
+        and state['financial_write_enabled']is True)
+    read_mode=(financial is False and runtime.native_apply is False and runtime.owner.financial_apply is False
+        and state['financial_write_enabled']is False)
+    require((write_mode or read_mode)
         and runtime.legacy_migration is False and state['enabled'] is True and state['stopped'] is False
-        and state['financial_write_enabled'] is True and 'review_only_plan' not in state
-        and type(runtime.writer) is NativeReceiptWriter and type(runtime.writer.authority) is ProductionReceiptAuthority
+        and type(state['financial_write_enabled'])is bool and 'review_only_plan' not in state
+        and type(runtime.writer) is NativeReceiptWriter and (type(runtime.writer.authority) is ProductionReceiptAuthority
+            or read_mode and type(runtime.writer.authority)is ReviewOnlyReceiptAuthority)
         and type(runtime.review) is OwnerReviewPort and type(runtime.purpose_services) is NativePurposeServices
         and runtime.writer.db.sid==runtime.owner.store.spreadsheet_id)
     runtime.writer.authority.check()

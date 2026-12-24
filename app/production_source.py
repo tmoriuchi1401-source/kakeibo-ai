@@ -65,6 +65,10 @@ def source_error_code(error):
 @session('execution')
 def receipts(settings, *, apply: bool) -> dict:
     from .receipt_execution_diagnostics import mark,failure as receipt_failure
+    from .receipt_normal_plan_only import configuration as candidate_plans
+    if candidate_plans(dict(os.environ))is not None:
+        from .drive_run_state import StateError
+        raise StateError('receipt_normal_plan_hosted_entry_required')
     mark('context')
     settings.validate(need_drive=True, need_sheet=True)
     owner=json.loads(os.environ.get('GOOGLE_RECEIPT_OWNER_TOKEN_JSON') or 'null')

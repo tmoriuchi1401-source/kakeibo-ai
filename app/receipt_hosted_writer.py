@@ -108,9 +108,13 @@ class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
             elif source is not None and source['mode']=='restore':source_execution(self.env)
             else:
                 from .receipt_pdf_posting import configuration,execution_request
-                preview=configuration(self.env)
-                if preview is None:raise StateError('receipt_review_metadata_authority_required')
-                execution_request(self.env,preview,apply=False)
+                from .receipt_normal_plan_only import configuration as normal_plan,execution_request as normal_execution
+                normal=normal_plan(self.env)
+                if normal is not None:normal_execution(self.env,normal)
+                else:
+                    preview=configuration(self.env)
+                    if preview is None:raise StateError('receipt_review_metadata_authority_required')
+                    execution_request(self.env,preview,apply=False)
         if self.env.get('RECEIPT_PARENT_ATTEMPT'):
             raise StateError('receipt_review_metadata_authority_required')
         expected=self.env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256','')

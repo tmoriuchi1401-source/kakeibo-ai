@@ -188,6 +188,38 @@ def test_dryrun_checks_all_native_lines_without_changing_input_or_ledger(monkeyp
     assert not db.writes
 
 
+def test_readonly_runtime_can_plan_without_enabling_financial_writes(monkeypatch):
+    runtime,bridge,entry,service,db,accounting,ai,parent,runner=execution_rig(monkeypatch)
+    runtime.native_apply=runtime.owner.financial_apply=False
+    value=deepcopy(runtime.owner.store.value)
+    value['receipt_hosted_v1']['financial_write_enabled']=False
+    runtime.owner.store.save(value)
+    before=deepcopy((runtime.owner.store.value,bridge.state,service.store.load(),db.data,parent.value))
+    result=candidate.complete(runtime,runner,entry['request_id'],apply=False)
+    assert result['status']=='ready_to_write' and result['financial_write_count']==0
+    assert result['plan']['item_count']==4 and result['plan']['total']==400
+    assert result['posting_authority'] is False and result['mode']=='read_only_plan'
+    with pytest.raises(StateError):candidate.complete(runtime,runner,entry['request_id'],apply=True)
+    assert (runtime.owner.store.value,bridge.state,service.store.load(),db.data,parent.value)==before
+    assert not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+
+
+@pytest.mark.parametrize('fault',['STOP','disabled','financial_mode_mismatch'])
+def test_readonly_planning_preserves_stop_and_runtime_mode_fences(monkeypatch,fault):
+    runtime,bridge,entry,service,db,accounting,ai,parent,runner=execution_rig(monkeypatch)
+    runtime.native_apply=runtime.owner.financial_apply=False
+    value=deepcopy(runtime.owner.store.value)
+    state=value['receipt_hosted_v1'];state['financial_write_enabled']=False
+    if fault=='STOP':state['stopped']=True
+    elif fault=='disabled':state['enabled']=False
+    else:state['financial_write_enabled']=True
+    runtime.owner.store.save(value)
+    before=deepcopy((runtime.owner.store.value,bridge.state,service.store.load(),db.data,parent.value))
+    with pytest.raises(StateError):candidate.complete(runtime,runner,entry['request_id'],apply=False)
+    assert (runtime.owner.store.value,bridge.state,service.store.load(),db.data,parent.value)==before
+    assert not db.writes and accounting.calls==ai.analyze_receipt.call_count==0
+
+
 def test_exhausted_budget_after_readonly_preparation_defers_before_any_claim(monkeypatch):
     runtime,bridge,entry,service,db,_,_,parent,runner=execution_rig(monkeypatch)
     before=deepcopy((runtime.owner.store.value,bridge.state,service.store.load(),db.data,parent.value))

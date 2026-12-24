@@ -223,8 +223,8 @@ def _complete(runtime,runner,rid,*,apply=False,admit=None):
     from .receipt_plan.models import ReceiptResult
     from .receipt_confirmation import closed_intake_metadata
     from .receipt_inbox_confirmation import metadata_history
-    require(admit is None or callable(admit))
-    normal_context(runtime);state=runtime.owner.read();request=state['requests'][rid]
+    require(type(apply)is bool and (admit is None or callable(admit)))
+    normal_context(runtime,financial=apply);state=runtime.owner.read();request=state['requests'][rid]
     require(request['state']=='draft' and request['kind']=='pdf_accounting')
     entry=runtime.review.lookup_case(request['case_id'],rid);purposes.check_case(entry)
     require(request['entry_digest']==digest(entry))
@@ -253,10 +253,11 @@ def _complete(runtime,runner,rid,*,apply=False,admit=None):
         before_registry_digest=digest(registry),before_ledger_digest=digest(ledger),
         before_financial_digest=financial['financial_sha256'],before_financial_metadata_digest=financial['financial_metadata_sha256'])
     intent['context']=context
-    normal_context(runtime);service.observe(entry)
+    normal_context(runtime,financial=apply);service.observe(entry)
     require(runner.store.load()==registry and ledger_snapshot(runner.db)==ledger and runner.db.categories()==categories
         and observe_financial(runtime)==financial and runtime.owner.read()==state)
-    if not apply:return dict(status='ready_to_write',request_id=rid,plan=deepcopy(intent['native_plan']),financial_write_count=0)
+    if not apply:return dict(status='ready_to_write',request_id=rid,plan=deepcopy(intent['native_plan']),
+        mode='read_only_plan',posting_authority=False,financial_write_count=0)
     if admit is not None and admit() is not True:return dict(status='deferred',request_id=rid,financial_write_count=0)
     require(runner.unit_limit is None or runner.written<runner.unit_limit)
     def save():

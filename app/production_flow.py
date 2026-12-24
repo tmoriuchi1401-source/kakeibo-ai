@@ -120,6 +120,11 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     from .receipt_normal_cutover import selected_configuration as normal_configuration
     normal_preview=source=='receipts' and not apply and normal_configuration(env) is not None
     if source == 'receipts':
+        from .receipt_normal_plan_only import configuration as candidate_plans,preview_from_environment as preview_candidates
+        if candidate_plans(env)is not None:
+            if apply:raise StateError('receipt_normal_plan_only_changed')
+            from .receipt_manual_posting import scoped_environment
+            return preview_candidates(scoped_environment(env))
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
         from .receipt_pdf_posting import configuration as pdf_posting, preview_from_environment as preview_pdf
         if pdf_posting(env) is not None:
@@ -527,6 +532,11 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
 
 
 def validate_scope(args) -> None:
+    from .receipt_normal_plan_only import configuration as candidate_plans
+    if candidate_plans(os.environ)is not None and (args.scope!='drive_receipts' or getattr(args,'mode','')!='preview'
+            or args.bank_apply or args.amazon_target or getattr(args,'projection_bootstrap',False)
+            or getattr(args,'receipt_store','') or getattr(args,'receipt_manifest','')):
+        raise StateError('receipt_normal_plan_only_changed')
     if args.scope in {'all', 'receipts', 'drive_receipts'}:
         from .receipt_manual_posting import configuration as manual_posting
         if manual_posting(os.environ) is not None and args.scope != 'drive_receipts':
