@@ -86,6 +86,12 @@ def test_name_difference_is_not_arbitrarily_declared_semantically_equivalent():
     assert name_key('ABC 500ml')!=name_key('ABC 500mg')
     assert name_key('①')!=name_key('1')
 
+
+@pytest.mark.parametrize('separator',[' ','   ','\t','\n  '])
+def test_numeric_components_are_not_joined_by_presentation_normalization(separator):
+    assert name_key('商品１２'+separator+'３g')!=name_key('商品123g')
+    assert name_key('商品１２'+separator+'３g')==name_key('商品12 3g')
+
 def test_independent_total_without_line_evidence_is_not_final():
     out=assess(receipt(),[],CATEGORIES,SAFE)
     assert out['risk']=='medium' and out['unallocated_amount']==1000

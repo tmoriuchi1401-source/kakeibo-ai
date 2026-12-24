@@ -7,6 +7,7 @@ Existing native source/duplicate checks must supply Context; UI values cannot.
 from dataclasses import dataclass
 from datetime import date
 import math
+import re
 
 from .receipt_item_corroboration import display_name
 
@@ -29,7 +30,11 @@ class Context:
 
 def name_key(name):
     """Width, case and spacing only; retain sizes, counts and product symbols."""
-    return ''.join(display_name(name).split()).casefold()
+    text=display_name(name).casefold()
+    def spacing(match):
+        return ' ' if (match.start()>0 and match.end()<len(text)
+            and text[match.start()-1].isdigit() and text[match.end()].isdigit()) else ''
+    return re.sub(r'\s+',spacing,text)
 
 
 def retained_category_proposals(record, categories):
