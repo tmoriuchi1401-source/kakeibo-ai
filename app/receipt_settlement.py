@@ -50,6 +50,17 @@ def _price_discount(text):
     return int(re.sub('[−▲△]','-',match[1]).replace(',','')) if match else None
 
 
+def _single_total_line(text):
+    """One complete printed monetary total, excluding counts and partial labels."""
+    lines=_text(text).splitlines()
+    candidates=[(index,line)for index,line in enumerate(lines)
+                if re.match(r'^\s*合計(?:\s|¥|[:：]|[0-9]|$)',line)]
+    if len(candidates)!=1:return None
+    index,line=candidates[0]
+    match=re.fullmatch(r'\s*合計\s*¥?\s*([0-9][0-9,]*)\s*円?\s*',line)
+    return (index,int(match[1].replace(',','')))if match else None
+
+
 def voucher_kind(text):
     normalized = _text(text)
     # A future-action advertisement is not a redeemed monetary instrument.
@@ -125,6 +136,9 @@ def printed_facts(text, *, voucher_decision=None):
     net = _amount(text, r'本体合計(?:\s*\([^\n]*\))?\s*|小計(?:\s*\d+点)?\s*')
     gross = _amount(text, r'税込金額合計\s*|総合計\s*')
     payable = _amount(text, r'合計\s*')
+    if gross is None and voucher_decision is None and not any(re.match(r'^\s*(?:税込金額合計|総合計)',line)for line in normalized.splitlines()):
+        plain=_single_total_line(text)
+        if plain is not None and payable==plain[1]:gross=plain[1]
     if payable is None:
         payable = gross
     if not all(type(x) is int and x > 0 for x in (net, gross, payable)):
@@ -229,6 +243,40 @@ def add_printed_tax_input(result, note, categories):
     return add_external_tax(result, facts, categories), value
 
 
+def _printed_tax_category_pair(receipts,facts,categories):
+    """Derive external tax's category only from a complete corroborated pair.
+
+    Printed amounts were independently checked by add_external_tax. Never
+    propagate a guessed category, change an amount, or replace raw input.
+    """
+    from .receipt_item_corroboration import shape
+    if len(receipts)!=2 or any(r.transaction_kind!='purchase'for r in receipts):return receipts
+    first,second=receipts
+    shapes=lambda r:[shape(i.name,i.quantity,i.amount)for i in r.items]
+    if shapes(first)!=shapes(second):return receipts
+    positives=[];taxes=[]
+    label=r'(?:(?:8|10)%\s*)?(?:外税|消費税|税額)(?:\s*(?:(?:8|10)%|\((?:8|10)%\)))?'
+    for receipt in receipts:
+        tax=[i for i in receipt.items if re.search(r'外税|消費税|税額',i.name)]
+        goods=[i for i in receipt.items if i.amount>=0 and i not in tax]
+        if (len(tax)!=1 or not goods or tax[0].amount!=facts.tax
+                or not re.fullmatch(label,_text(tax[0].name).strip())
+                or any(i.confidence<.8 for i in [*goods,*tax])):return receipts
+        positives.extend(goods);taxes.append(tax[0])
+    pairs={(i.major_category,i.minor_category)for i in positives}
+    if len(pairs)!=1 or not pairs<=set(categories):return receipts
+    major,minor=next(iter(pairs));marker='原本税カテゴリ根拠:'+facts.evidence_digest
+    if any(len('; '.join(filter(None,[i.note,marker])))>300 for i in taxes
+           if (i.major_category,i.minor_category)!=(major,minor)):return receipts
+    result=deepcopy(receipts)
+    for receipt in result:
+        tax=next(i for i in receipt.items if re.search(r'外税|消費税|税額',i.name))
+        if (tax.major_category,tax.minor_category)!=(major,minor):
+            tax.major_category,tax.minor_category=major,minor
+            tax.note='; '.join(filter(None,[tax.note,marker]))
+    return result
+
+
 def normalize_readings(readings, texts, categories):
     """Validate printed tax independently in both single-unit readings.
 
@@ -248,6 +296,7 @@ def normalize_readings(readings, texts, categories):
         # subtotal-only path. No-discount receipts also have positioned facts.
         facts,discounts=positioned_facts(text)
         normalized = [add_external_tax(r[0].receipt, facts, categories,printed_discounts=discounts) for r in (a, b)]
+        normalized = _printed_tax_category_pair(normalized,facts,categories)
     except StateError:
         return readings
     result = deepcopy(readings)
