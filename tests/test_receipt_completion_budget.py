@@ -28,13 +28,14 @@ def test_hard_timeout_forwards_only_strict_numeric_timing(monkeypatch,capsys,sou
     monkeypatch.setattr(flow,'monotonic',lambda:0)
     monkeypatch.setattr('app.receipt_work_window.monotonic',lambda:0)
     lines=[];observer=timing.Observer('execution',emit=lines.append)
-    observer.record('execution',elapsed_ms=123,exclusive_ms=123)
-    payload='PRIVATE-OWNER@example.invalid SECRET INPUT\n'+lines[0]+'\n'+lines[0]+' private_field=SECRET\n'
+    observer.record('capacity_plan',elapsed_ms=123,exclusive_ms=123)
+    observer.record('capacity_recheck',event_type='start',outcome='started')
+    payload='PRIVATE-OWNER@example.invalid SECRET INPUT\n'+'\n'.join(lines)+'\n'+lines[1]+' private_field=SECRET\n'
     def fail(*args,**kwargs):
         assert kwargs['timeout']==1800
         raise subprocess.TimeoutExpired(args[0],kwargs['timeout'],output='PRIVATE-STDOUT',stderr=payload.encode()if binary else payload)
     monkeypatch.setattr(flow.subprocess,'run',fail)
     with pytest.raises(StateError,match='source_command_timed_out'):flow.invoke(source,apply=False,env={START_ENV:'0'})
     captured=capsys.readouterr()
-    assert captured.out=='' and captured.err.strip()==lines[0]
+    assert captured.out=='' and captured.err.splitlines()==lines
     assert 'PRIVATE'not in captured.err and 'SECRET'not in captured.err

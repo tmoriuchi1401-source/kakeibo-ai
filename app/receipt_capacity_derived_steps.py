@@ -10,6 +10,7 @@ import json,re,sys,time
 from . import receipt_review_capacity_cutover as c,receipt_capacity_completion as old
 from .receipt_review_capacity_restore import source_digest,source_equal,snapshot_digest,archive_plan
 from .page_receipt_model import digest
+from .receipt_timing import timed
 from .receipt_generated_validation import MASK as VALIDATION_MASK,patch as validation_patch,owned as owned_validation,postimage as validation_postimage
 
 SCHEMA='receipt-capacity-derived-steps-v1'
@@ -503,6 +504,25 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
             migration_complete=False,financial_writes=0)),file=sys.stderr,flush=True)
         return counts
     def rpc(action):return port.cutover_columns('capacity_'+action,key,native.transport.binding.file_id,sha256(native.payload).hexdigest())
+
+    @timed('capacity_plan',report_start=True)
+    def plan_delta():
+        return rpc('plan_derived_step')
+
+    @timed('capacity_recheck',report_start=True)
+    def check_protected_state():
+        c.require(status(False,True) and observe()==unrelated);guard()
+
+    @timed('capacity_apply',report_start=True)
+    def apply_delta(proposal):
+        c.require(rpc('apply_derived_step')==dict(record_digest=key,delta_digest=proposal['digest'],financial_write_count=0))
+
+    @timed('capacity_readback',report_start=True)
+    def readback_delta(proposal,before):
+        after,after_catalog,after_requests=capture()
+        c.require(after_catalog==catalog and after_requests==requests and observe()==unrelated and status(False,True));guard()
+        return after,verify_delta(plan,before,after,proposal)
+
     if resuming and phase!='started':
         finish(native,key,native.value[c.HISTORY][key]['readback'],rpc=rpc,status=status,verify=verify,plan=plan,observe=observe,unrelated=unrelated,guard=guard)
         return counts
@@ -522,7 +542,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         record=guard_record(native.value[c.HISTORY][key],complete=False)
         c.require(not record['steps'] or record['steps'][-1]['phase']=='verified')
         c.require(status(False,True) and observe()==unrelated);guard()
-        proposal=check_proposal(rpc('plan_derived_step'),plan)
+        proposal=check_proposal(plan_delta(),plan)
         # A scope pinned to the canonical done response permits only the final
         # independent readback. Any different result consumes the binding and
         # stops before a new delta intent or apply.
@@ -531,7 +551,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
             c.require(proposal['kind']=='done' or time.monotonic()-started<MAX_RUN_SECONDS)
             # The planner can hold the Script lock for minutes. Recheck protected
             # observations before recording any apply intent or completion.
-            c.require(status(False,True) and observe()==unrelated);guard()
+            check_protected_state()
         if proposal['kind']=='done':break
         if time.monotonic()-started>=MAX_RUN_SECONDS:
             c.require(next_delta is None)
@@ -541,10 +561,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         next_record['steps'].append(dict(phase='started',before_source_digest=record['current_source_digest'],
             proposal=pack_proposal(proposal,values),after_source_digest='',preimage=capture_preimage(plan,image,proposal,values)))
         c.save(native,whole);guard()
-        c.require(rpc('apply_derived_step')==dict(record_digest=key,delta_digest=proposal['digest'],financial_write_count=0))
-        after,after_catalog,after_requests=capture()
-        c.require(after_catalog==catalog and after_requests==requests and observe()==unrelated and status(False,True));guard()
-        after_digest=verify_delta(plan,image,after,proposal)
+        apply_delta(proposal)
+        after,after_digest=readback_delta(proposal,image)
         whole=deepcopy(native.value);record=whole[c.HISTORY][key]['derived_steps'];record['steps'][-1].update(phase='verified',after_source_digest=after_digest)
         record['current_source_digest']=after_digest;c.save(native,whole);guard();image=after
         if next_delta is not None:

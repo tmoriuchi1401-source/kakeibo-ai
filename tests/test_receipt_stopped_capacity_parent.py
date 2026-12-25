@@ -46,8 +46,9 @@ def bind(env,native,config,approval,parent,*,next_delta=None,reconcile_delta=Non
 
 @pytest.mark.parametrize('fault',[None,'cells','digest','plan_lost','apply_lost','premature_completion',
     'registry_drift','stop_drift','plan_budget','recheck_budget'])
-def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypatch,fault):
+def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypatch,capsys,fault):
     from app.production_ledger import ProductionLedger
+    from app import receipt_timing as timing
     from test_receipt_reimport_production import MemoryTransport
     native,config,approval,args,calls,port,observer,_,db,old_parent,ai=retained_fixture()
     with pytest.MonkeyPatch.context() as seed:
@@ -102,14 +103,30 @@ def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypa
 
         options['observe']=slow_observation
 
+    @timing.session('synthetic')
+    def observed(*,apply):
+        return s.run(native,config,approval,**dict(options,apply=apply))
+
+    def stages():
+        return [(row['stage'],row['outcome']) for row in timing.records(capsys.readouterr().err)
+                if row['stage'] in timing.CAPACITY_STAGES]
+
     before=native.payload
-    assert s.run(native,config,approval,**dict(options,apply=False))['written']==0
+    assert observed(apply=False)['written']==0
+    assert stages()==[]
     assert calls==[] and native.payload==before
     if fault is None:
-        assert s.run(native,config,approval,**options)['written']==0
+        assert observed(apply=True)['written']==0
     else:
         with pytest.raises(StateError):
-            s.run(native,config,approval,**options)
+            observed(apply=True)
+    expected=dict(plan='raised' if fault=='plan_lost' else 'returned')
+    if fault in (None,'apply_lost','registry_drift','stop_drift','recheck_budget'):
+        expected['recheck']='raised' if fault in ('registry_drift','stop_drift') else 'returned'
+    if fault in (None,'apply_lost'):
+        expected['apply']='raised' if fault=='apply_lost' else 'returned'
+    if fault is None:expected['readback']='returned'
+    assert stages()==[(f'capacity_{stage}',outcome) for stage,finish in expected.items() for outcome in ('started',finish)]
     sent=['capacity_plan_derived_step']
     if fault in (None,'apply_lost'):
         sent.append('capacity_apply_derived_step')
