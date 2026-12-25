@@ -152,16 +152,23 @@ def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=Fals
     return values,args
 
 
-@pytest.mark.parametrize('financial_drift',[False,True])
-def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_plan(monkeypatch,capsys,financial_drift):
+@pytest.mark.parametrize('outcome',['financial-drift','complete','before-append',1,2,3])
+def test_targeted_validation_preview_and_writer_keep_same_uuid_and_1096_plan(monkeypatch,capsys,outcome):
     from app import receipt_pending_only as only
-    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    from app.pdf_intake_registry import RegistryStore
+    from app.pdf_intake_runner import exact_readback
+    from app.receipt_hosted_writer import ProductionReceiptAuthority, ReviewOnlyReceiptAuthority
+    from app.receipt_reimport_production import ReimportStore
+    from unittest.mock import Mock
     from test_receipt_pending_only import env
     from test_receipt_pdf_review import pdf_rig
 
     monkeypatch.setattr('test_receipt_pdf_review.pdf_rig',
                         lambda kind, **_: pdf_rig(kind, amounts=(469, 546)))
     monkeypatch.setattr(ReviewOnlyReceiptAuthority, '_execution_boundary', lambda _: None)
+    monkeypatch.setattr('socket.socket.connect',Mock(side_effect=AssertionError('offline PDF posting fixture')))
+    writer_env={}
+
     def edits(entry):
         cells = json.loads(entry['native_snapshot_json'])['items_view']['cells']
         items = {i: cells[i*9:i*9+9] for i in range(2)}
@@ -170,6 +177,7 @@ def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_pla
         return dict(amount=1096, memo='原本の外税：税抜1015円／税率8%／税額81円／税込1096円'), items
 
     def validate_registration(runtime, entry, parent):
+        writer_env.update(runtime.writer.authority.env)
         parent.complete('receipts', dict(written=0), 0)
         rid = entry['request_id']
         store = runtime.owner.store
@@ -189,7 +197,7 @@ def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_pla
         RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest())
     before = deepcopy((runtime.owner.store.payload, bridge.state, service.store.load(), db.data, parent.payload))
     options = dict(args, authority=ReviewOnlyReceiptAuthority(request, parent), apply=False)
-    if financial_drift:
+    if outcome=='financial-drift':
         inspected = False
         inspect = runtime.review.post_validated
         observe = options['observe_financial']
@@ -225,6 +233,72 @@ def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_pla
     assert (runtime.owner.store.payload, bridge.state, service.store.load(), db.data, parent.payload) == before
     assert bridge.calls.count('claim') == bridge.calls.count('finish') == 1
     assert accounting.calls == ai.analyze_receipt.call_count == len(db.writes) == 0
+    if outcome=='financial-drift':
+        return
+
+    # Preview and the later, separately scoped write use the same frozen entry and effect.
+    attempt='e'*32
+    parent.begin('receipts',attempt)
+    apply_env=dict(writer_env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
+                   GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
+                   MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply',RECEIPT_PARENT_ATTEMPT=attempt,
+                   GOOGLE_RECEIPT_OWNER_TOKEN_JSON=request['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])
+    apply_env.pop('RECEIPT_REVIEW_ONLY_PARENT_SHA256',None)
+    write=dict(args,authority=ProductionReceiptAuthority(apply_env,parent),apply=True)
+    rid=entry['request_id']
+    key,uid=bundle['page_key'],bundle['unit_id']
+
+    def hosted_readback():
+        store=runtime.owner.store
+        return ReimportStore(store.transport,store.expected_digest,store.spreadsheet_id).value['receipt_hosted_v1']
+
+    def registry_readback():
+        return RegistryStore(service.store.io,service.store.anchor).load()
+
+    if outcome=='complete':
+        assert posting.post(runtime,scope,**write)['written']==1
+        request_record=hosted_readback()['requests'][rid]
+        assert request_record['posting']['phase']=='complete' and request_record['posting']['readback']['exact_readback'] is True
+        assert request_record['posting']['result']['financial_write_count']==5
+        assert request_record['result']==scope['request']['result']
+        assert bridge.read(rid)['row'][7]=='記帳済み'
+        delivered_ops=3
+    else:
+        if outcome=='before-append':
+            monkeypatch.setattr(db,'append_raw',Mock(side_effect=TimeoutError('synthetic before delivery')))
+            delivered_ops=0
+        else:
+            db.fail_after=outcome
+            delivered_ops=outcome
+        with pytest.raises(StateError):
+            posting.post(runtime,scope,**write)
+        with pytest.raises(StateError,match='receipt_hosted_unknown_no_retry'):
+            runtime.owner.read()
+        request_record=hosted_readback()['requests'][rid]
+        assert request_record['posting']['phase']=='writer_started' and 'readback' not in request_record['posting']
+        assert request_record['result']==scope['request']['result']
+        page=registry_readback()['pages'][key]
+        unit=page['units'][uid]
+        assert unit['intent']['status']=='claimed' and unit['intent']['request_id']==rid and unit['readback'] is None
+        assert bridge.read(rid)['row'][7]=='記帳照合中'
+        with pytest.raises(StateError,match='registered_reconciliation_required'):
+            args['runner'].recover(key,uid,page,apply=True)
+
+    expected=bundle['native_plan']
+    check=exact_readback(db,expected,bundle['before_ledger_digest'])
+    assert check==({0:'not_written',3:'complete'}.get(delivered_ops,'partial_or_unknown'))
+    assert db.writes==[(op['table'],op['rows']) for op in expected['operations'][:delivered_ops]]
+    if delivered_ops==3:
+        posting.verify_financial(bundle,financial(db,accounting))
+    assert not hosted_readback()['financial_write_enabled']
+    assert parent.value['sources']['receipts']['phase']=='pending'
+    stopped=deepcopy((runtime.owner.store.payload,bridge.state,service.store.load(),db.data,db.writes,parent.payload))
+    with pytest.raises(StateError):
+        posting.post(runtime,scope,**write)
+    assert (runtime.owner.store.payload,bridge.state,service.store.load(),db.data,db.writes,parent.payload)==stopped
+    if outcome=='before-append':db.append_raw.assert_called_once()
+    assert bridge.calls.count('claim')==bridge.calls.count('finish')==1
+    assert accounting.calls==ai.analyze_receipt.call_count==0
 
 
 @pytest.mark.parametrize('issue',['reread_item_structure_changed','replay_item_structure_changed'])
