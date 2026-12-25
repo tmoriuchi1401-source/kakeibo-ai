@@ -28,12 +28,14 @@ def fixture(monkeypatch,mode='preview'):
     return native,config,env,db,parent,ai,approval,packet
 
 
-def bind(env,native,config,approval,parent,*,next_delta=None):
+def bind(env,native,config,approval,parent,*,next_delta=None,reconcile_delta=None):
     packet=dict(schema=p.SCHEMA,approval_reference='Synthetic STOP maintenance on exact immutable parent',
         parent_exact_b64=base64.b64encode(parent.payload).decode(),parent_sha256=sha256(parent.payload).hexdigest(),
         **{k:approval[k]for k in ('before_native_sha256','record_digest','operation_digest')},financial_rebase=None)
     if next_delta is not None:
         packet['next_delta']=next_delta
+    if reconcile_delta is not None:
+        packet['reconcile_delta']=reconcile_delta
     packet['evidence_reference']=digest(packet)
     approval['approval_reference']=p.reference(packet)
     env.update(RECEIPT_REVIEW_ONLY_PARENT_SHA256=packet['parent_sha256'],GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({
@@ -117,6 +119,23 @@ def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypa
         with pytest.raises(StateError):
             s.run(native,config,approval,**dict(options,maintenance=packet))
         assert native.payload==after_bytes and calls==sent
+        packet=bind(env,native,config,approval,parent,reconcile_delta=dict(scope,effect='no_effect'))
+        with pytest.raises(StateError):
+            s.run(native,config,approval,**dict(options,maintenance=packet))
+        assert native.payload==after_bytes and calls==sent
+
+        packet=bind(env,native,config,approval,parent,reconcile_delta=dict(scope,effect='delivered'))
+        reconcile_options=dict(options,maintenance=packet)
+        assert s.run(native,config,approval,**dict(reconcile_options,apply=False))['written']==0
+        assert native.payload==after_bytes and calls==sent
+        assert s.run(native,config,approval,**reconcile_options)['written']==0
+        reconciled=s.guard_record(native.value[s.c.HISTORY][key],complete=False)
+        assert reconciled['steps'][:-1]==record['steps'][:-1]
+        assert reconciled['steps'][-1]['phase']=='verified'
+        assert reconciled['resumptions'][:-1]==record['resumptions']
+        assert reconciled['resumptions'][-1]['effect']=='delivered'
+        assert (parent.payload,db.rows,port.state['requests'],port.state['cases'])==snapshot
+        assert args['status'](False,True) and calls==sent
 
 
 @pytest.mark.parametrize('update,allowed', [
