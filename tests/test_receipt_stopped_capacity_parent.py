@@ -28,15 +28,113 @@ def fixture(monkeypatch,mode='preview'):
     return native,config,env,db,parent,ai,approval,packet
 
 
-def bind(env,native,config,approval,parent):
+def bind(env,native,config,approval,parent,*,next_delta=None):
     packet=dict(schema=p.SCHEMA,approval_reference='Synthetic STOP maintenance on exact immutable parent',
         parent_exact_b64=base64.b64encode(parent.payload).decode(),parent_sha256=sha256(parent.payload).hexdigest(),
         **{k:approval[k]for k in ('before_native_sha256','record_digest','operation_digest')},financial_rebase=None)
+    if next_delta is not None:
+        packet['next_delta']=next_delta
     packet['evidence_reference']=digest(packet)
     approval['approval_reference']=p.reference(packet)
     env.update(RECEIPT_REVIEW_ONLY_PARENT_SHA256=packet['parent_sha256'],GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({
         'review_column_cutover':config,s.STOP_RESUME_KEY:approval,p.KEY:packet}))
     return packet
+
+
+@pytest.mark.parametrize('fault',[None,'cells','digest','plan_lost','apply_lost'])
+def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypatch,fault):
+    from app.production_ledger import ProductionLedger
+    from test_receipt_reimport_production import MemoryTransport
+    native,config,approval,args,calls,port,observer,_,db,old_parent,ai=retained_fixture()
+    with pytest.MonkeyPatch.context() as seed:
+        seed.setattr(s,'MAX_NEW_STEPS',0)
+        s.run(native,config,approval,**args,keep_stopped=True)
+    parent=ProductionLedger(MemoryTransport(old_parent.payload),old_parent.binding)
+    parent.begin('receipts','e'*32);parent.fail('receipts')
+    env=fixture(monkeypatch,'apply')[2]
+    key=digest(config)
+    candidate=port.cutover_columns('capacity_plan_derived_step',key,native.transport.binding.file_id,sha256(native.payload).hexdigest())
+    calls.clear()
+    old=deepcopy(native.value[s.c.HISTORY][key])
+    snapshot=deepcopy((parent.payload,db.rows,port.state['requests'],port.state['cases']))
+    approval=resume_approval(native,config,observer)
+    scope={field:candidate[field] for field in ('digest','cells')}
+    if fault=='cells':
+        scope['cells']=(scope['cells']+1)%4097
+    elif fault=='digest':
+        scope['digest']='0'*64
+    elif fault=='plan_lost':
+        def lost(*unused):
+            calls.append('capacity_plan_derived_step')
+            raise StateError('synthetic_plan_lost')
+        monkeypatch.setattr(port,'cutover_columns',lost)
+    elif fault=='apply_lost':
+        port.flags['capacity_derived_step_lost_response']=True
+    packet=bind(env,native,config,approval,parent,next_delta=scope)
+    authority=p.StoppedCapacityReceiptAuthority(env,parent)
+    options=dict(args,guard=authority.check,keep_stopped=True,maintenance=packet)
+
+    before=native.payload
+    assert s.run(native,config,approval,**dict(options,apply=False))['written']==0
+    assert calls==[] and native.payload==before
+    if fault is None:
+        assert s.run(native,config,approval,**options)['written']==0
+    else:
+        with pytest.raises(StateError):
+            s.run(native,config,approval,**options)
+    sent=['capacity_plan_derived_step']
+    if fault in (None,'apply_lost'):
+        sent.append('capacity_apply_derived_step')
+    assert calls==sent
+    after=native.value[s.c.HISTORY][key]
+    record=s.guard_record(after,complete=False)
+    previous=old['derived_steps']
+    assert after['phase']=='started' and after['completion']==old['completion']
+    assert record['before_operation']==previous['before_operation']
+    assert record['resumptions'][:-1]==previous['resumptions']
+    assert record['resumptions'][-1]['approval']['approval_reference']==p.reference(packet)
+    assert record['steps'][:len(previous['steps'])]==previous['steps']
+    if fault in (None,'apply_lost'):
+        assert len(record['steps'])==len(previous['steps'])+1
+        step=record['steps'][-1]
+        assert step['phase']==('verified' if fault is None else 'started')
+        assert s.unpack_proposal(step['proposal'],record['values'])==candidate
+    else:
+        assert record['steps']==previous['steps']
+        assert record['current_source_digest']==previous['current_source_digest']
+    assert (parent.payload,db.rows,port.state['requests'],port.state['cases'])==snapshot
+    assert args['status'](False,True) and db.calls==ai.analyze_receipt.call_count==0
+
+    after_bytes=native.payload
+    with pytest.raises(StateError):
+        s.run(native,config,approval,**options)
+    assert native.payload==after_bytes and calls==sent
+    if fault=='apply_lost':
+        approval=resume_approval(native,config,observer)
+        packet=bind(env,native,config,approval,parent,next_delta=scope)
+        with pytest.raises(StateError):
+            s.run(native,config,approval,**dict(options,maintenance=packet))
+        assert native.payload==after_bytes and calls==sent
+
+
+def test_scope_is_validated_and_bound_to_the_approved_maintenance_evidence(monkeypatch):
+    _,_,env,_,_,_,_,packet=fixture(monkeypatch)
+    original=p.reference(packet)
+    packet['next_delta']=dict(digest='a'*64,cells=4095)
+    with pytest.raises(StateError):
+        p.checked(packet)
+    packet['evidence_reference']=digest({k:v for k,v in packet.items() if k!='evidence_reference'})
+    assert p.checked(packet)==packet and p.reference(packet)!=original
+    owner=json.loads(env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON'])
+    owner[p.KEY]=packet
+    env['GOOGLE_RECEIPT_OWNER_TOKEN_JSON']=json.dumps(owner)
+    with pytest.raises(StateError):
+        p.configuration(env)
+    for bad in (None,dict(digest='a'*64,cells=True),dict(digest='a'*64,cells=4097),dict(digest='z'*64,cells=4095)):
+        packet['next_delta']=bad
+        packet['evidence_reference']=digest({k:v for k,v in packet.items() if k!='evidence_reference'})
+        with pytest.raises(StateError):
+            p.checked(packet)
 
 
 def test_explicit_metadata_authority_preserves_pending_and_cannot_write_finance(monkeypatch):

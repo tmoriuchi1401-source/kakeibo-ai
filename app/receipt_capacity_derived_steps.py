@@ -433,6 +433,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     resuming=approval['schema']==RESUME_SCHEMA
     frozen=original['derived_steps']['before_operation']if resuming else original
     unrelated=observe()
+    next_delta=None
     if maintenance is None:no_effect.observation(native.value,key,interrupted(frozen,config),unrelated)
     else:
         from .receipt_stopped_capacity_parent import checked as maintenance_checked,validate_observation,reference
@@ -440,6 +441,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         c.require(keep_stopped and resuming and all(maintenance[k]==approval[k]for k in ('before_native_sha256','record_digest','operation_digest')))
         c.require(approval['approval_reference']==reference(maintenance))
         validate_observation(native.value,key,interrupted(frozen,config),unrelated,maintenance)
+        next_delta=maintenance.get('next_delta')
     image,catalog,requests=capture()
     if resuming:c.require(catalog==plan['catalog_rows']and requests==plan['request_rows']);partial=dict(partial_source_digest=source_digest(c.source_guard(image)))
     else:partial=partial_readback(plan,image,catalog,requests)
@@ -452,6 +454,9 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     reconciliation=None
     if resuming:
         record=guard_record(original,complete=False);last=record['steps'][-1]if record['steps']else None
+        if next_delta is not None:
+            c.require(phase=='started' and (last is None or last['phase']=='verified')
+                and len(record['resumptions'])<LIMIT and len(record['steps'])<LIMIT)
         from .receipt_stopped_capacity_parent import reference_proof
         c.require(maintenance is not None or not any(reference_proof(p['approval']['approval_reference'])is not None for p in record['resumptions']))
         if last and last['phase']=='started':reconciliation=reconcile_pending(plan,image,last,record.get('values',{}))
@@ -468,6 +473,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     if keep_stopped and phase=='verified':
         c.require(observe()==unrelated and status(False,True));guard()
         return counts
+    if next_delta is not None:
+        c.require(time.monotonic()-started<MAX_RUN_SECONDS)
     whole=deepcopy(native.value)
     if resuming:
         record=whole[c.HISTORY][key]['derived_steps'];last=record['steps'][-1]if record['steps']else None
@@ -493,13 +500,22 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
             migration_complete=False,financial_writes=0)),file=sys.stderr,flush=True)
         return counts
     for admitted in range(LIMIT):
-        if admitted>=MAX_NEW_STEPS or time.monotonic()-started>=MAX_RUN_SECONDS:return checkpoint()
+        if admitted>=MAX_NEW_STEPS or time.monotonic()-started>=MAX_RUN_SECONDS:
+            c.require(next_delta is None)
+            return checkpoint()
         record=guard_record(native.value[c.HISTORY][key],complete=False)
         c.require(not record['steps'] or record['steps'][-1]['phase']=='verified')
         c.require(status(False,True) and observe()==unrelated);guard()
         proposal=check_proposal(rpc('plan_derived_step'),plan)
+        # The resumption is durable before the first RPC. A different proposal
+        # fails before any new delta intent or apply, and consumes this binding.
+        if next_delta is not None:
+            c.require(proposal['kind']!='done'
+                and all(proposal[field]==expected for field,expected in next_delta.items()))
         if proposal['kind']=='done':break
-        if time.monotonic()-started>=MAX_RUN_SECONDS:return checkpoint()
+        if time.monotonic()-started>=MAX_RUN_SECONDS:
+            c.require(next_delta is None)
+            return checkpoint()
         c.require(len(record['steps'])<LIMIT)
         whole=deepcopy(native.value);next_record=whole[c.HISTORY][key]['derived_steps'];values=next_record.setdefault('values',{})
         next_record['steps'].append(dict(phase='started',before_source_digest=record['current_source_digest'],
@@ -511,6 +527,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         after_digest=verify_delta(plan,image,after,proposal)
         whole=deepcopy(native.value);record=whole[c.HISTORY][key]['derived_steps'];record['steps'][-1].update(phase='verified',after_source_digest=after_digest)
         record['current_source_digest']=after_digest;c.save(native,whole);guard();image=after
+        if next_delta is not None:
+            return checkpoint()
     else:c.require(False)
     proof=verify(plan,False,True);c.require(proof['verified']is True)
     whole=deepcopy(native.value);op=whole[c.HISTORY][key];op.update(phase='verified',readback=deepcopy(proof));op['derived_steps']['readback']=deepcopy(proof)
