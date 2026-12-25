@@ -41,7 +41,7 @@ def bind(env,native,config,approval,parent,*,next_delta=None):
     return packet
 
 
-@pytest.mark.parametrize('fault',[None,'cells','digest','plan_lost','apply_lost'])
+@pytest.mark.parametrize('fault',[None,'cells','digest','plan_lost','apply_lost','premature_completion'])
 def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypatch,fault):
     from app.production_ledger import ProductionLedger
     from test_receipt_reimport_production import MemoryTransport
@@ -63,6 +63,8 @@ def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypa
         scope['cells']=(scope['cells']+1)%4097
     elif fault=='digest':
         scope['digest']='0'*64
+    elif fault=='premature_completion':
+        scope=dict(cells=0,digest=s.snapshot_digest(dict(kind='done',payload=[],cells=0)))
     elif fault=='plan_lost':
         def lost(*unused):
             calls.append('capacity_plan_derived_step')
@@ -229,20 +231,33 @@ def test_real_script_windows_preserve_failed_parent_and_both_old_intents(retaine
     env=fixture(monkeypatch,'apply')[2]
     before=deepcopy(native.value[s.c.HISTORY][digest(config)])
     approval=resume_approval(native,config,observer)
-    monkeypatch.setattr(s,'MAX_NEW_STEPS',1);windows=0
+    monkeypatch.setattr(s,'MAX_NEW_STEPS',1);windows=0;bounded_completion=False
     while native.value[s.c.HISTORY][digest(config)]['phase']!='verified':
-        packet=bind(env,native,config,approval,parent)
+        try:
+            completed=s.c.check_readback(plan,*args['capture']())['verified']
+        except StateError:
+            completed=False
+        next_delta=None
+        if completed:
+            next_delta=dict(cells=0,digest=s.snapshot_digest(dict(kind='done',payload=[],cells=0)))
+        packet=bind(env,native,config,approval,parent,next_delta=next_delta)
         authority=p.StoppedCapacityReceiptAuthority(env,parent)
+        before_call_count=len(calls)
+        before_steps=deepcopy(native.value[s.c.HISTORY][digest(config)]['derived_steps']['steps'])
         assert s.run(native,config,approval,**dict(args,guard=authority.check),keep_stopped=True,maintenance=packet)['written']==0
         assert parent.payload==wire and args['status'](False,True)
         windows+=1;assert windows<10
         record=s.guard_record(native.value[s.c.HISTORY][digest(config)],complete=False)
         assert record['resumptions'][-1]['approval']['approval_reference']==p.reference(packet)
+        if completed:
+            assert calls[before_call_count:]==['capacity_plan_derived_step']
+            assert record['steps']==before_steps and record['readback']['verified']
+            bounded_completion=True
         approval=resume_approval(native,config,observer)
     operation=native.value[s.c.HISTORY][digest(config)]
     assert operation['completion']==before['completion']and operation['derived_steps']['before_operation']==before['derived_steps']['before_operation']
     assert not set(calls)&{'capacity_finish','capacity_resume'}
-    assert db.calls==ai.analyze_receipt.call_count==0 and windows>1
+    assert db.calls==ai.analyze_receipt.call_count==0 and windows>1 and bounded_completion
     packet=bind(env,native,config,approval,parent);raw=native.payload;history=deepcopy(calls)
     assert s.run(native,config,approval,**dict(args,guard=p.StoppedCapacityReceiptAuthority(env,parent).check),keep_stopped=True,maintenance=packet)['written']==0
     assert native.payload==raw and calls==history and parent.payload==wire

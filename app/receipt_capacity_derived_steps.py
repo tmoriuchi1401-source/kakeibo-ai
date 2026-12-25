@@ -507,11 +507,11 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         c.require(not record['steps'] or record['steps'][-1]['phase']=='verified')
         c.require(status(False,True) and observe()==unrelated);guard()
         proposal=check_proposal(rpc('plan_derived_step'),plan)
-        # The resumption is durable before the first RPC. A different proposal
-        # fails before any new delta intent or apply, and consumes this binding.
+        # A scope pinned to the canonical done response permits only the final
+        # independent readback. Any different result consumes the binding and
+        # stops before a new delta intent or apply.
         if next_delta is not None:
-            c.require(proposal['kind']!='done'
-                and all(proposal[field]==expected for field,expected in next_delta.items()))
+            c.require(all(proposal[field]==expected for field,expected in next_delta.items()))
         if proposal['kind']=='done':break
         if time.monotonic()-started>=MAX_RUN_SECONDS:
             c.require(next_delta is None)
