@@ -434,6 +434,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     frozen=original['derived_steps']['before_operation']if resuming else original
     unrelated=observe()
     next_delta=None
+    reconcile_delta=None
     if maintenance is None:no_effect.observation(native.value,key,interrupted(frozen,config),unrelated)
     else:
         from .receipt_stopped_capacity_parent import checked as maintenance_checked,validate_observation,reference
@@ -442,6 +443,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         c.require(approval['approval_reference']==reference(maintenance))
         validate_observation(native.value,key,interrupted(frozen,config),unrelated,maintenance)
         next_delta=maintenance.get('next_delta')
+        reconcile_delta=maintenance.get('reconcile_delta')
     image,catalog,requests=capture()
     if resuming:c.require(catalog==plan['catalog_rows']and requests==plan['request_rows']);partial=dict(partial_source_digest=source_digest(c.source_guard(image)))
     else:partial=partial_readback(plan,image,catalog,requests)
@@ -457,12 +459,20 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         if next_delta is not None:
             c.require(phase=='started' and (last is None or last['phase']=='verified')
                 and len(record['resumptions'])<LIMIT and len(record['steps'])<LIMIT)
+        if reconcile_delta is not None:
+            c.require(phase=='started' and last is not None and last['phase']=='started'
+                and len(record['resumptions'])<LIMIT)
+            pending=unpack_proposal(last['proposal'],record.get('values',{}))
+            c.require(all(pending[field]==reconcile_delta[field] for field in ('digest','cells')))
         from .receipt_stopped_capacity_parent import reference_proof
         c.require(maintenance is not None or not any(reference_proof(p['approval']['approval_reference'])is not None for p in record['resumptions']))
         if last and last['phase']=='started':reconciliation=reconcile_pending(plan,image,last,record.get('values',{}))
         else:
             c.require(record['current_source_digest']==approval['before_source_digest'])
             reconciliation=dict(effect='read_only',after_source_digest=approval['before_source_digest'])
+        if reconcile_delta is not None:
+            c.require(reconciliation['effect']==reconcile_delta['effect']
+                and observe()==unrelated and status(False,True));guard()
         if phase!='started':
             c.require(not last or last['phase']=='verified')
             c.require(verify(plan,*observed_status)==record['readback']==original.get('readback'))
@@ -485,7 +495,13 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         record['resumptions'].append(dict(approval=deepcopy(approval),step=len(record['steps']),phase=phase,**reconciliation))
     else:whole[c.HISTORY][key]['derived_steps']=dict(schema=SCHEMA,phase='running',approval=deepcopy(approval),
         before_operation=original,current_source_digest=approval['before_source_digest'],steps=[],readback={},resumptions=[],values={})
+    if reconcile_delta is not None:guard_record(whole[c.HISTORY][key],complete=False)
     c.save(native,whole);guard()
+    if reconcile_delta is not None:
+        c.require(observe()==unrelated and status(False,True));guard()
+        print(json.dumps(dict(event='receipt_capacity_delta_reconciled',effect=reconciliation['effect'],
+            migration_complete=False,financial_writes=0)),file=sys.stderr,flush=True)
+        return counts
     def rpc(action):return port.cutover_columns('capacity_'+action,key,native.transport.binding.file_id,sha256(native.payload).hexdigest())
     if resuming and phase!='started':
         finish(native,key,native.value[c.HISTORY][key]['readback'],rpc=rpc,status=status,verify=verify,plan=plan,observe=observe,unrelated=unrelated,guard=guard)

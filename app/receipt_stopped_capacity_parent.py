@@ -45,12 +45,16 @@ def require(value):
 def checked(value):
     fields={'schema','approval_reference','parent_exact_b64','parent_sha256','before_native_sha256',
         'record_digest','operation_digest','evidence_reference','financial_rebase'}
-    require(type(value)is dict and set(value) in (fields, fields|{'next_delta'}))
-    if 'next_delta' in value:
-        delta=value['next_delta']
-        require(type(delta)is dict and set(delta)=={'digest','cells'}
+    require(type(value)is dict and set(value) in (fields, fields|{'next_delta'}, fields|{'reconcile_delta'}))
+    for key in ('next_delta', 'reconcile_delta'):
+        if key not in value:continue
+        delta=value[key]
+        expected={'digest','cells'} if key=='next_delta' else {'digest','cells','effect'}
+        require(type(delta)is dict and set(delta)==expected
             and type(delta['digest'])is str and re.fullmatch('[a-f0-9]{64}',delta['digest'])
             and type(delta['cells'])is int and 0<=delta['cells']<=4096)
+        if key=='reconcile_delta':
+            require(type(delta['effect'])is str and delta['effect'] in {'delivered','no_effect'})
     require(value['schema']==SCHEMA and type(value['approval_reference'])is str
         and 1<=len(value['approval_reference'])<=500)
     for k in ('parent_sha256','before_native_sha256','record_digest','operation_digest','evidence_reference'):

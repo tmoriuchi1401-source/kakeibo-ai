@@ -119,6 +119,28 @@ def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypa
         assert native.payload==after_bytes and calls==sent
 
 
+@pytest.mark.parametrize('update,allowed', [
+    ({'reconcile_delta': {'digest': 'a'*64, 'cells': 4095, 'effect': 'delivered'}}, True),
+    ({'reconcile_delta': {'digest': 'a'*64, 'cells': 4095, 'effect': 'no_effect'}}, True),
+    ({'reconcile_delta': {'digest': 'a'*64, 'cells': 4095, 'effect': 'read_only'}}, False),
+    ({'reconcile_delta': {'digest': 'a'*64, 'cells': 4097, 'effect': 'delivered'}}, False),
+    ({'reconcile_delta': {'digest': 'a'*64, 'cells': 4095, 'effect': 'delivered'},
+      'next_delta': {'digest': 'b'*64, 'cells': 12}}, False),
+])
+def test_lost_apply_reconciliation_is_separately_pinned_to_one_effect(monkeypatch, update, allowed):
+    _, _, _, _, _, _, _, packet = fixture(monkeypatch)
+    original = p.reference(packet)
+    packet.update(update)
+    with pytest.raises(StateError):
+        p.checked(packet)
+    packet['evidence_reference'] = digest({k: v for k, v in packet.items() if k != 'evidence_reference'})
+    if allowed:
+        assert p.checked(packet) == packet and p.reference(packet) != original
+    else:
+        with pytest.raises(StateError):
+            p.checked(packet)
+
+
 def test_scope_is_validated_and_bound_to_the_approved_maintenance_evidence(monkeypatch):
     _,_,env,_,_,_,_,packet=fixture(monkeypatch)
     original=p.reference(packet)
