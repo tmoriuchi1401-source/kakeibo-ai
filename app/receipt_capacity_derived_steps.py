@@ -528,6 +528,10 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         # stops before a new delta intent or apply.
         if next_delta is not None:
             c.require(all(proposal[field]==expected for field,expected in next_delta.items()))
+            c.require(proposal['kind']=='done' or time.monotonic()-started<MAX_RUN_SECONDS)
+            # The planner can hold the Script lock for minutes. Recheck protected
+            # observations before recording any apply intent or completion.
+            c.require(status(False,True) and observe()==unrelated);guard()
         if proposal['kind']=='done':break
         if time.monotonic()-started>=MAX_RUN_SECONDS:
             c.require(next_delta is None)

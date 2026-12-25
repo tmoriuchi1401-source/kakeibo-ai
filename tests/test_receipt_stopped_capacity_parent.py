@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import base64,json
+from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 from app import production_flow as flow,receipt_stopped_capacity_parent as p,receipt_capacity_derived_steps as s
@@ -43,7 +44,8 @@ def bind(env,native,config,approval,parent,*,next_delta=None,reconcile_delta=Non
     return packet
 
 
-@pytest.mark.parametrize('fault',[None,'cells','digest','plan_lost','apply_lost','premature_completion'])
+@pytest.mark.parametrize('fault',[None,'cells','digest','plan_lost','apply_lost','premature_completion',
+    'registry_drift','stop_drift','plan_budget','recheck_budget'])
 def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypatch,fault):
     from app.production_ledger import ProductionLedger
     from test_receipt_reimport_production import MemoryTransport
@@ -77,6 +79,28 @@ def test_pinned_window_dispatches_only_the_bound_delta(retained_fixture,monkeypa
     packet=bind(env,native,config,approval,parent,next_delta=scope)
     authority=p.StoppedCapacityReceiptAuthority(env,parent)
     options=dict(args,guard=authority.check,keep_stopped=True,maintenance=packet)
+    if fault=='registry_drift':
+        def changed_observation():
+            value=args['observe']()
+            return dict(value,registry_sha256='0'*64) if calls else value
+
+        options['observe']=changed_observation
+    elif fault=='stop_drift':
+        options['status']=lambda on,stop: not calls and args['status'](on,stop)
+    elif fault in ('plan_budget','recheck_budget'):
+        clock=SimpleNamespace(now=0)
+        def elapsed():
+            return s.MAX_RUN_SECONDS if calls and fault=='plan_budget' else clock.now
+
+        monkeypatch.setattr(s,'time',SimpleNamespace(monotonic=elapsed))
+
+        def slow_observation():
+            if calls:
+                assert fault=='recheck_budget'
+                clock.now=s.MAX_RUN_SECONDS
+            return args['observe']()
+
+        options['observe']=slow_observation
 
     before=native.payload
     assert s.run(native,config,approval,**dict(options,apply=False))['written']==0
