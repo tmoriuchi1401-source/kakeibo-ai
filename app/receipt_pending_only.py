@@ -146,10 +146,13 @@ def validate_target(runtime, state, target):
         raise StateError('receipt_existing_review_target_changed')
     frozen = runtime.review.read(rid)
     entry, row = frozen['entry'], frozen['row']
-    if (digest(entry) != target['entry_digest'] or entry.get('hold_reason')
+    if (digest(entry) != target['entry_digest'] or entry.get('kind') != 'pdf_accounting'
+            or entry.get('purpose') != 'ACCOUNTING_POST' or entry.get('native_ref') != request.get('native_ref')
+            or entry.get('hold_reason')
             or len(row) != 10 or row[6] != target['snapshot_digest'] or row[7:9] != ['受付済み', '']
             or store.transport.read() != store.payload):
         raise StateError('receipt_existing_review_target_changed')
+    runtime.purpose_services.observe(entry)
     runtime.writer.authority.check()
     result = register(runtime, rid, state, frozen, rearm_on_validation_failure=False)
     runtime.writer.authority.check()
