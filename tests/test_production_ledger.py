@@ -50,6 +50,50 @@ def setup():
     return binding, drive, ProductionLedger(drive, binding)
 
 
+@pytest.mark.parametrize('fail', [False, True])
+def test_targeted_pdf_validation_keeps_financial_parent_ready(setup, monkeypatch, tmp_path, fail):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from app.receipt_pending_only import PDF_TARGET
+    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    from test_receipt_pending_only import env
+
+    _, drive, ledger = setup
+    payload = b'synthetic native snapshot'
+    native = SimpleNamespace(payload=payload, transport=SimpleNamespace(read=lambda: payload))
+    target = dict(request_id='11111111-1111-4111-8111-111111111111',
+                  entry_digest='a'*64, snapshot_digest='b'*64, native_before_sha256=hashlib.sha256(payload).hexdigest())
+    request = dict(env(), GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({PDF_TARGET:target}), GEMINI_API_KEY='synthetic')
+    monkeypatch.setattr('app.receipt_confirmation_production.open_context', lambda env, apply: (None, native, None, None))
+    monkeypatch.setattr('app.receipt_hosted.ReceiptOwner', lambda _: SimpleNamespace(read=lambda: {}))
+    monkeypatch.setattr(ReviewOnlyReceiptAuthority, '_execution_boundary', lambda _: None)
+    before = drive.payload
+
+    def child(name, *, apply, env):
+        assert (name, apply) == ('receipts', True)
+        assert env['RECEIPT_REVIEW_ONLY_PARENT_SHA256'] == hashlib.sha256(before).hexdigest()
+        assert 'GEMINI_API_KEY' not in env and 'RECEIPT_PARENT_ATTEMPT' not in env
+        if fail:
+            raise StateError('source_command_timed_out')
+        return {'written': 0, 'review': 1}
+
+    invoked = Mock(side_effect=child)
+    monkeypatch.setattr('app.production_flow.invoke', invoked)
+    run = assemble(request, tmp_path, apply=True, bank_apply=False, ledger=ledger)['receipts']
+    if fail:
+        with pytest.raises(StateError, match='source_command_timed_out'):
+            run()
+    else:
+        assert run()['review'] == 1
+    assert drive.payload == ledger.payload == before and drive.writes == 0
+    invoked.assert_called_once()
+    with pytest.raises(StateError, match='receipt_existing_review_scope_invalid'):
+        assemble(dict(request, RECEIPT_EXISTING_REVIEW_ONLY='false'), tmp_path,
+                 apply=True, bank_apply=False, ledger=ledger)['receipts']()
+    assert drive.writes == 0
+    invoked.assert_called_once()
+
+
 def test_non_checkpoint_source_unknown_write_blocks_automatic_restart(setup, monkeypatch, tmp_path):
     binding, drive, ledger = setup
     calls = []

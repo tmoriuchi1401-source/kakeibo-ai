@@ -1,5 +1,6 @@
 """Existing hosted/column/native flow; inbox, AI and finance remain unreachable."""
 from copy import deepcopy
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock
 import json
@@ -161,3 +162,81 @@ def test_production_source_selects_only_existing_mode_before_ordinary_clients(mo
 
 def test_default_does_not_parse_or_activate_any_new_path():
     assert only.requested({'GOOGLE_RECEIPT_OWNER_TOKEN_JSON':'opaque non-selected value'}) is False
+
+
+@pytest.mark.parametrize('outcome', ['validated', 'hold', 'lost_claim'])
+def test_pins_one_frozen_pdf_registration_without_polling_or_rearming(monkeypatch, tmp_path, outcome):
+    from app.page_receipt_model import digest
+    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    from app.receipt_purpose_owner import make_pdf_case
+    from test_receipt_registered_pdf import setup
+
+    runtime, bridge, entry, service, db, accounting, ai, parent = setup(monkeypatch, 2)
+    other_key = next(key for key, record in service.store.load()['pages'].items() if not record['units'])
+    other = make_pdf_case(service, 'pdf_metadata', other_key)
+    runtime.stage_native(other)
+    bridge.register_case(other, dict(action='種類を確認', kind='一般（非医療）'))
+    rid = entry['request_id']
+    other_rid = other['request_id']
+    old_frozen = deepcopy(runtime.review.read(other_rid))
+    frozen = runtime.review.read(rid)
+    target = dict(request_id=rid, native_before_sha256=sha256(runtime.owner.store.payload).hexdigest(),
+                  entry_digest=digest(entry), snapshot_digest=frozen['row'][6])
+    request = dict(env(), GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({only.PDF_TARGET:target}),
+                   RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest(),
+                   RECEIPT_SCAN_PLAN=str(tmp_path/'scan.json'))
+    # Exercise the real READY-parent authority and owner-RPC codec; its hosted
+    # GitHub identity check is outside this synthetic process.
+    monkeypatch.setattr(ReviewOnlyReceiptAuthority, '_execution_boundary', lambda _: None)
+    from app.production_ledger import ProductionLedger, initial_ledger
+    from test_receipt_reimport_production import MemoryTransport
+    parent = ProductionLedger(MemoryTransport(initial_ledger(parent.binding)), parent.binding)
+    request['RECEIPT_REVIEW_ONLY_PARENT_SHA256'] = sha256(parent.payload).hexdigest()
+    runtime.writer.authority = ReviewOnlyReceiptAuthority(request, parent)
+    runtime.legacy_migration = False
+    monkeypatch.setattr('app.google_clients.read_only_sheets_service', lambda: object())
+    monkeypatch.setattr('app.receipt_hosted.open_pipeline', lambda *_: runtime)
+    before = deepcopy((runtime.owner.read(), service.store.load(), db.data, parent.value, bridge.state['cases']))
+    settings = SimpleNamespace(spreadsheet_id='source')
+    only.prepare_scan(request, apply=True)
+    packet = json.loads((tmp_path/'scan.json').read_text())
+    assert packet == dict(scan(), **{only.PDF_TARGET:target})
+    with pytest.raises(StateError, match='receipt_existing_review_scan_invalid'):
+        only.run(settings, request, dict(packet, **{only.PDF_TARGET:dict(target, snapshot_digest='b'*64)}), apply=True)
+    changed = dict(target, snapshot_digest='b'*64)
+    with pytest.raises(StateError, match='receipt_existing_review_target_changed'):
+        only.run(settings, dict(request, GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({only.PDF_TARGET:changed})),
+                 dict(packet, **{only.PDF_TARGET:changed}), apply=True)
+    assert not {'pending','claim','finish','rearm'}.intersection(bridge.calls)
+    if outcome == 'lost_claim':
+        claim = runtime.review.claim
+        def lost_ack(*args):
+            claim(*args)
+            raise TimeoutError('synthetic lost response')
+        monkeypatch.setattr(runtime.review, 'claim', lost_ack)
+        with pytest.raises(TimeoutError):
+            only.run(settings, request, packet, apply=True)
+        with pytest.raises(StateError, match='unknown_no_retry'):
+            only.run(settings, request, packet, apply=True)
+        assert bridge.calls.count('claim') == 1 and 'finish' not in bridge.calls
+        assert runtime.owner.store.value['receipt_hosted_v1']['requests'][rid]['state'] == 'started'
+        assert runtime.review.read(other_rid) == old_frozen
+        assert (service.store.load(), db.data, parent.value, bridge.state['cases']) == before[1:]
+        assert not db.writes and accounting.calls == ai.analyze_receipt.call_count == 0
+        return
+    if outcome == 'hold':
+        monkeypatch.setattr('app.receipt_registered_pdf.validate', Mock(side_effect=ValueError('synthetic invalid items')))
+    assert only.run(settings, request, packet, apply=True) == dict(
+        found=1, written=0, needs_review=int(outcome == 'hold'), review=1, failure=0, financial_write_count=0)
+    saved = runtime.owner.read()
+    assert saved['requests'][other_rid] == before[0]['requests'][other_rid]
+    assert runtime.review.read(other_rid) == old_frozen
+    verified = runtime.review.read(rid)['row']
+    assert verified[:7] == frozen['row'][:7]
+    assert verified[7] == ('保留' if outcome == 'hold' else '検証済み・未記帳')
+    assert (service.store.load(), db.data, parent.value, bridge.state['cases']) == before[1:]
+    with pytest.raises(StateError, match='receipt_existing_review_target_changed'):
+        only.run(settings, request, packet, apply=True)
+    assert bridge.calls.count('claim') == bridge.calls.count('finish') == 1
+    assert not {'pending','rearm'}.intersection(bridge.calls)
+    assert not db.writes and accounting.calls == ai.analyze_receipt.call_count == 0

@@ -17,7 +17,7 @@ from test_receipt_hosted_connection import hosted
 from test_receipt_pdf_review import PDF_RAW
 
 
-def prepared(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
+def prepared(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False,validate_registration=None):
     runtime,transport,ai,old,accounting,args,parent,service,_,db,meta,flags=shared_rig(monkeypatch,'pdf_accounting',item_count=count,classification='normal')
     service.read_categories=db.categories
     uid=next(uid for r in service.store.load()['pages'].values() for uid in r['units'])
@@ -70,7 +70,10 @@ def prepared(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
                 '@type':'type.googleapis.com/google.apps.script.v1.ExecutionResponse','result':answer}))
     binding=bridge.status()['binding'];port=OwnerReviewPort(Session(),binding['script_id'],'synthetic-deployment-id')
     port.binding=dict(binding,deployment_id=port.deployment_id);runtime.review=port
-    runtime.register(entry['request_id'])
+    if validate_registration is None:
+        runtime.register(entry['request_id'])
+    else:
+        validate_registration(runtime, entry, parent)
     service.store.io.config=dict(file_id='synthetic-native-pdf-registry',folder_id='synthetic-private-folder',
         inbox_id='historical-pdf-inbox',processed_id='historical-pdf-processed',owner_digest=digest(runtime.review.binding['owner_email']))
     bundle=posting.prepare(runtime,entry,db=db,observe_financial=lambda:financial(db,accounting))
@@ -134,10 +137,11 @@ def test_changed_scope_never_becomes_a_financial_plan(monkeypatch,change):
     assert not db.writes
 
 
-def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False):
+def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=False,validate_registration=None):
     from app.receipt_hosted_writer import ProductionReceiptAuthority
     from app.pdf_intake_runner import PageIntake
-    values=prepared(monkeypatch,count,edits=edits,recovery=recovery,numeric=numeric);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
+    values=prepared(monkeypatch,count,edits=edits,recovery=recovery,numeric=numeric,
+                    validate_registration=validate_registration);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     env=dict(runtime.writer.authority.env,GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_RUN_ATTEMPT='1',
         GITHUB_ACTOR='tmoriuchi1401-source',GITHUB_TRIGGERING_ACTOR='tmoriuchi1401-source',
         MANUAL_SCOPE='drive_receipts',MANUAL_MODE='apply')
@@ -146,6 +150,51 @@ def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=Fals
     runner=PageIntake(service.store,forbidden,db,None,forbidden,unit_limit=1)
     args=dict(db=db,authority=authority,runner=runner,observe_financial=lambda:financial(db,accounting),apply=True)
     return values,args
+
+
+def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_plan(monkeypatch):
+    from app import receipt_pending_only as only
+    from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
+    from test_receipt_pending_only import env
+    from test_receipt_pdf_review import pdf_rig
+
+    monkeypatch.setattr('test_receipt_pdf_review.pdf_rig',
+                        lambda kind, **_: pdf_rig(kind, amounts=(469, 546)))
+    monkeypatch.setattr(ReviewOnlyReceiptAuthority, '_execution_boundary', lambda _: None)
+    def edits(entry):
+        cells = json.loads(entry['native_snapshot_json'])['items_view']['cells']
+        items = {i: cells[i*9:i*9+9] for i in range(2)}
+        for item in items.values():
+            item[3:5] = ['食費', '食料品']
+        return dict(amount=1096, memo='原本の外税：税抜1015円／税率8%／税額81円／税込1096円'), items
+
+    def validate_registration(runtime, entry, parent):
+        parent.complete('receipts', dict(written=0), 0)
+        rid = entry['request_id']
+        store = runtime.owner.store
+        target = dict(request_id=rid, entry_digest=digest(entry), native_before_sha256=sha256(store.payload).hexdigest(),
+                      snapshot_digest=runtime.review.read(rid)['row'][6])
+        request = dict(env(), GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({only.PDF_TARGET:target}),
+                       RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest())
+        runtime.writer.authority = ReviewOnlyReceiptAuthority(request, parent)
+        runtime.legacy_migration = False
+        result = only.validate_target(runtime, runtime.owner.read(), target)
+        assert result['review'] == 1 and result['needs_review'] == result['written'] == 0, runtime.owner.read()['requests'][rid]['result']['issues']
+
+    values, args = financial_args(monkeypatch, 2, edits=edits, validate_registration=validate_registration)
+    runtime, bridge, entry, service, db, accounting, ai, parent, bundle, scope = values
+    request = dict(env(), MANUAL_MODE='preview', GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(
+        dict(review_pdf_posting=posting.pack_plan(scope))),
+        RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest())
+    before = deepcopy((runtime.owner.store.payload, bridge.state, service.store.load(), db.data, parent.payload))
+    preview = posting.post(runtime, scope, **dict(args, authority=ReviewOnlyReceiptAuthority(request, parent), apply=False))
+    assert preview['written'] == 0 and scope['row'][0] == entry['request_id']
+    assert {key:scope['effect'][key] for key in ('receipt_count','expense_rows','import_count','total')} == dict(
+        receipt_count=1, expense_rows=3, import_count=1, total=1096)
+    assert [row[4] for row in bundle['native_plan']['operations'][1]['rows']] == [469, 546, 81]
+    assert (runtime.owner.store.payload, bridge.state, service.store.load(), db.data, parent.payload) == before
+    assert bridge.calls.count('claim') == bridge.calls.count('finish') == 1
+    assert accounting.calls == ai.analyze_receipt.call_count == len(db.writes) == 0
 
 
 @pytest.mark.parametrize('issue',['reread_item_structure_changed','replay_item_structure_changed'])

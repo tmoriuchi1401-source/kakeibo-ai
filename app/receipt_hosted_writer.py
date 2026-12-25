@@ -88,10 +88,14 @@ class ReviewOnlyReceiptAuthority(ProductionReceiptAuthority):
     def check(self):
         from hashlib import sha256
         from .production_ledger import validate_ledger
+        from .receipt_pending_only import requested, target_configuration
         from .receipt_purpose_owner import review_only_configuration
         self._execution_boundary()
         metadata=review_only_configuration(self.env)
-        if metadata is None:
+        target = target_configuration(self.env)
+        if target is not None and not requested(self.env):
+            raise StateError('receipt_existing_review_scope_invalid')
+        if metadata is None and target is None:
             # An explicit whole-UI capacity plan is a separate metadata target.
             # It must not reinstall the retired two-source legacy plan. The
             # native/Script preflights still require financial-OFF, a pinned

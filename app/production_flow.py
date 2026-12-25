@@ -120,6 +120,11 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     from .receipt_normal_cutover import selected_configuration as normal_configuration
     normal_preview=source=='receipts' and not apply and normal_configuration(env) is not None
     if source == 'receipts':
+        from .receipt_pending_only import requested as existing_requested, target_configuration
+        if target_configuration(env) is not None:
+            if (not apply or not existing_requested(env) or not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256')
+                    or env.get('GEMINI_API_KEY')):
+                raise StateError('receipt_existing_review_scope_invalid')
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
         from .receipt_pdf_posting import configuration as pdf_posting, preview_from_environment as preview_pdf
         if pdf_posting(env) is not None:
@@ -461,6 +466,27 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         if ledger is None:
             raise StateError("production_ledger_required")
         if source=='receipts':
+            from .receipt_pending_only import requested as existing_requested, target_configuration
+            target = target_configuration(env)
+            if target is not None:
+                if not apply or not existing_requested(env):
+                    raise StateError('receipt_existing_review_scope_invalid')
+                from hashlib import sha256
+                from .receipt_confirmation_production import open_context
+                from .receipt_hosted import ReceiptOwner
+                from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
+                _, native, _, _ = open_context(env, False)
+                state = ReceiptOwner(native).read()
+                if ('review_only_plan' in state or sha256(native.payload).hexdigest() != target['native_before_sha256']
+                        or native.transport.read() != native.payload):
+                    raise StateError('receipt_existing_review_target_changed')
+                prepared = dict(env, RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())
+                prepared.pop('GEMINI_API_KEY', None)
+                authority = ReviewOnlyReceiptAuthority(prepared, ledger)
+                authority.check()
+                result = invoke(source, apply=True, env=prepared)
+                authority.check()
+                return result
             from .receipt_purpose_owner import review_only_configuration
             if normal_configuration(env) is not None and review_only_configuration(env) is None:
                 raise StateError('receipt_review_metadata_authority_required')
