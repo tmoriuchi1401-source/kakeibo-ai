@@ -22,7 +22,14 @@ FILES = frozenset({'production_source.py', 'receipt_confirmation_production.py',
     'receipt_stopped_capacity_parent.py','receipt_capacity_blank_grid_proof.py','receipt_pdf_draft_refresh.py',
     'receipt_pdf_draft_refresh_readback.py','receipt_pdf_draft_refresh_operator.py','receipt_pdf_draft_refresh_hosted.py'})
 PREFIX = 'KAKEIBO_RECEIPT_PHASE:'
-RPC_ERRORS=frozenset({'transport_timeout','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
+RPC_ERRORS=frozenset({'transport_timeout','transport_error','remote_timeout','remote_cancelled','remote_busy','remote_exception','http_rejected','invalid_response'})
+RPC_FUNCTIONS = frozenset({
+    'receiptHostedBackend', 'receiptHostedBootstrap', 'receiptReviewRegistrationStatus',
+    'receiptHostedReconcileValidation', 'receiptHostedPostValidated', 'receiptHostedColumnCutover',
+    'receiptHostedInstallSourceBindings', 'receiptHostedNormalScope',
+    'receiptHostedNormalScopeStatus', 'receiptReviewCapacityFinancialStatus',
+})
+RPC_CAPACITY_ACTIONS = frozenset({'capacity_plan_derived_step', 'capacity_apply_derived_step'})
 BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS',
     'RESOURCE_EXHAUSTED','FAILED_PRECONDITION','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','INTERNAL','UNAVAILABLE','DATA_LOSS','DEADLINE_EXCEEDED'})
 BATCH_KINDS=frozenset({'unknown','repeatCell','updateCells','createDeveloperMetadata','deleteDeveloperMetadata',
@@ -75,6 +82,15 @@ def safe(value):
     if type(value.get('phase')) is str and value['phase'] in PHASES:out['phase']=value['phase']
     if type(value.get('exception_class')) is str and value['exception_class'] in CLASSES:out['exception_class']=value['exception_class']
     if type(value.get('rpc_error')) is str and value['rpc_error'] in RPC_ERRORS:out['rpc_error']=value['rpc_error']
+    operation = value.get('rpc_operation')
+    if type(operation) is str and (operation in RPC_FUNCTIONS or operation in RPC_CAPACITY_ACTIONS):
+        out['rpc_operation'] = operation
+    status = value.get('rpc_http_status')
+    if type(status) is int and 100 <= status <= 599:
+        out['rpc_http_status'] = status
+    elapsed = value.get('rpc_elapsed_ms')
+    if type(elapsed) is int and 0 <= elapsed <= 86_400_000:
+        out['rpc_elapsed_ms'] = elapsed
     batch=sheet_batch(value.get('sheets_batch'))
     if batch:out['sheets_batch']=batch
     read=sheet_read(value.get('sheets_read'))
@@ -109,6 +125,9 @@ def failure(error, phase=None):
         frames.pop()  # Report the failing condition, not the shared helper line.
     return safe(dict(phase=phase or _current_phase,exception_class=type(error).__name__ if type(error).__name__ in CLASSES else 'OtherError',
         rpc_error=getattr(error,'receipt_rpc_error',None),
+        rpc_operation=getattr(error,'receipt_rpc_operation',None),
+        rpc_http_status=getattr(error,'receipt_rpc_http_status',None),
+        rpc_elapsed_ms=getattr(error,'receipt_rpc_elapsed_ms',None),
         sheets_batch=getattr(error,'receipt_sheets_batch',None),
         sheets_read=getattr(error,'receipt_sheets_read',None),
         site=f'{Path(frames[-1].filename).name}:{frames[-1].lineno}' if frames else ''))

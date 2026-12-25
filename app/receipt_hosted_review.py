@@ -5,6 +5,7 @@ Provisioning, consent and API executable deployment are separate operations.
 """
 import json
 import re
+from time import monotonic
 
 from .drive_run_state import StateError
 
@@ -37,23 +38,43 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        if function not in {'receiptHostedBackend','receiptHostedBootstrap','receiptReviewRegistrationStatus','receiptHostedReconcileValidation','receiptHostedPostValidated','receiptHostedColumnCutover','receiptHostedInstallSourceBindings','receiptHostedNormalScope','receiptHostedNormalScopeStatus','receiptReviewCapacityFinancialStatus'}:
+        from .receipt_execution_diagnostics import RPC_CAPACITY_ACTIONS, RPC_FUNCTIONS, mark
+        if function not in RPC_FUNCTIONS:
             raise StateError('receipt_review_command_forbidden')
-        from .receipt_execution_diagnostics import mark
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
         mark('registration' if action in {'claim','writing','finish','begin'} else 'owner')
-        from requests.exceptions import Timeout
+        operation = function
+        if function == 'receiptHostedColumnCutover':
+            subcommand = parameters[0].get('action')
+            if type(subcommand) is str and subcommand in RPC_CAPACITY_ACTIONS:
+                operation = subcommand
+        from requests.exceptions import RequestException, Timeout
+        started = monotonic()
+        status = None
         try:
-            response = self.session.post(
-                'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
-                json={'function': function, 'parameters': parameters},
-                timeout=RPC_TIMEOUT, allow_redirects=False)
-        except Timeout as error:
-            error.receipt_rpc_error='transport_timeout'
-            raise  # Delivery is unknown; never refresh/replay a state command.
-        if response.status_code != 200:
-            self._unknown('http_rejected')
-        body = response.json()
+            try:
+                response = self.session.post(
+                    'https://script.googleapis.com/v1/scripts/' + self.deployment_id + ':run',
+                    json={'function': function, 'parameters': parameters},
+                    timeout=RPC_TIMEOUT, allow_redirects=False)
+            except RequestException as error:
+                error.receipt_rpc_error = 'transport_timeout' if isinstance(error, Timeout) else 'transport_error'
+                raise  # Delivery is unknown; never refresh/replay a state command.
+            status = response.status_code
+            if status != 200:
+                self._unknown('http_rejected')
+            try:
+                body = response.json()
+            except ValueError:
+                self._unknown('invalid_response')
+            return self._result(body)
+        except (StateError, RequestException) as error:
+            error.receipt_rpc_operation = operation
+            error.receipt_rpc_http_status = status
+            error.receipt_rpc_elapsed_ms = round((monotonic() - started) * 1000)
+            raise
+
+    def _result(self, body):
         if type(body) is not dict:self._unknown('invalid_response')
         if 'error' in body:
             error=body['error'];code=error.get('code') if type(error) is dict else None
@@ -76,7 +97,7 @@ class OwnerReviewPort:
         error=StateError('receipt_review_rpc_unknown');error.receipt_rpc_error=code
         if batch:error.receipt_sheets_batch=batch
         if read:error.receipt_sheets_read=read
-        raise error
+        raise error from None
 
     def begin_bootstrap(self, rid, plan_digest):
         return self._execute('receiptHostedBootstrap',[dict(action='begin',request_id=rid,plan_digest=plan_digest)])
