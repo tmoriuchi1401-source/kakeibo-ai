@@ -8,7 +8,7 @@ Production wiring/configuration and financial execution require owner approval.
 from copy import deepcopy
 from dataclasses import asdict
 from hashlib import sha256
-import base64,json,re,time,zlib
+import base64,json,re,sys,time,zlib
 
 from .drive_run_state import StateError
 from .page_receipt_model import digest
@@ -21,6 +21,7 @@ SCHEMA='receipt-pdf-posting-plan-v1'
 INTENT='receipt-pdf-posting-intent-v1'
 BUNDLE='receipt-pdf-native-plan-v1'
 LINK_BUNDLE='receipt-pdf-registered-purchase-link-v1'
+PREVIEW_TRACE='KAKEIBO_RECEIPT_PDF_PREVIEW '
 
 
 def require(value):
@@ -359,7 +360,16 @@ def post(runtime,scope,*,db,authority,runner,observe_financial,apply):
     require(port.post_validated('inspect',rid,scope['native_file_id'],sha256(native.payload).hexdigest())==
         dict(request_id=rid,verified=True,financial_write_count=0))
     authority.check();execution_request(authority.env,scope,apply=apply)
-    if not apply:return dict(found=1,written=0,needs_review=1,unchanged=0,failure=0)
+    if not apply:
+        after=observe_financial()
+        require(digest(after['values'])==after['financial_sha256']==plan['before_financial_digest']
+            and digest(after['metadata'])==after['financial_metadata_sha256']==plan['before_financial_metadata_digest']
+            and digest(runner.store.load())==plan['before_registry_digest']
+            and port.read(rid)==dict(entry=entry,row=row) and native.transport.read()==native.payload)
+        authority.check()
+        evidence=dict(scope_digest=digest(scope),financial_write_count=0,**scope['effect'])
+        print(PREVIEW_TRACE+json.dumps(evidence,separators=(',',':')),file=sys.stderr,flush=True)
+        return dict(found=1,written=0,needs_review=1,unchanged=0,failure=0)
     intent=dict(schema=INTENT,phase='writer_started',approval_digest=digest(scope),native_file_id=scope['native_file_id'],
         before_request=deepcopy(scope['request']),before_row=deepcopy(row),plan=plan,
         plan_json=json.dumps({k:v for k,v in plan.items() if k!='digest'},ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False))

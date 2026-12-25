@@ -152,7 +152,8 @@ def financial_args(monkeypatch,count=38,*,edits=None,recovery=False,numeric=Fals
     return values,args
 
 
-def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_plan(monkeypatch):
+@pytest.mark.parametrize('financial_drift',[False,True])
+def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_plan(monkeypatch,capsys,financial_drift):
     from app import receipt_pending_only as only
     from app.receipt_hosted_writer import ReviewOnlyReceiptAuthority
     from test_receipt_pending_only import env
@@ -187,8 +188,37 @@ def test_targeted_validation_then_read_only_inspect_keeps_same_uuid_and_1096_pla
         dict(review_pdf_posting=posting.pack_plan(scope))),
         RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(parent.payload).hexdigest())
     before = deepcopy((runtime.owner.store.payload, bridge.state, service.store.load(), db.data, parent.payload))
-    preview = posting.post(runtime, scope, **dict(args, authority=ReviewOnlyReceiptAuthority(request, parent), apply=False))
-    assert preview['written'] == 0 and scope['row'][0] == entry['request_id']
+    options = dict(args, authority=ReviewOnlyReceiptAuthority(request, parent), apply=False)
+    if financial_drift:
+        inspected = False
+        inspect = runtime.review.post_validated
+        observe = options['observe_financial']
+
+        def observe_inspect(*args):
+            nonlocal inspected
+            result = inspect(*args)
+            inspected = True
+            return result
+
+        def changed_financial():
+            value = observe()
+            if inspected:
+                value['metadata']['properties'] = {'title':'synthetic concurrent ledger change'}
+                value['financial_metadata_sha256'] = digest(value['metadata'])
+            return value
+
+        monkeypatch.setattr(runtime.review,'post_validated',observe_inspect)
+        options['observe_financial'] = changed_financial
+        with pytest.raises(StateError,match='receipt_pdf_posting_changed'):
+            posting.post(runtime,scope,**options)
+        assert inspected and posting.PREVIEW_TRACE not in capsys.readouterr().err
+    else:
+        preview = posting.post(runtime,scope,**options)
+        assert preview['written'] == 0
+        trace, = [line.removeprefix(posting.PREVIEW_TRACE) for line in capsys.readouterr().err.splitlines()
+                  if line.startswith(posting.PREVIEW_TRACE)]
+        assert json.loads(trace) == dict(scope_digest=digest(scope),financial_write_count=0,**scope['effect'])
+    assert scope['row'][0] == entry['request_id']
     assert {key:scope['effect'][key] for key in ('receipt_count','expense_rows','import_count','total')} == dict(
         receipt_count=1, expense_rows=3, import_count=1, total=1096)
     assert [row[4] for row in bundle['native_plan']['operations'][1]['rows']] == [469, 546, 81]
