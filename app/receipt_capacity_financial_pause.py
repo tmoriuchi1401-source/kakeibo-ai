@@ -84,6 +84,8 @@ def restored_preimage(root,paused):
     own=value[KEY];own.pop(digest(paused['record']))
     if not own and not paused['history_existed']:value.pop(KEY)
     value['receipt_hosted_v1']['financial_write_enabled']=True
+    from .receipt_stopped_parent_recovery import capacity_restore_comparison
+    value=capacity_restore_comparison(value,root,paused)
     require(digest(value)==paused['before_root_digest'])
     return expected
 
@@ -114,6 +116,8 @@ def restored_current_preimage(root,paused):
     own=value[KEY];own.pop(digest(paused['record']))
     if not own and not paused['history_existed']:value.pop(KEY)
     value['receipt_hosted_v1']['financial_write_enabled']=True
+    from .receipt_stopped_parent_recovery import capacity_restore_comparison
+    value=capacity_restore_comparison(value,root,paused)
     require(digest(value)==paused['before_root_digest'])
     return expected
 
