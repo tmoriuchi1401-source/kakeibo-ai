@@ -119,6 +119,20 @@ def test_execution_api_and_inner_sheet_rejections_keep_separate_http_statuses():
     session.post.assert_called_once()
 
 
+def test_429_retry_after_date_does_not_require_or_expose_an_error_body():
+    session = Mock()
+    session.post.return_value = SimpleNamespace(status_code=429,headers={
+        'Date':'Sat, 26 Dec 2026 12:23:20 GMT','Retry-After':'Sat, 26 Dec 2026 12:23:50 GMT'},
+        content=b'PRIVATE non-JSON response')
+    port = OwnerReviewPort(session,'synthetic-script-id','synthetic-deployment-id')
+    with pytest.raises(StateError) as raised:
+        port.cutover_columns('capacity_plan_derived_step','PRIVATE','PRIVATE','PRIVATE')
+    report = failure(raised.value)
+    assert report['rpc_retry_after_seconds'] == 30 and 'rpc_quota_reason' not in report
+    assert 'PRIVATE' not in json.dumps(report)
+    session.post.assert_called_once()
+
+
 def test_invalid_json_keeps_status_and_omits_unknown_action_and_body():
     session = Mock()
     session.post.return_value.status_code = 200
