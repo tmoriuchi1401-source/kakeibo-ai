@@ -170,6 +170,15 @@ def without_incident_receipt_delta(path,source):
     The fixture captures the public reviewed main before this incident change.
     Unknown changes, including inside a declared block, fail this comparison.
     """
+    if path == 'app/production_flow.py' and 'target = target_configuration(env)' in source:
+        pinned = json.loads((ROOT/'tests/fixtures/receipt_pinned_pdf_review_shared_delta.json').read_text(encoding='utf-8'))
+        assert pinned['base_sha256'] == '0299e617ae96bba75d833d96a8f6c62ad65887c0177a16526f768dd4a89e3a05'
+        assert pinned['after_sha256'] == '61480531d1a47a47a1ee2386deccf0540c38eede7855f2cbb9d15f5fd45c76d6'
+        assert len(pinned['inserted_blocks']) == 2 and sha(source) == pinned['after_sha256']
+        for block in pinned['inserted_blocks']:
+            assert source.count(block) == 1
+            source = source.replace(block, '', 1)
+        assert sha(source) == pinned['base_sha256']
     source=without_all_inbox_delta(path,source)
     if path=='app/production_run.py':
         before='COUNT_KEYS = frozenset({\n'
