@@ -15,7 +15,6 @@ from .drive_run_state import DurableState, StateError
 
 
 SAFE_SOURCE_ERRORS = frozenset({
-    'receipt_existing_review_target_changed',
     'card_expense_approved_plan_changed','card_expense_plan_changed','card_expense_requires_review',
     'card_expense_category_invalid','card_expense_owner_changed','card_expense_native_pending','card_expense_profile_changed','card_expense_failed',
     'source_execution_failed', 'source_timeout', 'source_connection_failed',
