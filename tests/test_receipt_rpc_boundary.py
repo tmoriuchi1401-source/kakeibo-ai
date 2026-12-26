@@ -83,6 +83,56 @@ def test_capacity_plan_http_rejection_reaches_parent_without_reading_body(monkey
     session.post.assert_called_once()
 
 
+@pytest.mark.parametrize('header,extra,expected', [
+    ('37', [{'@type':'type.googleapis.com/google.rpc.ErrorInfo', 'reason':'RATE_LIMIT_EXCEEDED',
+             'metadata':{'quota_limit':'PRIVATE limit', 'consumer':'PRIVATE project'}}],
+     {'rpc_quota_reason':'RATE_LIMIT_EXCEEDED', 'rpc_retry_after_seconds':37}),
+    ('PRIVATE header', [{'@type':'type.googleapis.com/google.rpc.QuotaFailure', 'violations':[{'subject':'PRIVATE'}]},
+                       {'@type':'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay':'2.1s'}],
+     {'rpc_quota_reason':'QUOTA_FAILURE', 'rpc_retry_after_seconds':3}),
+    ('99999999', [{'@type':'type.googleapis.com/google.rpc.ErrorInfo', 'reason':'PRIVATE'}], {})
+])
+def test_capacity_429_exports_only_fixed_quota_category_and_wait_hint(header, extra, expected):
+    session = Mock()
+    session.post.return_value = SimpleNamespace(status_code=429, headers={'Retry-After':header}, content=json.dumps(
+        {'error':{'code':429, 'details':extra, 'message':'PRIVATE body'}}).encode())
+    port = OwnerReviewPort(session, 'synthetic-script-id', 'synthetic-deployment-id')
+    with pytest.raises(StateError) as raised:
+        port.cutover_columns('capacity_plan_derived_step', 'PRIVATE', 'PRIVATE', 'PRIVATE')
+    stdout = json.dumps(dict(failure=1, receipt_diagnostic=failure(raised.value)))
+    report = child_failure(stdout, '', default_phase='owner')
+    assert {key:value for key,value in report.items() if key in ('rpc_quota_reason','rpc_retry_after_seconds')} == expected
+    assert report['rpc_http_status'] == 429 and report['rpc_error'] == 'http_rejected' and 'PRIVATE' not in stdout
+    session.post.assert_called_once()
+
+
+def test_execution_api_and_inner_sheet_rejections_keep_separate_http_statuses():
+    session = Mock()
+    session.post.return_value = SimpleNamespace(status_code=200, json=lambda: {'error':{'code':3, 'details':[
+        {'errorMessage':'Error: review_read_unknown|http=429|status=RESOURCE_EXHAUSTED'}]}})
+    port = OwnerReviewPort(session, 'synthetic-script-id', 'synthetic-deployment-id')
+    with pytest.raises(StateError) as raised:
+        port.cutover_columns('capacity_plan_derived_step', 'PRIVATE', 'PRIVATE', 'PRIVATE')
+    report = failure(raised.value)
+    assert report['rpc_http_status'] == 200 and report['rpc_error'] == 'remote_exception'
+    assert report['sheets_read'] == {'http':429,'status':'RESOURCE_EXHAUSTED'}
+    session.post.assert_called_once()
+
+
+def test_429_retry_after_date_does_not_require_or_expose_an_error_body():
+    session = Mock()
+    session.post.return_value = SimpleNamespace(status_code=429,headers={
+        'Date':'Sat, 26 Dec 2026 12:23:20 GMT','Retry-After':'Sat, 26 Dec 2026 12:23:50 GMT'},
+        content=b'PRIVATE non-JSON response')
+    port = OwnerReviewPort(session,'synthetic-script-id','synthetic-deployment-id')
+    with pytest.raises(StateError) as raised:
+        port.cutover_columns('capacity_plan_derived_step','PRIVATE','PRIVATE','PRIVATE')
+    report = failure(raised.value)
+    assert report['rpc_retry_after_seconds'] == 30 and 'rpc_quota_reason' not in report
+    assert 'PRIVATE' not in json.dumps(report)
+    session.post.assert_called_once()
+
+
 def test_invalid_json_keeps_status_and_omits_unknown_action_and_body():
     session = Mock()
     session.post.return_value.status_code = 200

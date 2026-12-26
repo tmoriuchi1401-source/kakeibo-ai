@@ -527,6 +527,42 @@ function receiptCapacitySnapshotDigest_(value) {
   };
   return receiptSheetsHash_(typed(value));
 }
+/** Same typed canonical bytes with bounded intermediate serialization buffers. */
+function receiptCapacitySourceSnapshotDigest_(value) {
+  const strings=new Map(),numbers=new Map(),view=new DataView(new ArrayBuffer(8));
+  const chunks=[];let tokens=[],length=0;
+  const flush=()=>{if(tokens.length){chunks.push(tokens.join(''));tokens=[];length=0;}};
+  const emit=text=>{tokens.push(text);length+=text.length;if(length>=65536 || tokens.length>=2048)flush();};
+  const quote=value=>{
+    if(strings.has(value))return strings.get(value);
+    const result=receiptCanonical_(value);if(strings.size<4096)strings.set(value,result);return result;
+  };
+  const write=v=>{
+    if(v===null){emit('["null"]');return;}
+    if(typeof v==='boolean'){emit('["bool","'+(v?'true':'false')+'"]');return;}
+    if(typeof v==='string'){emit('["string",'+quote(v)+']');return;}
+    if(typeof v==='number') {
+      if(!Number.isFinite(v) || Number.isInteger(v) && !Number.isSafeInteger(v))throw Error('receipt_capacity_snapshot_number');
+      const key=Object.is(v,-0)?'negative-zero':v;
+      if(numbers.has(key)){emit(numbers.get(key));return;}
+      view.setFloat64(0,v,false);
+      const result='["number","'+Array.from({length:8},(_,i)=>view.getUint8(i).toString(16).padStart(2,'0')).join('')+'"]';
+      if(numbers.size<4096)numbers.set(key,result);emit(result);return;
+    }
+    if(Array.isArray(v)) {
+      emit('["array",[');
+      for(let i=0;i<v.length;i++){if(i)emit(',');write(v[i]);}
+      emit(']]');return;
+    }
+    if(!v || typeof v!=='object')throw Error('receipt_capacity_snapshot_type');
+    emit('["object",[');
+    const keys=Object.keys(v).sort();
+    for(let i=0;i<keys.length;i++){if(i)emit(',');const key=keys[i];emit('['+quote(key)+',');write(v[key]);emit(']');}
+    emit(']]');
+  };
+  write(value);flush();return receiptSheetsHash_(chunks.join(''));
+}
+
 function receiptCapacitySourceShape_(source) {
   const metadata={...source.sheet_metadata},compare=(a,b)=>{const x=receiptCanonical_(a),y=receiptCanonical_(b);return x<y?-1:x>y?1:0;};
   if(Object.prototype.hasOwnProperty.call(metadata,'protectedRanges'))metadata.protectedRanges=metadata.protectedRanges.map(g=>{
@@ -996,9 +1032,10 @@ function receiptCapacityDerivedContext_(command,c,props,stepping=false) {
   if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
      receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) || receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))fail();
   receiptHostedTrace_('column_cutover','derived_grid_start');
-  const fresh=receiptColumnGridBackup_(c,true),source={...fresh.source};delete source.spreadsheet_id;
+  const fresh=receiptColumnGridBackup_(c,true,stepping),source={...fresh.source};delete source.spreadsheet_id;
   receiptHostedTrace_('column_cutover','derived_grid_read');
-  if(receiptCapacitySourceDigest_(source)!==(steps?steps.current_source_digest:approval.before_source_digest) || fresh.before.properties.sheetId!==archive.source.properties.sheetId ||
+  const sourceDigest=stepping?receiptCapacitySourceSnapshotDigest_(receiptCapacitySourceShape_(source)):receiptCapacitySourceDigest_(source);
+  if(sourceDigest!==(steps?steps.current_source_digest:approval.before_source_digest) || fresh.before.properties.sheetId!==archive.source.properties.sheetId ||
      fresh.before.properties.gridProperties.rowCount!==archive.source.properties.gridProperties.rowCount+600 ||
      fresh.before.properties.gridProperties.columnCount!==archive.source.properties.gridProperties.columnCount)fail();
   receiptHostedTrace_('column_cutover','derived_source_verified');
@@ -1035,14 +1072,21 @@ function receiptCapacityDerivedRecord_(operation,key) {
      receiptCanonical_(record.before_operation)!==receiptCanonical_(before) || receiptSheetsHash_(receiptCanonical_(before))!==a.operation_digest ||
      !Array.isArray(record.steps) || record.steps.length>64 || !Array.isArray(record.resumptions) || record.resumptions.length>64)fail();
   const values=Object.hasOwn(record,'values')?record.values:{},used=new Set();
-  for(const step of record.steps)for(const key of ['proposal','preimage'])
-    for(const reference of receiptCapacityDerivedReferences_(receiptCapacityDerivedUnpack_(step?.[key],null,true)))used.add(reference);
+  // Decode and authenticate each immutable packed value once per RPC. Each
+  // reconstructed history prefix still has to match its own approved digest.
+  const decoded=record.steps.map(step=>{
+    const proposal=receiptCapacityDerivedUnpack_(step?.proposal,null,true);
+    const preimage=receiptCapacityDerivedUnpack_(step?.preimage,null,true);
+    const references=new Set([...receiptCapacityDerivedReferences_(proposal),...receiptCapacityDerivedReferences_(preimage)]);
+    for(const key of references)used.add(key);
+    return {proposal,preimage,references};
+  });
   if(!values || typeof values!=='object' || Array.isArray(values) || receiptCanonical_(Object.keys(values).sort())!==receiptCanonical_([...used].sort()))fail();
   const cache=new Map();for(const key of used)receiptCapacityDerivedValue_(values,key,cache);
   let current=a.before_source_digest;
   record.steps.forEach((step,index)=>{
-    const p=receiptCapacityDerivedUnpack_(step?.proposal,values);
-    const inverse=receiptCapacityDerivedUnpack_(step?.preimage,values);
+    const p=receiptCapacityDerivedExpand_(decoded[index].proposal,values,cache);
+    const inverse=receiptCapacityDerivedExpand_(decoded[index].preimage,values,cache);
     if(!receiptCapacityDerivedPreimage_(inverse) ||
        !purposeKeys_(step,['phase','before_source_digest','proposal','after_source_digest','preimage']) || step.before_source_digest!==current ||
        !['started','verified'].includes(step.phase) || step.phase==='started' && (record.phase!=='running' || index!==record.steps.length-1) ||
@@ -1065,14 +1109,13 @@ function receiptCapacityDerivedRecord_(operation,key) {
        !['operation_digest','before_native_sha256','before_source_digest'].every(k=>typeof a[k]==='string' && /^[a-f0-9]{64}$/.test(a[k])) ||
        a.before_source_digest!==proof.after_source_digest || proof.effect!=='read_only' &&
        (proof.step===0 || record.steps[proof.step-1].phase!=='verified' || record.steps[proof.step-1].after_source_digest!==proof.after_source_digest))fail();
-    const checkpoint=JSON.parse(JSON.stringify(operation)),prior=checkpoint.derived_steps;checkpoint.phase=proof.phase;
-    prior.phase='running';prior.steps=prior.steps.slice(0,proof.step);prior.resumptions=prior.resumptions.slice(0,index);
+    const prior={...record,phase:'running',steps:record.steps.slice(0,proof.step),resumptions:record.resumptions.slice(0,index)};
+    const checkpoint={...operation,phase:proof.phase,derived_steps:prior};
     if(Object.hasOwn(prior,'values')) {
-      const keep=new Set();for(const step of prior.steps)for(const key of ['proposal','preimage'])
-        for(const ref of receiptCapacityDerivedReferences_(receiptCapacityDerivedUnpack_(step[key],null,true)))keep.add(ref);
+      const keep=new Set();for(let i=0;i<proof.step;i++)for(const ref of decoded[i].references)keep.add(ref);
       prior.values=Object.fromEntries([...keep].sort().map(key=>[key,values[key]]));
     }
-    if(proof.effect!=='read_only')Object.assign(prior.steps.at(-1),{phase:'started',after_source_digest:''});
+    if(proof.effect!=='read_only')prior.steps[prior.steps.length-1]={...prior.steps.at(-1),phase:'started',after_source_digest:''};
     const last=prior.steps.at(-1);prior.current_source_digest=last?(last.phase==='verified'?last.after_source_digest:last.before_source_digest):record.approval.before_source_digest;
     if(proof.phase==='started'){delete checkpoint.readback;prior.readback={};}
     if(receiptSheetsHash_(receiptCanonical_(checkpoint))!==a.operation_digest)fail();
@@ -1121,8 +1164,8 @@ function receiptCapacityDerivedValue_(values,key,cache=new Map()) {
      receiptCapacitySnapshotDigest_(value)!==key)throw Error('receipt_capacity_derived_value');
   cache.set(key,value);return value;
 }
-function receiptCapacityDerivedExpand_(value,values) {
-  const cache=new Map(),visit=v=>{
+function receiptCapacityDerivedExpand_(value,values,cache=new Map()) {
+  const visit=v=>{
     if(purposeKeys_(v,['derived_value_sha256']))return receiptCapacityDerivedValue_(values,v.derived_value_sha256,cache);
     if(Array.isArray(v))return v.map(visit);
     if(v && typeof v==='object')return Object.fromEntries(Object.entries(v).map(([key,item])=>[key,visit(item)]));
@@ -1252,7 +1295,13 @@ function receiptColumnArchiveUnpack_(packed) {
 function receiptColumnEntered_(cell) {
   return Object.fromEntries(REVIEW_COLUMN_CELL_FIELDS.filter(k=>Object.prototype.hasOwnProperty.call(cell,k)).map(k=>[k,cell[k]]));
 }
-function receiptColumnCellRuns_(cells,sheetId) {
+function receiptColumnEffectiveValue_(cell) {
+  const value=cell.effectiveValue || {},keys=Object.keys(value);
+  if(!keys.length)return '';
+  if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]))throw Error('column_cutover_cell_error');
+  return value[keys[0]];
+}
+function receiptColumnCellRuns_(cells,sheetId,validateEffective=false) {
   const out=[],mask=REVIEW_COLUMN_CELL_FIELDS.join(','),signatures=new Map();
   const canonical=cell=>{
     // Key by immutable complete JSON, never object identity or a stale sheet.
@@ -1262,8 +1311,10 @@ function receiptColumnCellRuns_(cells,sheetId) {
     const value=receiptCanonical_(cell);if(signatures.size<4096)signatures.set(key,value);return value;
   };
   for(let col=0;col<cells[0].length;col++) {
+    if(validateEffective)receiptColumnEffectiveValue_(cells[0][col]);
     let start=0,prior=receiptColumnEntered_(cells[0][col]),priorKey=canonical(prior);
     for(let row=1;row<=cells.length;row++) {
+      if(validateEffective && row<cells.length)receiptColumnEffectiveValue_(cells[row][col]);
       const current=row<cells.length?receiptColumnEntered_(cells[row][col]):null;
       const currentKey=canonical(current);
       if(currentKey!==priorKey) {
@@ -1277,10 +1328,10 @@ function receiptColumnCellRuns_(cells,sheetId) {
 function receiptColumnLegacyBackup_(c) {
   return receiptColumnGridBackup_(c,false);
 }
-function receiptColumnGridBackup_(c,capacity) {
+function receiptColumnGridBackup_(c,capacity,adaptive=false) {
   const sheet=SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認');
   const fields='spreadsheetId,sheets(properties,protectedRanges,merges,charts,slicers,tables,conditionalFormats,bandedRanges,basicFilter,filterViews,developerMetadata,rowGroups,columnGroups,data(startRow,startColumn,rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns,effectiveValue)),rowMetadata(pixelSize,hiddenByUser,developerMetadata),columnMetadata(pixelSize,hiddenByUser,developerMetadata)))';
-  let reads=0,lastRead=0;
+  let reads=0,lastRead=0,lastBodyLength=0;
   function get(range) {
     if(++reads>96)throw Error('column_cutover_read_budget');
     // Full CellData is much larger than values. Keep requests below the
@@ -1289,8 +1340,11 @@ function receiptColumnGridBackup_(c,capacity) {
     lastRead=Date.now();
     const response=UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/'+c.spreadsheet_id+'?prettyPrint=false&ranges='+encodeURIComponent(range)+'&fields='+encodeURIComponent(fields),
       {method:'get',followRedirects:false,muteHttpExceptions:true,headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()}});
-    if(response.getResponseCode()!==200)throw Error('column_cutover_read_unknown');
-    const text=response.getContentText();let value;
+    if(response.getResponseCode()!==200) {
+      if(adaptive)throw Error(receiptReviewReadDiagnostic_(response));
+      throw Error('column_cutover_read_unknown');
+    }
+    const text=response.getContentText();lastBodyLength=text.length;let value;
     // Only successful read responses can be subdivided. Never retry a write,
     // network failure, HTTP rejection or a single-row malformed response.
     if(text.length>8000000)return null;
@@ -1312,7 +1366,7 @@ function receiptColumnGridBackup_(c,capacity) {
     const part=get("'確認'!A"+(start+1)+':'+last+end);
     if(!part) {
       if(end-start<=1)throw Error('column_cutover_read_unknown');
-      const middle=start+Math.floor((end-start)/2);collect(start,middle);collect(middle,end);return;
+      const middle=start+Math.floor((end-start)/2);collect(start,middle);return collect(middle,end);
     }
     if(receiptCanonical_(part.properties)!==receiptCanonical_(p) ||
        receiptCanonical_(Object.fromEntries(Object.entries(part).filter(([k])=>!['properties','data'].includes(k))))!==receiptCanonical_(metadata))
@@ -1323,15 +1377,19 @@ function receiptColumnGridBackup_(c,capacity) {
       (block.rowMetadata || []).forEach((v,i)=>{rows[sr+i]=v;});
       (block.columnMetadata || []).forEach((v,i)=>{cols[sc+i]=v;});
     }
+    return {rows:end-start,length:lastBodyLength};
   }
-  for(let start=0;start<g.rowCount;start+=step)collect(start,Math.min(g.rowCount,start+step));
+  const maxStep=Math.max(step,Math.floor(32000/g.columnCount));
+  let next=step;
+  for(let start=0;start<g.rowCount;) {
+    const end=Math.min(g.rowCount,start+next),sample=collect(start,end);
+    if(adaptive)next=Math.max(1,Math.min(maxStep,2*sample.rows,Math.floor(sample.rows*6400000/Math.max(1,sample.length))));
+    start=end;
+  }
+  // Derived steps consume the full grid and writable runs, not a second scalar matrix.
   const answer={source:{spreadsheet_id:c.spreadsheet_id,properties:p,sheet_metadata:metadata,row_metadata:rows,column_metadata:cols,
-    cells:receiptColumnCellRuns_(cells,p.sheetId)},values:cells.map(row=>row.map(cell=>{
-      const v=cell.effectiveValue || {},keys=Object.keys(v);
-      if(!keys.length)return '';
-      if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]))throw Error('column_cutover_cell_error');
-      return v[keys[0]];
-    }))};
+    cells:receiptColumnCellRuns_(cells,p.sheetId,adaptive)}};
+  if(!adaptive)answer.values=cells.map(row=>row.map(receiptColumnEffectiveValue_));
   if(capacity)answer.before={spreadsheet_id:c.spreadsheet_id,properties:p,cells,row_metadata:rows,column_metadata:cols,sheet_metadata:metadata};
   return answer;
 }
