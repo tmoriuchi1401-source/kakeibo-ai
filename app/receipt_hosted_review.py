@@ -38,7 +38,7 @@ class OwnerReviewPort:
         return self._execute('receiptHostedBackend',[dict(action=action,**data)])
 
     def _execute(self, function, parameters):
-        from .receipt_execution_diagnostics import RPC_CAPACITY_ACTIONS, RPC_FUNCTIONS, mark
+        from .receipt_execution_diagnostics import RPC_CAPACITY_ACTIONS, RPC_FUNCTIONS, mark, rpc_429_detail
         if function not in RPC_FUNCTIONS:
             raise StateError('receipt_review_command_forbidden')
         action=parameters[0].get('action') if function in {'receiptHostedBackend','receiptHostedPostValidated'} else None
@@ -72,6 +72,10 @@ class OwnerReviewPort:
             error.receipt_rpc_operation = operation
             error.receipt_rpc_http_status = status
             error.receipt_rpc_elapsed_ms = round((monotonic() - started) * 1000)
+            if status == 429:
+                detail = rpc_429_detail(response)
+                error.receipt_rpc_quota_reason = detail.get('rpc_quota_reason')
+                error.receipt_rpc_retry_after_seconds = detail.get('rpc_retry_after_seconds')
             raise
 
     def _result(self, body):

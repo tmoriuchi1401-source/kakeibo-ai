@@ -2,6 +2,8 @@
 import json
 import re
 from pathlib import Path
+from decimal import Decimal, ROUND_CEILING
+from email.utils import parsedate_to_datetime
 
 PHASES = frozenset({'context', 'parent', 'owner', 'catalog', 'native', 'pdf_owner',
                     'state_install', 'intake', 'registration', 'readback'})
@@ -30,12 +32,64 @@ RPC_FUNCTIONS = frozenset({
     'receiptHostedNormalScopeStatus', 'receiptReviewCapacityFinancialStatus',
 })
 RPC_CAPACITY_ACTIONS = frozenset({'capacity_plan_derived_step', 'capacity_apply_derived_step'})
+QUOTA_REASONS = frozenset({'RATE_LIMIT_EXCEEDED', 'USER_RATE_LIMIT_EXCEEDED', 'QUOTA_EXCEEDED',
+                            'RESOURCE_EXHAUSTED', 'CONCURRENT_LIMIT_EXCEEDED', 'QUOTA_FAILURE'})
 BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS',
     'RESOURCE_EXHAUSTED','FAILED_PRECONDITION','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','INTERNAL','UNAVAILABLE','DATA_LOSS','DEADLINE_EXCEEDED'})
 BATCH_KINDS=frozenset({'unknown','repeatCell','updateCells','createDeveloperMetadata','deleteDeveloperMetadata',
     'updateProtectedRange','updateSheetProperties','updateDimensionProperties','updateBorders','addDimensionGroup',
     'updateDimensionGroup','deleteDimensionGroup','insertDimension','deleteDimension','appendDimension','setDataValidation'})
 _current_phase = 'context'
+
+
+def rpc_429_detail(response):
+    """Only fixed reason codes and bounded delays. Never retain response text."""
+    result = {}
+    retry_after = response.headers.get('Retry-After')
+    if isinstance(retry_after, str) and re.fullmatch(r'[0-9]{1,5}', retry_after) and int(retry_after) <= 86400:
+        result['rpc_retry_after_seconds'] = int(retry_after)
+    elif isinstance(retry_after, str) and len(retry_after) == 29 and retry_after.endswith(' GMT'):
+        server_date = response.headers.get('Date')
+        if isinstance(server_date, str) and len(server_date) == 29 and server_date.endswith(' GMT'):
+            try:
+                delay = int((parsedate_to_datetime(retry_after) - parsedate_to_datetime(server_date)).total_seconds())
+            except (ValueError, TypeError, OverflowError):
+                delay = -1
+            if 0 <= delay <= 86400:
+                result['rpc_retry_after_seconds'] = delay
+    content = response.content
+    if not isinstance(content, bytes) or not (0 < len(content) <= 16384):
+        return result
+    try:
+        payload = json.loads(content)
+    except (ValueError, RecursionError):
+        return result
+    error = payload.get('error') if type(payload) is dict else None
+    if type(error) is not dict or error.get('code') != 429:
+        return result
+    if error.get('status') == 'RESOURCE_EXHAUSTED':
+        result['rpc_quota_reason'] = 'RESOURCE_EXHAUSTED'
+    details = error.get('details')
+    reasons = set()
+    delays = set()
+    for detail in details[:16] if type(details) is list else []:
+        if type(detail) is not dict:
+            continue
+        kind, reason = detail.get('@type'), detail.get('reason')
+        if kind == 'type.googleapis.com/google.rpc.ErrorInfo' and isinstance(reason, str) and reason in QUOTA_REASONS:
+            reasons.add(reason)
+        if kind == 'type.googleapis.com/google.rpc.QuotaFailure':
+            result.setdefault('rpc_quota_reason', 'QUOTA_FAILURE')
+        delay = detail.get('retryDelay')
+        if kind == 'type.googleapis.com/google.rpc.RetryInfo' and isinstance(delay, str) and re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,9})?s', delay):
+            seconds = int(Decimal(delay[:-1]).to_integral_value(rounding=ROUND_CEILING))
+            if seconds <= 86400:
+                delays.add(seconds)
+    if len(reasons) == 1:
+        result['rpc_quota_reason'] = reasons.pop()
+    if len(delays) == 1:
+        result.setdefault('rpc_retry_after_seconds', delays.pop())
+    return result
 
 
 def sheet_batch(value):
@@ -88,6 +142,13 @@ def safe(value):
     status = value.get('rpc_http_status')
     if type(status) is int and 100 <= status <= 599:
         out['rpc_http_status'] = status
+    if status == 429 and out.get('rpc_error') == 'http_rejected':
+        reason = value.get('rpc_quota_reason')
+        if isinstance(reason, str) and reason in QUOTA_REASONS:
+            out['rpc_quota_reason'] = reason
+        retry_after = value.get('rpc_retry_after_seconds')
+        if type(retry_after) is int and 0 <= retry_after <= 86400:
+            out['rpc_retry_after_seconds'] = retry_after
     elapsed = value.get('rpc_elapsed_ms')
     if type(elapsed) is int and 0 <= elapsed <= 86_400_000:
         out['rpc_elapsed_ms'] = elapsed
@@ -127,6 +188,8 @@ def failure(error, phase=None):
         rpc_error=getattr(error,'receipt_rpc_error',None),
         rpc_operation=getattr(error,'receipt_rpc_operation',None),
         rpc_http_status=getattr(error,'receipt_rpc_http_status',None),
+        rpc_quota_reason=getattr(error,'receipt_rpc_quota_reason',None),
+        rpc_retry_after_seconds=getattr(error,'receipt_rpc_retry_after_seconds',None),
         rpc_elapsed_ms=getattr(error,'receipt_rpc_elapsed_ms',None),
         sheets_batch=getattr(error,'receipt_sheets_batch',None),
         sheets_read=getattr(error,'receipt_sheets_read',None),
