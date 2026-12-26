@@ -1072,14 +1072,21 @@ function receiptCapacityDerivedRecord_(operation,key) {
      receiptCanonical_(record.before_operation)!==receiptCanonical_(before) || receiptSheetsHash_(receiptCanonical_(before))!==a.operation_digest ||
      !Array.isArray(record.steps) || record.steps.length>64 || !Array.isArray(record.resumptions) || record.resumptions.length>64)fail();
   const values=Object.hasOwn(record,'values')?record.values:{},used=new Set();
-  for(const step of record.steps)for(const key of ['proposal','preimage'])
-    for(const reference of receiptCapacityDerivedReferences_(receiptCapacityDerivedUnpack_(step?.[key],null,true)))used.add(reference);
+  // Decode and authenticate each immutable packed value once per RPC. Each
+  // reconstructed history prefix still has to match its own approved digest.
+  const decoded=record.steps.map(step=>{
+    const proposal=receiptCapacityDerivedUnpack_(step?.proposal,null,true);
+    const preimage=receiptCapacityDerivedUnpack_(step?.preimage,null,true);
+    const references=new Set([...receiptCapacityDerivedReferences_(proposal),...receiptCapacityDerivedReferences_(preimage)]);
+    for(const key of references)used.add(key);
+    return {proposal,preimage,references};
+  });
   if(!values || typeof values!=='object' || Array.isArray(values) || receiptCanonical_(Object.keys(values).sort())!==receiptCanonical_([...used].sort()))fail();
   const cache=new Map();for(const key of used)receiptCapacityDerivedValue_(values,key,cache);
   let current=a.before_source_digest;
   record.steps.forEach((step,index)=>{
-    const p=receiptCapacityDerivedUnpack_(step?.proposal,values);
-    const inverse=receiptCapacityDerivedUnpack_(step?.preimage,values);
+    const p=receiptCapacityDerivedExpand_(decoded[index].proposal,values,cache);
+    const inverse=receiptCapacityDerivedExpand_(decoded[index].preimage,values,cache);
     if(!receiptCapacityDerivedPreimage_(inverse) ||
        !purposeKeys_(step,['phase','before_source_digest','proposal','after_source_digest','preimage']) || step.before_source_digest!==current ||
        !['started','verified'].includes(step.phase) || step.phase==='started' && (record.phase!=='running' || index!==record.steps.length-1) ||
@@ -1102,14 +1109,13 @@ function receiptCapacityDerivedRecord_(operation,key) {
        !['operation_digest','before_native_sha256','before_source_digest'].every(k=>typeof a[k]==='string' && /^[a-f0-9]{64}$/.test(a[k])) ||
        a.before_source_digest!==proof.after_source_digest || proof.effect!=='read_only' &&
        (proof.step===0 || record.steps[proof.step-1].phase!=='verified' || record.steps[proof.step-1].after_source_digest!==proof.after_source_digest))fail();
-    const checkpoint=JSON.parse(JSON.stringify(operation)),prior=checkpoint.derived_steps;checkpoint.phase=proof.phase;
-    prior.phase='running';prior.steps=prior.steps.slice(0,proof.step);prior.resumptions=prior.resumptions.slice(0,index);
+    const prior={...record,phase:'running',steps:record.steps.slice(0,proof.step),resumptions:record.resumptions.slice(0,index)};
+    const checkpoint={...operation,phase:proof.phase,derived_steps:prior};
     if(Object.hasOwn(prior,'values')) {
-      const keep=new Set();for(const step of prior.steps)for(const key of ['proposal','preimage'])
-        for(const ref of receiptCapacityDerivedReferences_(receiptCapacityDerivedUnpack_(step[key],null,true)))keep.add(ref);
+      const keep=new Set();for(let i=0;i<proof.step;i++)for(const ref of decoded[i].references)keep.add(ref);
       prior.values=Object.fromEntries([...keep].sort().map(key=>[key,values[key]]));
     }
-    if(proof.effect!=='read_only')Object.assign(prior.steps.at(-1),{phase:'started',after_source_digest:''});
+    if(proof.effect!=='read_only')prior.steps[prior.steps.length-1]={...prior.steps.at(-1),phase:'started',after_source_digest:''};
     const last=prior.steps.at(-1);prior.current_source_digest=last?(last.phase==='verified'?last.after_source_digest:last.before_source_digest):record.approval.before_source_digest;
     if(proof.phase==='started'){delete checkpoint.readback;prior.readback={};}
     if(receiptSheetsHash_(receiptCanonical_(checkpoint))!==a.operation_digest)fail();
@@ -1158,8 +1164,8 @@ function receiptCapacityDerivedValue_(values,key,cache=new Map()) {
      receiptCapacitySnapshotDigest_(value)!==key)throw Error('receipt_capacity_derived_value');
   cache.set(key,value);return value;
 }
-function receiptCapacityDerivedExpand_(value,values) {
-  const cache=new Map(),visit=v=>{
+function receiptCapacityDerivedExpand_(value,values,cache=new Map()) {
+  const visit=v=>{
     if(purposeKeys_(v,['derived_value_sha256']))return receiptCapacityDerivedValue_(values,v.derived_value_sha256,cache);
     if(Array.isArray(v))return v.map(visit);
     if(v && typeof v==='object')return Object.fromEntries(Object.entries(v).map(([key,item])=>[key,visit(item)]));
