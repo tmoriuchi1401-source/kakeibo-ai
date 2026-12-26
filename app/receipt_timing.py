@@ -10,8 +10,9 @@ from inspect import signature
 import re, sys, time
 
 PREFIX='KAKEIBO_RECEIPT_TIMING '
+CAPACITY_STAGES={'capacity_plan','capacity_recheck','capacity_apply','capacity_readback'}
 STAGES={'preparation','execution','drive_read','pdf_decode','pdf_render','local_ocr',
-        'privacy','sheets_read','gemini','retry_wait','accounting_validation','readback','source_verification'}
+        'privacy','sheets_read','gemini','retry_wait','accounting_validation','readback','source_verification'}|CAPACITY_STAGES
 PHASES={'preparation','execution','synthetic'}
 LEVELS={'run','source','page','unit'}
 REASONS={'none','time_start','finish_reserve','sheet_attempts','gemini_attempts',
@@ -24,12 +25,14 @@ _ACTIVE=ContextVar('receipt_timing',default=None)
 def safe(row):
     if type(row)is not dict or set(row)!=set(FIELDS):return None
     enums={'phase':PHASES,'stage':STAGES,'level':LEVELS,'reason':REASONS,
-           'event_type':{'duration','admission','deferral'},
-           'outcome':{'returned','raised','allowed','deferred'},
+           'event_type':{'duration','admission','deferral','start'},
+           'outcome':{'returned','raised','allowed','deferred','started'},
            'budget_kind':{'none','prepare','work','analysis','write','projection'}}
     if any(type(row[k])is not str or row[k]not in choices for k,choices in enums.items()):return None
     if any(type(row[k])is not int or not 0<=row[k]<=10000000 for k in set(FIELDS)-set(enums)):return None
     if any(row[k]not in (0,1)for k in ('time_start_blocked','finish_reserve_blocked','sheet_attempts_blocked')):return None
+    if (row['event_type']=='start' or row['outcome']=='started') and (
+            row['stage'] not in CAPACITY_STAGES|{'gemini'} or (row['event_type'],row['outcome'])!=('start','started')):return None
     return {k:row[k]for k in FIELDS}
 
 def line(row):
@@ -115,7 +118,7 @@ def event(stage,**fields):
         if observer:observer.record(stage,**fields)
     except Exception:pass
 
-def timed(stage,*,level=None,key_arg=None):
+def timed(stage,*,level=None,key_arg=None,report_start=False):
     if stage not in STAGES:raise ValueError('receipt_timing_stage_invalid')
     def decorate(function):
         key_name=tuple(signature(function).parameters)[key_arg]if type(key_arg)is int else key_arg
@@ -128,6 +131,7 @@ def timed(stage,*,level=None,key_arg=None):
                 if level:
                     key=args[key_arg]if type(key_arg)is int and len(args)>key_arg else kwargs.get(key_name)
                     observer.select(level,key)
+                if report_start:event(stage,event_type='start',outcome='started')
                 frame=[observer.clock(),0.0];observer.stack.append(frame)
                 if stage=='gemini':observer.gemini_attempts+=1
             except Exception:frame=None

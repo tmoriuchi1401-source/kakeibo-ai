@@ -10,6 +10,7 @@ import json,re,sys,time
 from . import receipt_review_capacity_cutover as c,receipt_capacity_completion as old
 from .receipt_review_capacity_restore import source_digest,source_equal,snapshot_digest,archive_plan
 from .page_receipt_model import digest
+from .receipt_timing import timed
 from .receipt_generated_validation import MASK as VALIDATION_MASK,patch as validation_patch,owned as owned_validation,postimage as validation_postimage
 
 SCHEMA='receipt-capacity-derived-steps-v1'
@@ -433,6 +434,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     resuming=approval['schema']==RESUME_SCHEMA
     frozen=original['derived_steps']['before_operation']if resuming else original
     unrelated=observe()
+    next_delta=None
+    reconcile_delta=None
     if maintenance is None:no_effect.observation(native.value,key,interrupted(frozen,config),unrelated)
     else:
         from .receipt_stopped_capacity_parent import checked as maintenance_checked,validate_observation,reference
@@ -440,6 +443,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         c.require(keep_stopped and resuming and all(maintenance[k]==approval[k]for k in ('before_native_sha256','record_digest','operation_digest')))
         c.require(approval['approval_reference']==reference(maintenance))
         validate_observation(native.value,key,interrupted(frozen,config),unrelated,maintenance)
+        next_delta=maintenance.get('next_delta')
+        reconcile_delta=maintenance.get('reconcile_delta')
     image,catalog,requests=capture()
     if resuming:c.require(catalog==plan['catalog_rows']and requests==plan['request_rows']);partial=dict(partial_source_digest=source_digest(c.source_guard(image)))
     else:partial=partial_readback(plan,image,catalog,requests)
@@ -452,12 +457,23 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     reconciliation=None
     if resuming:
         record=guard_record(original,complete=False);last=record['steps'][-1]if record['steps']else None
+        if next_delta is not None:
+            c.require(phase=='started' and (last is None or last['phase']=='verified')
+                and len(record['resumptions'])<LIMIT and len(record['steps'])<LIMIT)
+        if reconcile_delta is not None:
+            c.require(phase=='started' and last is not None and last['phase']=='started'
+                and len(record['resumptions'])<LIMIT)
+            pending=unpack_proposal(last['proposal'],record.get('values',{}))
+            c.require(all(pending[field]==reconcile_delta[field] for field in ('digest','cells')))
         from .receipt_stopped_capacity_parent import reference_proof
         c.require(maintenance is not None or not any(reference_proof(p['approval']['approval_reference'])is not None for p in record['resumptions']))
         if last and last['phase']=='started':reconciliation=reconcile_pending(plan,image,last,record.get('values',{}))
         else:
             c.require(record['current_source_digest']==approval['before_source_digest'])
             reconciliation=dict(effect='read_only',after_source_digest=approval['before_source_digest'])
+        if reconcile_delta is not None:
+            c.require(reconciliation['effect']==reconcile_delta['effect']
+                and observe()==unrelated and status(False,True));guard()
         if phase!='started':
             c.require(not last or last['phase']=='verified')
             c.require(verify(plan,*observed_status)==record['readback']==original.get('readback'))
@@ -468,6 +484,8 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     if keep_stopped and phase=='verified':
         c.require(observe()==unrelated and status(False,True));guard()
         return counts
+    if next_delta is not None:
+        c.require(time.monotonic()-started<MAX_RUN_SECONDS)
     whole=deepcopy(native.value)
     if resuming:
         record=whole[c.HISTORY][key]['derived_steps'];last=record['steps'][-1]if record['steps']else None
@@ -478,8 +496,33 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         record['resumptions'].append(dict(approval=deepcopy(approval),step=len(record['steps']),phase=phase,**reconciliation))
     else:whole[c.HISTORY][key]['derived_steps']=dict(schema=SCHEMA,phase='running',approval=deepcopy(approval),
         before_operation=original,current_source_digest=approval['before_source_digest'],steps=[],readback={},resumptions=[],values={})
+    if reconcile_delta is not None:guard_record(whole[c.HISTORY][key],complete=False)
     c.save(native,whole);guard()
+    if reconcile_delta is not None:
+        c.require(observe()==unrelated and status(False,True));guard()
+        print(json.dumps(dict(event='receipt_capacity_delta_reconciled',effect=reconciliation['effect'],
+            migration_complete=False,financial_writes=0)),file=sys.stderr,flush=True)
+        return counts
     def rpc(action):return port.cutover_columns('capacity_'+action,key,native.transport.binding.file_id,sha256(native.payload).hexdigest())
+
+    @timed('capacity_plan',report_start=True)
+    def plan_delta():
+        return rpc('plan_derived_step')
+
+    @timed('capacity_recheck',report_start=True)
+    def check_protected_state():
+        c.require(status(False,True) and observe()==unrelated);guard()
+
+    @timed('capacity_apply',report_start=True)
+    def apply_delta(proposal):
+        c.require(rpc('apply_derived_step')==dict(record_digest=key,delta_digest=proposal['digest'],financial_write_count=0))
+
+    @timed('capacity_readback',report_start=True)
+    def readback_delta(proposal,before):
+        after,after_catalog,after_requests=capture()
+        c.require(after_catalog==catalog and after_requests==requests and observe()==unrelated and status(False,True));guard()
+        return after,verify_delta(plan,before,after,proposal)
+
     if resuming and phase!='started':
         finish(native,key,native.value[c.HISTORY][key]['readback'],rpc=rpc,status=status,verify=verify,plan=plan,observe=observe,unrelated=unrelated,guard=guard)
         return counts
@@ -493,24 +536,37 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
             migration_complete=False,financial_writes=0)),file=sys.stderr,flush=True)
         return counts
     for admitted in range(LIMIT):
-        if admitted>=MAX_NEW_STEPS or time.monotonic()-started>=MAX_RUN_SECONDS:return checkpoint()
+        if admitted>=MAX_NEW_STEPS or time.monotonic()-started>=MAX_RUN_SECONDS:
+            c.require(next_delta is None)
+            return checkpoint()
         record=guard_record(native.value[c.HISTORY][key],complete=False)
         c.require(not record['steps'] or record['steps'][-1]['phase']=='verified')
         c.require(status(False,True) and observe()==unrelated);guard()
-        proposal=check_proposal(rpc('plan_derived_step'),plan)
+        proposal=check_proposal(plan_delta(),plan)
+        # A scope pinned to the canonical done response permits only the final
+        # independent readback. Any different result consumes the binding and
+        # stops before a new delta intent or apply.
+        if next_delta is not None:
+            c.require(all(proposal[field]==expected for field,expected in next_delta.items()))
+            c.require(proposal['kind']=='done' or time.monotonic()-started<MAX_RUN_SECONDS)
+            # The planner can hold the Script lock for minutes. Recheck protected
+            # observations before recording any apply intent or completion.
+            check_protected_state()
         if proposal['kind']=='done':break
-        if time.monotonic()-started>=MAX_RUN_SECONDS:return checkpoint()
+        if time.monotonic()-started>=MAX_RUN_SECONDS:
+            c.require(next_delta is None)
+            return checkpoint()
         c.require(len(record['steps'])<LIMIT)
         whole=deepcopy(native.value);next_record=whole[c.HISTORY][key]['derived_steps'];values=next_record.setdefault('values',{})
         next_record['steps'].append(dict(phase='started',before_source_digest=record['current_source_digest'],
             proposal=pack_proposal(proposal,values),after_source_digest='',preimage=capture_preimage(plan,image,proposal,values)))
         c.save(native,whole);guard()
-        c.require(rpc('apply_derived_step')==dict(record_digest=key,delta_digest=proposal['digest'],financial_write_count=0))
-        after,after_catalog,after_requests=capture()
-        c.require(after_catalog==catalog and after_requests==requests and observe()==unrelated and status(False,True));guard()
-        after_digest=verify_delta(plan,image,after,proposal)
+        apply_delta(proposal)
+        after,after_digest=readback_delta(proposal,image)
         whole=deepcopy(native.value);record=whole[c.HISTORY][key]['derived_steps'];record['steps'][-1].update(phase='verified',after_source_digest=after_digest)
         record['current_source_digest']=after_digest;c.save(native,whole);guard();image=after
+        if next_delta is not None:
+            return checkpoint()
     else:c.require(False)
     proof=verify(plan,False,True);c.require(proof['verified']is True)
     whole=deepcopy(native.value);op=whole[c.HISTORY][key];op.update(phase='verified',readback=deepcopy(proof));op['derived_steps']['readback']=deepcopy(proof)

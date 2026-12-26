@@ -9,7 +9,7 @@ from requests.exceptions import ReadTimeout,ConnectTimeout,SSLError
 
 from app.drive_run_state import StateError
 from app.receipt_hosted_review import OwnerReviewPort,RPC_TIMEOUT
-from app.receipt_execution_diagnostics import failure
+from app.receipt_execution_diagnostics import child_failure, failure, safe
 from app.production_ledger import initial_ledger,ProductionLedger
 from test_receipt_reimport_production import MemoryTransport
 from test_receipt_hosted_connection import script,hosted
@@ -58,6 +58,45 @@ def test_execution_api_failure_reason_is_bounded_and_never_replayed(body,code):
     report=failure(raised.value)
     assert report['rpc_error']==code and report['phase']=='registration' and 'PRIVATE' not in json.dumps(report)
     assert session.post.call_count==1
+
+
+def test_capacity_plan_http_rejection_reaches_parent_without_reading_body(monkeypatch):
+    from app import receipt_hosted_review
+
+    clock = iter([10.0, 128.104])
+    monkeypatch.setattr(receipt_hosted_review, 'monotonic', lambda: next(clock))
+    session = Mock()
+    response = session.post.return_value
+    response.status_code = 503
+    response.json.side_effect = AssertionError('body must stay unread')
+    port = OwnerReviewPort(session, 'synthetic-script-id', 'synthetic-deployment-id')
+    with pytest.raises(StateError) as raised:
+        port.cutover_columns('capacity_plan_derived_step', 'PRIVATE', 'PRIVATE', 'PRIVATE')
+    stdout = json.dumps(dict(failure=1, receipt_diagnostic=failure(raised.value)))
+    report = child_failure(stdout, '', default_phase='owner')
+    assert report['rpc_operation'] == 'capacity_plan_derived_step'
+    assert report['rpc_http_status'] == 503
+    assert report['rpc_elapsed_ms'] == 118104
+    assert report['rpc_error'] == 'http_rejected'
+    assert 'PRIVATE' not in stdout
+    response.json.assert_not_called()
+    session.post.assert_called_once()
+
+
+def test_invalid_json_keeps_status_and_omits_unknown_action_and_body():
+    session = Mock()
+    session.post.return_value.status_code = 200
+    session.post.return_value.json.side_effect = ValueError('PRIVATE response')
+    port = OwnerReviewPort(session, 'synthetic-script-id', 'synthetic-deployment-id')
+    with pytest.raises(StateError) as raised:
+        port.cutover_columns('PRIVATE action', 'PRIVATE', 'PRIVATE', 'PRIVATE')
+    report = failure(raised.value)
+    assert report['rpc_operation'] == 'receiptHostedColumnCutover'
+    assert report['rpc_http_status'] == 200
+    assert report['rpc_error'] == 'invalid_response'
+    assert 'PRIVATE' not in json.dumps(report)
+    assert safe({'rpc_http_status': True, 'rpc_operation': 'PRIVATE', 'rpc_elapsed_ms': -1}) == {}
+    session.post.assert_called_once()
 
 
 def test_lost_real_claim_response_keeps_native_fence_and_ready_parent(monkeypatch):
