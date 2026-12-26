@@ -140,7 +140,7 @@ class DriveProjectionStore:
 
 def merge_ranges(ranges):
     merged = []
-    for first, last in sorted(ranges):
+    for first, last in sorted(tuple(bounds) for bounds in ranges):
         if type(first) is not int or type(last) is not int or first < 2 or last < first:
             raise ProjectionError("projection_range_invalid")
         if merged and first <= merged[-1][1] + 1:
