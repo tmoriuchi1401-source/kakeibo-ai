@@ -20,6 +20,9 @@ REFERENCE='STOPPED_CAPACITY_OBSERVATION:'
 def reference(packet):
     packet=checked(packet)
     value=dict(schema=SCHEMA,evidence_reference=packet['evidence_reference'],parent_sha256=packet['parent_sha256'],financial_rebase=packet['financial_rebase'])
+    if 'formula_repair'in packet:
+        from .receipt_review_capacity_restore import snapshot_digest
+        value['formula_repair_digest']=snapshot_digest(packet['formula_repair'])
     text=REFERENCE+json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=True)
     require(len(text)<=1000)
     return text
@@ -29,8 +32,9 @@ def reference_proof(text):
     if not text.startswith(REFERENCE):return None
     try:value=json.loads(text[len(REFERENCE):])
     except ValueError:raise StateError('receipt_stopped_capacity_parent_changed')from None
-    require(type(value)is dict and set(value)=={'schema','evidence_reference','parent_sha256','financial_rebase'}and value['schema']==SCHEMA)
-    require(all(type(value[k])is str and re.fullmatch('[a-f0-9]{64}',value[k])for k in ('parent_sha256','evidence_reference')))
+    fields={'schema','evidence_reference','parent_sha256','financial_rebase'}
+    require(type(value)is dict and set(value)in (fields,fields|{'formula_repair_digest'})and value['schema']==SCHEMA)
+    require(all(type(value[k])is str and re.fullmatch('[a-f0-9]{64}',value[k])for k in value if k.endswith('_digest')or k in {'parent_sha256','evidence_reference'}))
     if value['financial_rebase']is not None:
         from .receipt_capacity_blank_grid_proof import checked as blank_checked
         blank_checked(value['financial_rebase'])
@@ -45,7 +49,11 @@ def require(value):
 def checked(value):
     fields={'schema','approval_reference','parent_exact_b64','parent_sha256','before_native_sha256',
         'record_digest','operation_digest','evidence_reference','financial_rebase'}
-    require(type(value)is dict and set(value) in (fields, fields|{'next_delta'}, fields|{'reconcile_delta'}))
+    require(type(value)is dict and set(value) in (fields, fields|{'next_delta'}, fields|{'reconcile_delta'}, fields|{'formula_repair'}))
+    if 'formula_repair'in value:
+        repair=value['formula_repair']
+        require(type(repair)is dict and set(repair)=={'pin_digest','delta_digest','after_digest','results_digest'}
+            and all(type(v)is str and re.fullmatch('[a-f0-9]{64}',v)for v in repair.values()))
     for key in ('next_delta', 'reconcile_delta'):
         if key not in value:continue
         delta=value[key]
