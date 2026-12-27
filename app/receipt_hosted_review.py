@@ -139,9 +139,11 @@ class OwnerReviewPort:
         return self._execute('receiptHostedPostValidated', [dict(action=action, request_id=rid,
             file_id=file_id, payload_sha256=payload_sha256)])
 
-    def cutover_columns(self,action,record_digest,file_id,payload_sha256):
-        return self._execute('receiptHostedColumnCutover',[dict(action=action,record_digest=record_digest,
-            file_id=file_id,payload_sha256=payload_sha256)])
+    def cutover_columns(self,action,record_digest,file_id,payload_sha256,*,formula_repair=None):
+        command=dict(action=action,record_digest=record_digest,file_id=file_id,payload_sha256=payload_sha256)
+        if formula_repair is not None:
+            command['formula_repair']=formula_repair
+        return self._execute('receiptHostedColumnCutover',[command])
 
     def capacity_financial_status(self):
         return self._execute('receiptReviewCapacityFinancialStatus',[])

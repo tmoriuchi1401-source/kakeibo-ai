@@ -145,8 +145,25 @@ function receiptColumnTotals_(e,m=receiptColumnLayout_()) {
   }
   const amount=e.schema==='receipt-review-b1'?at(3):'INDEX($6:$6,1,COLUMN())';
   const categoryBindings=compact && e.kind==='pdf_accounting'?',ma,'+at(receiptColumnOffset_(0,m)+3)+',mi,'+at(receiptColumnOffset_(0,m)+4):'';
-  const bind=f=>compact?'=LET(v,INDEX($1:$'+m.fields.length+',0,COLUMN()),itemsum,'+sum+categoryBindings+','+f.slice(1)+')':f;
-  return [bind(total),bind('=IF('+amount+'="","",'+amount+'-'+at(4)+')')];
+  const difference='=IF('+amount+'="","",'+amount+'-'+at(4)+')';
+  if(!compact)return [total,difference];
+  const ref=/INDEX\(v,(\d+)\)/g;
+  const body='itemsum,'+sum+categoryBindings+','+total.slice(1);
+  const used=[...new Set(Array.from(body.matchAll(ref),hit=>Number(hit[1])))].sort((a,b)=>a-b);
+  if(!used.length || used.some(r=>[4,5,6,'item_count'].includes(m.fields[r-1][1])))throw Error('receipt_formula_output_dependency');
+  const pieces=[];
+  for(const r of used) {
+    const last=pieces.at(-1);
+    if(last && !m.fields.slice(last[1],r-1).some(f=>[4,5,6,'item_count'].includes(f[1])))last[1]=r;
+    else pieces.push([r,r]);
+  }
+  const views=pieces.map(([lo,hi])=>'INDEX($'+lo+':$'+hi+',0,COLUMN())');
+  const vector=views.length===1?views[0]:'{'+views.join(';')+'}';
+  const offsets=new Map();let index=1;
+  for(const [lo,hi]of pieces)for(let r=lo;r<=hi;r++)offsets.set(r,index++);
+  const compactTotal='=LET(v,'+vector+','+body.replaceAll(ref,(_,r)=>'INDEX(v,'+offsets.get(Number(r))+')')+')';
+  const directDifference=difference.replaceAll(ref,(_,r)=>'INDEX($'+r+':$'+r+',1,COLUMN())');
+  return [compactTotal,directDifference];
 }
 function receiptColumnResult_(e,tax,policy,m=receiptColumnLayout_()) {
   if(e.schema==='receipt-review-b1' && e.candidate_rows.length>m.max_items)

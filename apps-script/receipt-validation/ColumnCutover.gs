@@ -472,7 +472,7 @@ function receiptCapacityVerifyInputs_(ss,ports,plan) {
     receiptCanonical_(inputs(rows[c.column-1] || []))!==receiptCanonical_(inputs(c.expanded))))throw Error('receipt_capacity_input_changed');
   return rows;
 }
-function receiptCapacityVerifyCapturedInputs_(before,plan) {
+function receiptCapacityVerifyCapturedInputs_(before,plan,approvedErrors=new Set()) {
   // The complete current CellData has ALREADY been read under this ScriptLock
   // and its full writable digest checked. Reuse that same fresh observation;
   // a second network reader is neither a newer ownership grant nor necessary.
@@ -494,7 +494,7 @@ function receiptCapacityVerifyCapturedInputs_(before,plan) {
      cells.slice(m.fields.length).some(row=>row.some(cell=>scalar(cell)!=='')))throw Error('receipt_capacity_captured_input');
   const cases=new Map(plan.cases.map(item=>[item.column,item]));
   for(let col=1;col<g.columnCount;col++) {
-    const values=m.fields.map(([,key],row)=>scalar(cells[row][col],key)),item=cases.get(col);
+    const values=m.fields.map(([,key],row)=>approvedErrors.has(row+':'+col)?'':scalar(cells[row][col],key)),item=cases.get(col);
     if(!item){if(values.some(v=>v!==''))throw Error('receipt_capacity_captured_input');continue;}
     const row=receiptColumnFrom_(values,item.entry,m),inputs=v=>v.filter((_,i)=>![4,5,6].includes(i));
     if(receiptCanonical_(inputs(row))!==receiptCanonical_(inputs(item.expanded)))throw Error('receipt_capacity_captured_input');
@@ -839,6 +839,7 @@ function receiptReviewCapacityFinancialStatus() {
   });
 }
 function receiptCapacityCommand_(command,c,props) {
+  if(['capacity_plan_formula_repair','capacity_apply_formula_repair'].includes(command?.action))return receiptCapacityFormulaRepair_(command,c,props);
   if(['capacity_plan_derived_step','capacity_apply_derived_step'].includes(command?.action))return receiptCapacityDerivedStep_(command,c,props);
   if(command?.action==='capacity_complete_derived')return receiptCapacityCompleteDerived_(command,c,props);
   if(typeof command?.action==='string' && command.action.startsWith('capacity_no_effect_'))return receiptCapacityNoEffectCommand_(command,c,props);
@@ -987,9 +988,9 @@ function receiptCapacityCommand_(command,c,props) {
 /** New derived-only intent after a positively checked partial migration.
  * Never sends the old structural/value batch. The original journal survives.
  */
-function receiptCapacityDerivedContext_(command,c,props,stepping=false) {
+function receiptCapacityDerivedContext_(command,c,props,stepping=false,repair=null) {
   const fail=()=>{throw Error('receipt_capacity_derived_completion_changed');};
-  if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256']) ||
+  if(!purposeKeys_(command,['action','record_digest','file_id','payload_sha256',...(repair?['formula_repair']:[])]) ||
      !/^[a-f0-9]{64}$/.test(command.record_digest) || !/^[A-Za-z0-9_-]{10,150}$/.test(command.file_id) ||
      !/^[a-f0-9]{64}$/.test(command.payload_sha256) || !receiptColumnActive_() ||
      receiptColumnLayout_().digest!==REVIEW_COLUMN_LAYOUT.digest || c.enabled ||
@@ -1032,14 +1033,14 @@ function receiptCapacityDerivedContext_(command,c,props,stepping=false) {
   if(ss.getOwner()?.getEmail()!==c.owner_email || ss.getEditors().some(user=>user.getEmail()!==c.owner_email) ||
      receiptCanonical_(ports.readCases())!==receiptCanonical_(archive.catalog_rows) || receiptCanonical_(ports.readRequests())!==receiptCanonical_(archive.request_rows))fail();
   receiptHostedTrace_('column_cutover','derived_grid_start');
-  const fresh=receiptColumnGridBackup_(c,true,stepping),source={...fresh.source};delete source.spreadsheet_id;
+  const fresh=receiptColumnGridBackup_(c,true,stepping,repair?.check),source={...fresh.source};delete source.spreadsheet_id;
   receiptHostedTrace_('column_cutover','derived_grid_read');
   const sourceDigest=stepping?receiptCapacitySourceSnapshotDigest_(receiptCapacitySourceShape_(source)):receiptCapacitySourceDigest_(source);
   if(sourceDigest!==(steps?steps.current_source_digest:approval.before_source_digest) || fresh.before.properties.sheetId!==archive.source.properties.sheetId ||
      fresh.before.properties.gridProperties.rowCount!==archive.source.properties.gridProperties.rowCount+600 ||
      fresh.before.properties.gridProperties.columnCount!==archive.source.properties.gridProperties.columnCount)fail();
   receiptHostedTrace_('column_cutover','derived_source_verified');
-  if(stepping)receiptCapacityVerifyCapturedInputs_(fresh.before,plan);
+  if(stepping)receiptCapacityVerifyCapturedInputs_(fresh.before,plan,repair?.verify());
   else {
     const rows=receiptColumnRead_(c,ss.getSheetByName('確認'),plan.cases.map(item=>item.entry)),inputs=row=>row.filter((_,i)=>![4,5,6].includes(i));
     if(rows.filter(row=>row[0]).length!==plan.cases.length || plan.cases.some(item=>
@@ -1138,6 +1139,61 @@ function receiptCapacityDerivedStep_(command,c,props) {
   receiptHostedTrace_('column_cutover','derived_step_returned');
   return {record_digest:command.record_digest,delta_digest:proposal.digest,financial_write_count:0};
 }
+
+/** Repair only the approved error observations in one previously verified formula step. */
+function receiptCapacityFormulaRepair_(command,c,props) {
+  const fail=()=>{throw Error('receipt_capacity_formula_repair_changed');};
+  const scope=command.formula_repair,apply=command.action==='capacity_apply_formula_repair';
+  if(!purposeKeys_(scope,['pin_digest','delta_digest','after_digest','results_digest']) ||
+     Object.values(scope).some(value=>typeof value!=='string' || !/^[a-f0-9]{64}$/.test(value)))fail();
+  const pin=[],coordinates=new Set(),key=(row,col)=>row+':'+col;
+  const repair={
+    check(cell,row,col) {
+      const effective=cell.effectiveValue;
+      if(!effective?.errorValue){receiptColumnEffectiveValue_(cell);return;}
+      const previous=cell.userEnteredValue?.formulaValue;
+      if(col<1 || ![4,5].includes(REVIEW_COLUMN_LAYOUT.fields[row]?.[1]) ||
+         !purposeKeys_(cell.userEnteredValue,['formulaValue']) || typeof previous!=='string' ||
+         !purposeKeys_(effective,['errorValue']) || !purposeKeys_(effective.errorValue,['type','message']) ||
+         effective.errorValue.type!=='REF' || typeof effective.errorValue.message!=='string' ||
+         !/循環|circular/i.test(effective.errorValue.message))fail();
+      pin.push({row,col,previous,error:effective});coordinates.add(key(row,col));
+      if(pin.length>28)fail();
+    },
+    verify() {
+      if(pin.length!==28 || coordinates.size!==28 || receiptCapacitySnapshotDigest_(pin)!==scope.pin_digest)fail();
+      return coordinates;
+    }
+  };
+  const context=receiptCapacityDerivedContext_(command,c,props,true,repair),record=context.steps;
+  const history=record.steps,last=history.at(-1),previous=history.at(apply?-2:-1);
+  if(record.phase!=='running' || previous?.phase!=='verified' || (apply && last?.phase!=='started'))fail();
+  const prior=receiptCapacityDerivedUnpack_(previous.proposal,record.values || {});
+  if(prior.kind!=='formulas')fail();
+  const {plan,archive,ss,ports}=context,shared=receiptCapacityRows_(plan,plan.before,archive.request_rows);
+  const approved=new Map(prior.payload.map(item=>[item.dataFilter.developerMetadataLookup.metadataId,item.values]));
+  const bindingByColumn=new Map(plan.cases.map(item=>[item.column,shared.rows.columnBindings.get(item.entry.case_id)]));
+  if(pin.some(({row,col,previous})=>approved.get(bindingByColumn.get(col))?.[row]?.[0]!==previous))fail();
+  for(const item of plan.cases)receiptColumnDecorate_(ss,0,item.entry,ports,false,shared);
+  const payload=shared.formulaData.flatMap((item,i)=>{
+    const col=plan.cases[i].column,values=item.values.map((value,row)=>coordinates.has(key(row,col))?value:[null]);
+    return values.some(value=>value[0]!==null)?[{...item,values}]:[];
+  });
+  const proposal=receiptCapacityDerivedProposal_('formulas',payload);
+  if(proposal.cells!==28 || proposal.digest!==scope.delta_digest)fail();
+  if(!apply)return proposal;
+  const proof=record.resumptions.at(-1),prefix='STOPPED_CAPACITY_OBSERVATION:';
+  const reference=proof?.approval?.approval_reference || '';
+  if(!reference.startsWith(prefix) || proof.step!==history.length-1 || proof.effect!=='read_only' ||
+     JSON.parse(reference.slice(prefix.length)).formula_repair_digest!==receiptCapacitySnapshotDigest_(scope) ||
+     receiptCanonical_(proposal)!==receiptCanonical_(receiptCapacityDerivedUnpack_(last.proposal,record.values || {})) ||
+     receiptCanonical_(receiptReviewConfig_())!==receiptCanonical_(c) ||
+     props.getProperty(REVIEW_STOP)!=='capacity:'+command.record_digest ||
+     ![null,'false'].includes(props.getProperty(REVIEW_REGISTER_ALLOWED)))fail();
+  receiptColumnFilteredWrite_(c,proposal.payload,'USER_ENTERED');
+  return {record_digest:command.record_digest,delta_digest:proposal.digest,financial_write_count:0};
+}
+
 function receiptCapacityDerivedUnpack_(packed,values=null,raw=false) {
   const fail=()=>{throw Error('receipt_capacity_derived_proposal_changed');};
   if(!(purposeKeys_(packed,['schema','length','sha256','archives']) || purposeKeys_(packed,['schema','length','sha256','typed_sha256','archives'])) || packed.schema!=='receipt-capacity-derived-proposal-v1' ||
@@ -1301,7 +1357,7 @@ function receiptColumnEffectiveValue_(cell) {
   if(keys.length!==1 || !['stringValue','numberValue','boolValue'].includes(keys[0]))throw Error('column_cutover_cell_error');
   return value[keys[0]];
 }
-function receiptColumnCellRuns_(cells,sheetId,validateEffective=false) {
+function receiptColumnCellRuns_(cells,sheetId,validateEffective=false,check=receiptColumnEffectiveValue_) {
   const out=[],mask=REVIEW_COLUMN_CELL_FIELDS.join(','),signatures=new Map();
   const canonical=cell=>{
     // Key by immutable complete JSON, never object identity or a stale sheet.
@@ -1311,10 +1367,10 @@ function receiptColumnCellRuns_(cells,sheetId,validateEffective=false) {
     const value=receiptCanonical_(cell);if(signatures.size<4096)signatures.set(key,value);return value;
   };
   for(let col=0;col<cells[0].length;col++) {
-    if(validateEffective)receiptColumnEffectiveValue_(cells[0][col]);
+    if(validateEffective)check(cells[0][col],0,col);
     let start=0,prior=receiptColumnEntered_(cells[0][col]),priorKey=canonical(prior);
     for(let row=1;row<=cells.length;row++) {
-      if(validateEffective && row<cells.length)receiptColumnEffectiveValue_(cells[row][col]);
+      if(validateEffective && row<cells.length)check(cells[row][col],row,col);
       const current=row<cells.length?receiptColumnEntered_(cells[row][col]):null;
       const currentKey=canonical(current);
       if(currentKey!==priorKey) {
@@ -1328,7 +1384,7 @@ function receiptColumnCellRuns_(cells,sheetId,validateEffective=false) {
 function receiptColumnLegacyBackup_(c) {
   return receiptColumnGridBackup_(c,false);
 }
-function receiptColumnGridBackup_(c,capacity,adaptive=false) {
+function receiptColumnGridBackup_(c,capacity,adaptive=false,check) {
   const sheet=SpreadsheetApp.openById(c.spreadsheet_id).getSheetByName('確認');
   const fields='spreadsheetId,sheets(properties,protectedRanges,merges,charts,slicers,tables,conditionalFormats,bandedRanges,basicFilter,filterViews,developerMetadata,rowGroups,columnGroups,data(startRow,startColumn,rowData(values(userEnteredValue,userEnteredFormat,dataValidation,note,textFormatRuns,chipRuns,effectiveValue)),rowMetadata(pixelSize,hiddenByUser,developerMetadata),columnMetadata(pixelSize,hiddenByUser,developerMetadata)))';
   let reads=0,lastRead=0,lastBodyLength=0;
@@ -1388,7 +1444,7 @@ function receiptColumnGridBackup_(c,capacity,adaptive=false) {
   }
   // Derived steps consume the full grid and writable runs, not a second scalar matrix.
   const answer={source:{spreadsheet_id:c.spreadsheet_id,properties:p,sheet_metadata:metadata,row_metadata:rows,column_metadata:cols,
-    cells:receiptColumnCellRuns_(cells,p.sheetId,adaptive)}};
+    cells:receiptColumnCellRuns_(cells,p.sheetId,adaptive,check)}};
   if(!adaptive)answer.values=cells.map(row=>row.map(receiptColumnEffectiveValue_));
   if(capacity)answer.before={spreadsheet_id:c.spreadsheet_id,properties:p,cells,row_metadata:rows,column_metadata:cols,sheet_metadata:metadata};
   return answer;

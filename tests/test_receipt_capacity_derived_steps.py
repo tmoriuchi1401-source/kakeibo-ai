@@ -341,3 +341,28 @@ def test_keep_stopped_refuses_unstopped_receiver_before_any_new_intent(retained_
     with pytest.raises(StateError):
         s.run(native,config,approval,**dict(args,keep_stopped=True,status=lambda on,stop:not stop))
     assert native.value==root and not calls and db.calls==ai.analyze_receipt.call_count==0
+
+
+def test_formula_repair_observation_binds_exact_formula_error_and_coordinate():
+    image={'cells':[[{},{}] for _ in range(8)]}
+    target={'userEnteredValue':{'formulaValue':'=A1'},'effectiveValue':{'errorValue':{'type':'REF','message':'Circular dependency'}}}
+    image['cells'][6][1]=deepcopy(target)
+    observed=s.repair_observations(image)
+    assert observed==[dict(row=6,col=1,previous='=A1',error=target['effectiveValue'])]
+    original_digest=s.snapshot_digest(observed)
+    image['cells'][6][1]['effectiveValue']['errorValue']['message']+=' detected'
+    assert s.snapshot_digest(s.repair_observations(image))!=original_digest
+    image['cells'][2][1]=target
+    with pytest.raises(StateError):
+        s.repair_observations(image)
+
+
+def test_formula_repair_readback_requires_numeric_total_and_preserves_blank_difference():
+    image={'cells':[[{},{}] for _ in range(8)]}
+    pin=[dict(row=6,col=1),dict(row=7,col=1)]
+    with pytest.raises(StateError):
+        s.repair_results(image,pin)
+    image['cells'][6][1]['effectiveValue']={'numberValue':0}
+    assert s.repair_results(image,pin)==[dict(row=6,col=1,value=0),dict(row=7,col=1,value='')]
+    image['cells'][7][1]['effectiveValue']={'numberValue':0}
+    assert s.repair_results(image,pin)[-1]['value']==0

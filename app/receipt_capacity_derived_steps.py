@@ -427,6 +427,88 @@ def finish(native,key,proof,*,rpc,status,verify,plan,observe,unrelated,guard):
     guard_record(whole[c.HISTORY][key],complete=True);c.save(native,whole);guard()
 
 
+def repair_observations(image):
+    errors=[]
+    for row,cells in enumerate(image['cells']):
+        for col,cell in enumerate(cells):
+            effective=cell.get('effectiveValue',{})
+            if not effective or set(effective) in ({'stringValue'},{'numberValue'},{'boolValue'}):
+                continue
+            entered=cell.get('userEnteredValue',{})
+            error=effective.get('errorValue')
+            c.require(row in (6,7) and col>0 and set(entered)=={'formulaValue'} and type(entered['formulaValue'])is str
+                and set(effective)=={'errorValue'} and type(error)is dict and set(error)=={'type','message'}
+                and error['type']=='REF' and type(error['message'])is str and re.search('循環|circular',error['message'],re.I))
+            errors.append(dict(row=row,col=col,previous=entered['formulaValue'],error=effective))
+            c.require(len(errors)<=28)
+    return sorted(errors,key=lambda item:(item['col'],item['row']))
+
+
+def repair_results(after,pin):
+    results=[]
+    for item in pin:
+        row,col=item['row'],item['col']
+        effective=after['cells'][row][col].get('effectiveValue',{})
+        value=effective.get('numberValue')
+        if row==7 and effective in ({},{'stringValue':''}):
+            value=''
+        else:
+            c.require(set(effective)=={'numberValue'} and type(value)in (int,float))
+        results.append(dict(row=row,col=col,value=value))
+    return results
+
+
+def run_formula_repair(native,key,original,approval,scope,plan,image,*,capture,check_protected,port,started,apply,guard):
+    record=original['derived_steps']
+    c.require(original['phase']=='started' and record['steps'] and record['steps'][-1]['phase']=='verified'
+        and len(record['steps'])<LIMIT and len(record['resumptions'])<LIMIT and
+        record['current_source_digest']==approval['before_source_digest'] and scope['after_digest']!=record['current_source_digest']
+        and not any(p['approval']['approval_reference']==approval['approval_reference']for p in record['resumptions']))
+    pin=repair_observations(image)
+    c.require(len(pin)==28 and snapshot_digest(pin)==scope['pin_digest'])
+    counts=dict(found=len(plan['cases']),written=0,needs_review=len(plan['cases']),unchanged=0,failure=0)
+    if not apply:
+        return counts
+
+    def rpc(action):
+        return port.cutover_columns('capacity_'+action+'_formula_repair',key,native.transport.binding.file_id,
+            sha256(native.payload).hexdigest(),formula_repair=scope)
+
+    c.require(time.monotonic()-started<MAX_RUN_SECONDS)
+    proposal=check_proposal(rpc('plan'),plan)
+    c.require(proposal['kind']=='formulas' and proposal['cells']==28 and proposal['digest']==scope['delta_digest'])
+    ids={tag['metadataId']:col for col,meta in enumerate(image['column_metadata'])
+         for tag in meta.get('developerMetadata',[]) if tag.get('metadataKey')=='receipt_review_case_column_v1'}
+    targets={(row,ids[item['dataFilter']['developerMetadataLookup']['metadataId']])
+             for item in proposal['payload'] for row,value in enumerate(item['values']) if value[0] is not None}
+    c.require(targets=={(item['row'],item['col'])for item in pin})
+    check_protected()
+    c.require(time.monotonic()-started<MAX_RUN_SECONDS)
+    body=deepcopy(native.value);pending=body[c.HISTORY][key]['derived_steps']
+    before_digest=pending['current_source_digest'];values=pending.setdefault('values',{})
+    pending['resumptions'].append(dict(approval=deepcopy(approval),step=len(pending['steps']),
+        phase='started',effect='read_only',after_source_digest=before_digest))
+    pending['steps'].append(dict(phase='started',before_source_digest=before_digest,after_source_digest='',
+        proposal=pack_proposal(proposal,values),preimage=capture_preimage(plan,image,proposal,values)))
+    guard_record(body[c.HISTORY][key],complete=False)
+    c.save(native,body);guard()
+    c.require(time.monotonic()-started<MAX_RUN_SECONDS)
+    c.require(rpc('apply')==dict(record_digest=key,delta_digest=proposal['digest'],financial_write_count=0))
+    after=capture()
+    after_digest=verify_delta(plan,image,after,proposal)
+    c.require(after_digest==scope['after_digest'] and not repair_observations(after)
+        and snapshot_digest(repair_results(after,pin))==scope['results_digest'])
+    check_protected()
+    body=deepcopy(native.value);verified=body[c.HISTORY][key]['derived_steps']
+    verified['steps'][-1].update(phase='verified',after_source_digest=after_digest)
+    verified['current_source_digest']=after_digest
+    c.require(verified['steps'][:-1]==record['steps'] and verified['resumptions'][:-1]==record['resumptions'])
+    guard_record(body[c.HISTORY][key],complete=False)
+    c.save(native,body);guard()
+    print(json.dumps(dict(event='receipt_capacity_formula_repair_verified',formula_cells=28,financial_writes=0)),file=sys.stderr,flush=True)
+    return counts
+
+
 def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,status,apply,keep_stopped=False,maintenance=None):
     from . import receipt_capacity_no_effect as no_effect
     started=time.monotonic();c.require(type(apply)is bool and type(keep_stopped)is bool);original=preflight(native,config,approval);key=digest(config);guard()
@@ -436,6 +518,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     unrelated=observe()
     next_delta=None
     reconcile_delta=None
+    formula_repair=None
     if maintenance is None:no_effect.observation(native.value,key,interrupted(frozen,config),unrelated)
     else:
         from .receipt_stopped_capacity_parent import checked as maintenance_checked,validate_observation,reference
@@ -445,6 +528,7 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
         validate_observation(native.value,key,interrupted(frozen,config),unrelated,maintenance)
         next_delta=maintenance.get('next_delta')
         reconcile_delta=maintenance.get('reconcile_delta')
+        formula_repair=maintenance.get('formula_repair')
     image,catalog,requests=capture()
     if resuming:c.require(catalog==plan['catalog_rows']and requests==plan['request_rows']);partial=dict(partial_source_digest=source_digest(c.source_guard(image)))
     else:partial=partial_readback(plan,image,catalog,requests)
@@ -454,6 +538,18 @@ def run(native,config,approval,*,load_backup,capture,observe,guard,port,verify,s
     if not keep_stopped and resuming and phase=='verified':observed_status=(False,True)if status(False,True)else(False,False)
     elif not keep_stopped and resuming and phase=='restart_started':observed_status=(False,False)if status(False,False)else(True,False)
     c.require(status(*observed_status));guard()
+    if formula_repair is not None:
+        def capture_repair_postimage():
+            after,after_catalog,after_requests=capture()
+            c.require(after_catalog==catalog and after_requests==requests)
+            return after
+
+        def check_repair_protected():
+            c.require(observe()==unrelated and status(False,True));guard()
+
+        return run_formula_repair(native,key,original,approval,formula_repair,plan,image,
+            capture=capture_repair_postimage,check_protected=check_repair_protected,port=port,
+            started=started,apply=apply,guard=guard)
     reconciliation=None
     if resuming:
         record=guard_record(original,complete=False);last=record['steps'][-1]if record['steps']else None

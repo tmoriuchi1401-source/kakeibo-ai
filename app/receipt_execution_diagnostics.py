@@ -31,7 +31,8 @@ RPC_FUNCTIONS = frozenset({
     'receiptHostedInstallSourceBindings', 'receiptHostedNormalScope',
     'receiptHostedNormalScopeStatus', 'receiptReviewCapacityFinancialStatus',
 })
-RPC_CAPACITY_ACTIONS = frozenset({'capacity_plan_derived_step', 'capacity_apply_derived_step'})
+RPC_CAPACITY_ACTIONS = frozenset({'capacity_plan_derived_step', 'capacity_apply_derived_step',
+    'capacity_plan_formula_repair', 'capacity_apply_formula_repair'})
 QUOTA_REASONS = frozenset({'RATE_LIMIT_EXCEEDED', 'USER_RATE_LIMIT_EXCEEDED', 'QUOTA_EXCEEDED',
                             'RESOURCE_EXHAUSTED', 'CONCURRENT_LIMIT_EXCEEDED', 'QUOTA_FAILURE'})
 BATCH_STATUSES=frozenset({'UNKNOWN','INVALID_ARGUMENT','UNAUTHENTICATED','PERMISSION_DENIED','NOT_FOUND','ALREADY_EXISTS',
