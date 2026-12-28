@@ -55,7 +55,7 @@ def test_regular_scan_plans_cached_pdfs_without_resetting_cold_successor(monkeyp
     from app.pdf_intake_registry import RegistryStore
     from test_pdf_intake_registry import Memory
     from test_pdf_intake_authority import page,RAW
-    from app.receipt_work_window import PROGRESS,START_ENV
+    from app.receipt_work_window import PROGRESS,START_ENV,PREPARATION_QUEUE
     runtime,_,_,port,db,_,_,_,_,_,_=opened(monkeypatch,financial=True)
     folder=port.state['config']['folder_id'];known='bbb-known-pdf-source';cold='aaa-cold-pdf-source'
     now=[0];store=RegistryStore(Memory(),'anchor')
@@ -99,6 +99,17 @@ def test_regular_scan_plans_cached_pdfs_without_resetting_cold_successor(monkeyp
     expected=([cold_ids[1],cold_ids[2],cold_ids[0],cold_ids[1]] if previous_known
               else [cold_ids[0],cold_ids[1],cold_ids[2],cold_ids[0]])
     for next_cold in expected:
+        # A cached-analysis turn must leave the cold successor untouched.
+        # The next observation turn still rotates the original scan cursor.
+        now[0]=0
+        old_progress=deepcopy(runtime.owner.store.value.get(PROGRESS))
+        prior_observed=deepcopy(observed)
+        prioritized=preparation.execute(env,True)
+        assert observed==prior_observed
+        assert runtime.owner.store.value.get(PROGRESS)==old_progress
+        assert runtime.owner.store.value[PREPARATION_QUEUE]==dict(schema=1,turn='observe')
+        assert prioritized['receipt_budget_deferred']==3
+        assert [p['source_id']for p in json.loads(path.read_text())['multipage_sources']]==[known]
         now[0]=0
         result=preparation.execute(env,True)
         assert observed[-1]==next_cold
@@ -108,6 +119,7 @@ def test_regular_scan_plans_cached_pdfs_without_resetting_cold_successor(monkeyp
     assert observed==expected and downloads==expected
     assert known not in metadata_calls  # Planning alone grants no original/effect authority.
     after=deepcopy(runtime.owner.store.value);after.pop(PROGRESS);before.pop(PROGRESS,None)
+    assert after.pop(PREPARATION_QUEUE)==dict(schema=1,turn='analysis')
     assert after==before and db.calls==0
 
 
