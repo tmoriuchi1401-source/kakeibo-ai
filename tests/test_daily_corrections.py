@@ -104,3 +104,30 @@ def test_category_rename_between_prepare_and_apply_requires_reconfirmation():
     store.data["catalog"]["categories"][0]["minor"]="改名"
     assert inbox.apply(REQUEST)["error"]=="category_changed"
     assert db.calls==[]
+
+
+@pytest.mark.parametrize('lost_first_response',[False,True])
+def test_two_category_corrections_before_projection_refresh_preserve_spending(lost_first_response):
+    store,reader,refresh,db,inbox=setup()
+    refresh.refresh([*PAIRS,('その他','未分類')])
+    category_id=next(c['category_id'] for c in store.data['catalog']['categories']
+                     if (c['major'],c['minor'])==('その他','未分類'))
+    second='REQ-'+'b'*32
+    before=deepcopy(reader.rows)
+    for request,expense in [(REQUEST,'a'),(second,'b')]:
+        inbox.prepare(request,expense,{'category_id':category_id})
+    db.fail_after=lost_first_response
+    if lost_first_response:
+        with pytest.raises(RuntimeError,match='synthetic_response_lost'):
+            inbox.apply(REQUEST)
+    assert inbox.apply(REQUEST)['state']=='applied'
+    assert store.data['journal']['ranges']==[[2,2]]
+    assert inbox.apply(second)['state']=='applied'
+    assert store.data['journal']['ranges']==[[2,3]]
+    assert len(reader.rows)==len(before)==2
+    assert len(db.calls)==2
+    for old,new in zip(before,reader.rows):
+        assert new[5:7]==['その他','未分類']
+        assert all(old[i]==new[i] for i in range(13) if i not in {5,6})
+    for request in (REQUEST,second):assert inbox.apply(request)['state']=='applied'
+    assert len(db.calls)==2
