@@ -32,6 +32,22 @@ test configuration. Any change requires separate explicit owner approval naming
 the affected IDs, scope and safety impact. Preserve the decision reference in
 version control. Never infer an exception from credentials being available.
 
+## Household risk policy (owner instruction, 2026-12-24)
+
+Prioritize correct spending totals, transaction identity and duplicate prevention,
+then automatic posting and reduced human work. A05–A08 must not be implemented
+as a requirement for exact product strings or complete optional quantity/tax
+details before any household spending can be recorded. Distinguish low-risk
+presentation differences, explicit uncertain allocation, and high-risk total,
+identity or duplicate conflicts. See [household risk assessment](receipt-household-risk.md).
+
+Evaluate provisional posting separately from final automatic posting. Never
+invent unknown products, hide unallocated spending, count a correction twice,
+or weaken native identity/privacy/UNKNOWN/writer safeguards. A09's original
+retention and whole-source completion checks remain; a provisional allocation
+does not authorize original removal. Keep current STOP and financial OFF until
+separately approved activation and targeted financial execution.
+
 ## Current operation and historical approval phases
 
 The owner has accepted the existing GitHub Cloud normal receipt path and issued

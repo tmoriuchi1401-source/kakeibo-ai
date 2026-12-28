@@ -4,7 +4,7 @@ import os,subprocess,sys,tempfile,time
 
 GENERAL='not payroll and not medical'
 SENSITIVE='payroll or medical'
-BATCHES=16
+BATCHES=64
 WORKERS=2
 
 
