@@ -1,6 +1,7 @@
 """Synthetic exact-state recovery; no production credentials or live effects."""
 import base64,json
 from copy import deepcopy
+from datetime import datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,6 +10,7 @@ from app import receipt_stopped_parent_recovery as p,receipt_capacity_derived_st
 from app.page_receipt_model import digest
 from app.drive_run_state import StateError
 from app.production_ledger import ProductionLedger
+from app.production_ledger import _encode
 from app.receipt_reimport_production import ReimportStore
 from test_receipt_reimport_production import MemoryTransport
 
@@ -148,6 +150,123 @@ def test_proposal_rejects_unexplained_parent_changes(completed,fault):
     raw=json.dumps(value).encode();record=deepcopy(args['record']);record['parent_sha256']=sha256(raw).hexdigest()
     record['evidence_reference']=digest({k:v for k,v in record.items()if k!='evidence_reference'})
     with pytest.raises(StateError):p.parent_proposal(raw,parent.binding,record)
+
+
+def chained(completed, count=5, mode='apply'):
+    args, root, parent, _ = rig(completed, mode)
+    original = parent.payload
+    state = json.loads(original)
+    stamp = datetime.fromisoformat(state['sources']['bank']['last_success'])
+    chain = dict(anchor_exact_b64=base64.b64encode(original).decode(),
+                 anchor_at=(stamp + timedelta(seconds=1)).isoformat(), edges=[])
+    previous = original
+    reports = {}
+    for index in range(count):
+        start = stamp + timedelta(minutes=5)
+        stamp = start + timedelta(seconds=20)
+        finish = stamp + timedelta(seconds=1)
+        bank = dict(state['sources']['bank'],last_success=stamp.isoformat(),duration_seconds=2.,
+                    counts=dict.fromkeys(p.bank_chain.ZERO_COUNTS | {'preview_cursor_epoch'},0))
+        report = dict(scope='drive_bank',mode='apply',bank_mode='apply',success=True,
+                      sources={'bank':dict(bank,status='success',confirmation_pending=False)})
+        log = json.dumps(report).encode()
+        state['generation'] += 2
+        state['sources']['bank'] = bank
+        raw = _encode(state)
+        edge = dict(run=index+110,job=index+211,head='d'*40,started_at=start.isoformat(),
+                    completed_at=finish.isoformat(),observed_at=(finish+timedelta(seconds=1)).isoformat(),
+                    before_sha256=sha256(previous).hexdigest(),after_sha256=sha256(raw).hexdigest(),
+                    log_sha256=sha256(log).hexdigest(),bank=bank)
+        chain['edges'].append(edge)
+        reports[edge['job']] = log
+        previous = raw
+    parent.transport.payload = previous
+    record = args['record']
+    record.update(schema=p.CHAIN_SCHEMA,bank_chain=chain,parent_sha256=sha256(previous).hexdigest())
+    repin(record)
+    return args,root,parent.transport,reports
+
+
+def repin(record):
+    record['evidence_reference']=digest({key:value for key,value in record.items() if key!='evidence_reference'})
+
+
+def fake_bank_github(edges):
+    replies={}
+    for edge in edges:
+        run,job,head,start,end=(edge[k] for k in ('run','job','head','started_at','completed_at'))
+        replies[f'actions/runs/{run}']=dict(id=run,head_sha=head,head_branch='main',event='schedule',
+            path=p.bank_chain.WORKFLOW,run_attempt=1,status='completed',conclusion='success',
+            run_started_at=start,updated_at=end)
+        replies[f'actions/runs/{run}/jobs?per_page=100']=dict(total_count=1,jobs=[
+            dict(id=job,run_id=run,head_sha=head,name='production',status='completed',conclusion='success',
+                 started_at=start,completed_at=end)])
+    return replies
+
+
+@pytest.mark.parametrize('count,mode',[(5,'preview'),(5,'apply'),(6,'apply')])
+def test_bank_chain_preserves_current_parent_and_old_archive(completed,count,mode):
+    args,root,parent,reports=chained(completed,count,mode)
+    raw = parent.read()
+    before = deepcopy(args['native'].value)
+    replies=fake_bank_github(args['record']['bank_chain']['edges'])
+    args['verify_bank_runs']=lambda chain,binding:p.bank_chain.verify_runs(
+        chain,binding,SimpleNamespace(get=replies.__getitem__),log_reader=lambda _,job:reports[job])
+    result=p.reconcile(**args)
+    assert result['financial_write_requests']==result['AI_requests']==0
+    if mode=='preview':
+        assert root.writes==parent.writes==0 and parent.read()==raw
+        return
+    assert root.writes==parent.writes==1
+    actual=json.loads(parent.read())
+    prior=json.loads(raw)
+    assert actual['generation']==prior['generation']+1
+    assert actual['sources']['receipts']['phase']=='ready'
+    assert dict(actual['sources'],receipts=prior['sources']['receipts'])==prior['sources']
+    after=deepcopy(args['native'].value)
+    archive,=after.pop(p.HISTORY).values()
+    assert after==before and p.archive_checked(archive,args['record'])==archive
+    assert p.reconcile(**args)['mode']=='verified_read_only' and root.writes==parent.writes==1
+
+
+@pytest.mark.parametrize('fault',['missing','repeat','odd','write','other_source','pending','changed_after_check',
+                                  'unverified_run','wrong_mode','wrong_log','unexpected_job','missing_verifier'])
+def test_bank_chain_stops_before_any_write(completed,fault):
+    args,root,parent,reports=chained(completed)
+    record=args['record']
+    edges=record['bank_chain']['edges']
+    replies=fake_bank_github(edges)
+    def verify(chain,binding):
+        p.bank_chain.verify_runs(chain,binding,SimpleNamespace(get=replies.__getitem__),
+                                 log_reader=lambda _,job:reports[job])
+        if fault=='changed_after_check':
+            state=json.loads(parent.read())
+            state['generation']+=2
+            parent.payload=_encode(state)
+    args['verify_bank_runs']=verify
+    if fault=='missing':edges.pop(2)
+    if fault=='repeat':edges[1]['run']=edges[0]['run']
+    if fault=='odd':edges[-1]['after_sha256']='0'*64
+    if fault=='write':edges[-1]['bank']['counts']['written']=1
+    if fault=='pending':edges[-1]['bank'].update(phase='pending',attempt='a'*32)
+    if fault=='other_source':
+        state=json.loads(parent.read())
+        state['sources']['paypay']['counts']['written']=1
+        parent.payload=_encode(state)
+        record['parent_sha256']=sha256(parent.payload).hexdigest()
+        edges[-1]['after_sha256']=record['parent_sha256']
+    if fault=='unverified_run':replies[f'actions/runs/{edges[-1]["run"]}']['status']='in_progress'
+    if fault=='unexpected_job':replies[f'actions/runs/{edges[-1]["run"]}/jobs?per_page=100']['total_count']=2
+    if fault=='wrong_mode':
+        report=json.loads(reports[edges[-1]['job']])
+        report['scope']='all'
+        reports[edges[-1]['job']]=json.dumps(report).encode()
+        edges[-1]['log_sha256']=sha256(reports[edges[-1]['job']]).hexdigest()
+    if fault=='wrong_log':reports[edges[-1]['job']]+=b' '
+    if fault=='missing_verifier':args.pop('verify_bank_runs')
+    repin(record)
+    with pytest.raises(StateError):p.reconcile(**args)
+    assert root.writes==parent.writes==0
 
 
 def test_root_change_during_postarchive_observation_blocks_parent_release(completed):

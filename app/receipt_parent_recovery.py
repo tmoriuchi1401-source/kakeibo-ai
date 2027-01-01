@@ -256,7 +256,7 @@ def _run_from_environment(env,*,apply):
     """Receipt-confirmation operator branch; no source rerun or financial client."""
     selected=configuration(env)
     from . import receipt_stopped_parent_recovery as stopped_preflight
-    if type(selected)is dict and selected.get('schema')==stopped_preflight.SCHEMA:
+    if type(selected)is dict and selected.get('schema') in (stopped_preflight.SCHEMA,stopped_preflight.CHAIN_SCHEMA):
         return stopped_preflight.run_from_environment(env,apply=apply)
     from . import receipt_capacity_receiver_resume as receiver_resume
     if type(selected)is dict and selected.get('schema')==receiver_resume.SCHEMA:

@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import base64,gzip,json
+from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
 from app import receipt_capacity_receiver_resume as resume,receipt_stopped_parent_recovery as repair
@@ -9,7 +10,7 @@ from app import receipt_capacity_derived_steps as steps,receipt_capacity_financi
 from app.page_receipt_model import digest
 from app.drive_run_state import StateError
 from app.receipt_reimport_production import ReimportStore
-from test_receipt_stopped_parent_recovery import completed,rig as parent_rig
+from test_receipt_stopped_parent_recovery import chained,completed,rig as parent_rig
 from test_receipt_column_layout import ColumnScriptReview
 from test_receipt_column_cutover import ScriptObserver
 
@@ -29,8 +30,15 @@ def packet(args,floor=101,mode='apply'):
     return result
 
 
-def rig(completed,mode='apply',alternate_chunks=False):
-    original,t,parent,observed=parent_rig(completed)
+def rig(completed,mode='apply',alternate_chunks=False,bank_chain=False):
+    if bank_chain:
+        original,t,transport,_=chained(completed,6)
+        parent=SimpleNamespace(transport=transport,binding=original['binding'])
+        observed=original['observe']()
+        original['observe']=lambda:deepcopy(observed)
+        original['verify_bank_runs']=Mock()
+    else:
+        original,t,parent,observed=parent_rig(completed)
     if alternate_chunks:
         from app import receipt_storage as storage
         wire=json.loads(t.payload)
@@ -68,8 +76,9 @@ def test_preview_uses_no_new_fence_or_receiver_mutation(completed):
     args['before_send'].assert_not_called()
 
 
-def test_real_script_resume_keeps_financial_off_archive_and_same_packet_idempotence(completed):
-    args,t,parent,port,calls=rig(completed);old_archive=deepcopy(args['native'].value[repair.HISTORY])
+@pytest.mark.parametrize('bank_chain',[False,True])
+def test_real_script_resume_keeps_financial_off_archive_and_same_packet_idempotence(completed,bank_chain):
+    args,t,parent,port,calls=rig(completed,bank_chain=bank_chain);old_archive=deepcopy(args['native'].value[repair.HISTORY])
     result=resume.operate(**args)
     assert result['mode']=='receiver_resumed_financial_off'and result['Root_write_requests']==3
     assert result['receiver_RPC_requests']==2 and calls==['finish','resume']
