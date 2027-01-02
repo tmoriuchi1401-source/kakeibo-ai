@@ -19,8 +19,9 @@ def test_sized_target_uses_lossless_storage_and_has_exact_physical_size():
     requests[request_id].update(time='2000-01-01T00:00:00.000Z', hash='0'*64, data='日本\\"😀'*14000)
     changed = deepcopy(original)
     changed['receipt_hosted_v1']['requests'][request_id].update(time='2026-12-28T01:23:45.932Z', hash='a123dcfe'*8)
-    projected = storage.encode_root(original,sized_request=request_id)
-    actual = storage.encode_root(changed,sized_request=request_id)
+    fields = ((('time',),24),(('hash',),64))
+    projected = storage.encode_root(original,sized_request=request_id,fixed_fields=fields)
+    actual = storage.encode_root(changed,sized_request=request_id,fixed_fields=fields)
 
     assert len(actual[storage.MARKER]['archives'])>=4
     assert actual != projected

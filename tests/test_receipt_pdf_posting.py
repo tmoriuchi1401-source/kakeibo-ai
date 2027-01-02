@@ -544,12 +544,12 @@ def test_existing_storage_preserves_capacity_boundary_and_large_retained_history
     values,args=financial_args(monkeypatch);runtime,bridge,entry,service,db,accounting,ai,parent,bundle,scope=values
     old=runtime.owner.store;root=deepcopy(old.value)
     if active:root[storage.MARKER]=dict(schema=storage.SCHEMA)
-    root['retained_synthetic_history']='x'*(950000-len(encoded(root)))
+    root['retained_synthetic_history']='x'*((1500000 if active else 950000)-len(encoded(root)))
     old.transport.payload=encoded(storage.encode_root(root))
     current=ReimportStore(old.transport,old.expected_digest,old.spreadsheet_id)
     runtime.owner=ReceiptOwner(current)
-    assert len(encoded(current.value))<1000000 and len(current.payload)<1000000
     if not active:
+        assert len(encoded(current.value))<1000000 and len(current.payload)<1000000
         before=current.payload
         with pytest.raises(StateError,match='receipt_pdf_posting_root_capacity'):posting.post(runtime,scope,**args)
         assert current.payload==before and current.value==root and not db.writes

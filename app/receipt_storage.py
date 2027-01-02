@@ -6,6 +6,7 @@ readers reject the physical schema rather than silently dropping record bodies.
 """
 from copy import deepcopy
 import json
+import re
 
 from .drive_run_state import StateError
 
@@ -85,7 +86,30 @@ def _request_index(requests):
     return result
 
 
-def encode_root(value, *, sized_request=None):
+def _sized_request_parts(pairs,sized_request,fixed_fields):
+    position=next((i for i,pair in enumerate(pairs) if pair[:2]==['requests',sized_request]),None)
+    require(position is not None)
+    pair=deepcopy(pairs[position]);request=json.loads(pair[2]);original=_ascii(pair)
+    replacements={}
+    for index,(path,width) in enumerate(fixed_fields):
+        field=request
+        for key in path[:-1]:
+            field=field[key]
+        actual=field[path[-1]]
+        require(type(actual) is str and len(actual)==width and re.fullmatch('[a-zA-Z0-9.:-]+',actual))
+        marker=f'KAKEIBO_ROOT_WIDTH_{index}_'.ljust(width,'X')
+        require(len(marker)==width and marker not in original)
+        replacements[marker]=actual;field[path[-1]]=marker
+    pair[2]=_ascii(request);marked=_ascii(pair)
+    require(all(marked.count(marker)==1 for marker in replacements))
+    tokens=re.split('('+ '|'.join(replacements)+')',marked)
+    require(''.join(replacements.get(token,token) for token in tokens)==original)
+    tokens[0]=_ascii(pairs[:position])[:-1]+(',' if position else '')+tokens[0]
+    tokens[-1]+=(',' if position+1<len(pairs) else '')+_ascii(pairs[position+1:])[1:]
+    return [(replacements.get(token,token),0 if token in replacements else 9) for token in tokens]
+
+
+def encode_root(value, *, sized_request=None,fixed_fields=()):
     """Pure encoding; preserving a marker is not permission to install it."""
     require(type(value) is dict and value.get('schema')==LOGICAL_SCHEMA)
     if not enabled(value):return deepcopy(value)
@@ -104,23 +128,18 @@ def encode_root(value, *, sized_request=None):
             pack(fragment[:middle],compresslevel);pack(fragment[middle:],compresslevel);return
         archives.append(packed);require_capacity(len(archives)<=MAX_CHUNKS)
 
-    if sized_request is None:
+    if not fixed_fields:
         parts=[(_ascii(pairs),9)]
     else:
-        require(sized_request in requests)
-        position=next(i for i,pair in enumerate(pairs) if pair[:2]==['requests',sized_request])
-        # A single target's future ISO timestamps and SHA-256 hex strings have
-        # known widths only. Isolate its pair in stored (level 0) gzip blocks so
-        # their contents cannot change the encoded size or the other fragments.
-        prefix=_ascii(pairs[:position])[:-1]+(',' if position else '')
-        suffix=(',' if position+1<len(pairs) else '')+_ascii(pairs[position+1:])[1:]
-        parts=[(prefix,9),(_ascii(pairs[position]),0),(suffix,9)]
+        require(type(sized_request) is str and sized_request in requests)
+        # Only the future timestamp and digest values use level 0. The fixed
+        # part of the request and the rest of the Root still use gzip level 9.
+        parts=_sized_request_parts(pairs,sized_request,fixed_fields)
     text_length=sum(len(text) for text,_ in parts)
     require_capacity(text_length<=MAX_RECORD_TEXT)
     for text,compresslevel in parts:
-        width=FRAGMENT if compresslevel else 95000  # Escaped archive JSON must fit its 200 KB gzip bound.
-        for start in range(0,len(text),width):
-            pack(text[start:start+width],compresslevel)
+        for start in range(0,len(text),FRAGMENT):
+            pack(text[start:start+FRAGMENT],compresslevel)
     result['receipt_hosted_v1']['records']=index
     result['receipt_hosted_v1']['requests']=request_index
     result['receipt_hosted_v1']['schema']=PHYSICAL_HOSTED

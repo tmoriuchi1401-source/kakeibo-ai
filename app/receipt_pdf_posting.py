@@ -200,8 +200,15 @@ def check_intent(value,request,rid):
 def intent_payload(native,rid,intent):
     value=deepcopy(native.value);value['receipt_hosted_v1']['requests'][rid]['posting']=deepcopy(intent)
     check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid)
+    fixed_fields=[]
+    if 'writing_row' in intent:
+        fixed_fields.append((('posting','writing_row',9),24))
+    if 'readback' in intent:
+        fixed_fields.extend((('posting','readback',key),64) for key in ('registry_digest','ledger_digest'))
+    if 'finished_row' in intent:
+        fixed_fields.append((('posting','finished_row',9),24))
     try:
-        payload=native.prepare_payload(value,sized_request=rid)
+        payload=native.prepare_payload(value,sized_request=rid,fixed_fields=fixed_fields)
     except StorageCapacityError:
         raise StateError('receipt_pdf_posting_root_capacity') from None
     size=(len(payload),text_units(payload))
