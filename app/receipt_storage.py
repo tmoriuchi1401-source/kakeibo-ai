@@ -23,8 +23,17 @@ FRAGMENT=300000
 REQUEST_INDEX=('schema','state','phase','kind','purpose','case_id','source_id','snapshot_digest')
 
 
+class StorageCapacityError(StateError):
+    """Valid data exceeds a physical storage limit."""
+
+
 def require(value):
     if not value:raise StateError('receipt_storage_invalid')
+
+
+def require_capacity(value):
+    if not value:
+        raise StorageCapacityError('receipt_storage_invalid_capacity')
 
 
 def encoded(value):
@@ -93,7 +102,7 @@ def encode_root(value, *, sized_request=None):
         except StateError:
             require(len(fragment)>1);middle=len(fragment)//2
             pack(fragment[:middle],compresslevel);pack(fragment[middle:],compresslevel);return
-        archives.append(packed);require(len(archives)<=MAX_CHUNKS)
+        archives.append(packed);require_capacity(len(archives)<=MAX_CHUNKS)
 
     if sized_request is None:
         parts=[(_ascii(pairs),9)]
@@ -107,7 +116,7 @@ def encode_root(value, *, sized_request=None):
         suffix=(',' if position+1<len(pairs) else '')+_ascii(pairs[position+1:])[1:]
         parts=[(prefix,9),(_ascii(pairs[position]),0),(suffix,9)]
     text_length=sum(len(text) for text,_ in parts)
-    require(text_length<=MAX_RECORD_TEXT)
+    require_capacity(text_length<=MAX_RECORD_TEXT)
     for text,compresslevel in parts:
         width=FRAGMENT if compresslevel else 95000  # Escaped archive JSON must fit its 200 KB gzip bound.
         for start in range(0,len(text),width):
@@ -117,7 +126,7 @@ def encode_root(value, *, sized_request=None):
     result['receipt_hosted_v1']['schema']=PHYSICAL_HOSTED
     result['schema']=PHYSICAL_SCHEMA
     result[MARKER]=dict(schema=SCHEMA,record_count=len(records),request_count=len(requests),text_length=text_length,archives=archives)
-    require(text_units(encoded(result))<=MAX_TEXT_UNITS)
+    require_capacity(text_units(encoded(result))<=MAX_TEXT_UNITS)
     return result
 
 

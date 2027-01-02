@@ -16,7 +16,7 @@ from .receipt_reimport_production import encoded
 from . import receipt_review_purposes as p
 from .receipt_review_layout import MAX_ITEMS
 from .receipt_execution_diagnostics import mark
-from .receipt_storage import MAX_TEXT_UNITS, text_units
+from .receipt_storage import MAX_TEXT_UNITS, StorageCapacityError, text_units
 
 SCHEMA='receipt-pdf-posting-plan-v1'
 INTENT='receipt-pdf-posting-intent-v1'
@@ -202,9 +202,7 @@ def intent_payload(native,rid,intent):
     check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid)
     try:
         payload=native.prepare_payload(value,sized_request=rid)
-    except StateError as exc:
-        if str(exc)!='receipt_storage_invalid':
-            raise
+    except StorageCapacityError:
         raise StateError('receipt_pdf_posting_root_capacity') from None
     size=(len(payload),text_units(payload))
     if size[1]>MAX_TEXT_UNITS or (not native.storage_enabled and size[0]>LEGACY_MAX_BYTES):
