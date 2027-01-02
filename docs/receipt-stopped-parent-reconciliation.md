@@ -31,6 +31,20 @@ verified paused capacity lifecycle in memory, checks every other native fence,
 and rejects active receipt records/requests. It does not finish the real capacity
 lifecycle or permit a financial writer.
 
+When completed bank runs advanced the parent after the historical failure,
+use the separately approved `receipt-stopped-preflight-parent-reconciliation-v3`
+packet. Retain the independently observed parent bytes immediately after the
+historical failure boundary and the ordered before/after commitments for each
+later bank completion. Each edge binds a distinct scheduled main run and its
+single successful production job, job timestamps, the concurrent-safe
+observation interval, the exact bank completion fields and log digest. The
+operator re-reads terminal run and job evidence and requires explicit zero
+write requests, financial writes, income or deposit creations, deposit review
+saves and failures. Other parent sources must be identical. Reconstructing the
+exact bytes at every edge and matching the currently observed parent is required.
+If a run, log, observation or intermediate parent is missing, stop before writing.
+The v2 packet and its existing archived evidence keep their original semantics.
+
 Unknown delivery is never retried. A Root-only archive with an unreleased parent
 requires separate read-only investigation. A lost parent response can be observed
 as complete only when both archived Root and released parent match exactly;

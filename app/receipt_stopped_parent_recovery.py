@@ -13,8 +13,10 @@ from .page_receipt_model import digest
 from .receipt_parent_recovery import execution_guard,configuration,financial_observation
 from .production_ledger import ProductionLedger,validate_ledger
 from .receipt_storage import metadata_wire,MAX_TEXT_UNITS
+from . import receipt_parent_bank_chain as bank_chain
 
 SCHEMA='receipt-stopped-preflight-parent-reconciliation-v2'
+CHAIN_SCHEMA='receipt-stopped-preflight-parent-reconciliation-v3'
 HISTORY='receipt_stopped_preflight_parent_history'
 OBS=('financial_sha256','financial_metadata_sha256','ui_sha256','registry_sha256','sources_sha256','receiver_sha256')
 
@@ -29,7 +31,10 @@ def checked(record):
         'initial_parent_exact_b64','native_file_id','native_sha256','manifest_digest',
         'capacity_record_digest','capacity_operation_digest','case_count','evidence_reference',
         'paused_record_digest','resumption_count','parent_binding',*OBS}
-    require(type(record)is dict and set(record)==fields and record['schema']==SCHEMA
+    require(type(record)is dict and record.get('schema') in (SCHEMA,CHAIN_SCHEMA))
+    if record['schema']==CHAIN_SCHEMA:
+        fields.add('bank_chain')
+    require(set(record)==fields
         and record['confirmed_no_business_effects']is True
         and record['failure_boundary']=='native_preflight_before_business_effects'
         and type(record['failed_event'])is str and record['failed_event']in {'schedule','workflow_dispatch'}
@@ -40,7 +45,7 @@ def checked(record):
         and type(record['resumption_count'])is int and 0<=record['resumption_count']<=64)
     excluded={'schema','approval_reference','mode','dispatch_floor','failed_run','failed_sha','failed_event','failure_boundary',
         'confirmed_no_business_effects','parent_attempt','initial_parent_exact_b64','native_file_id','case_count',
-        'resumption_count','parent_binding'}
+        'resumption_count','parent_binding','bank_chain'}
     require(all(type(record[k])is str and re.fullmatch('[a-f0-9]{64}',record[k])for k in fields-excluded))
     require(type(record['failed_sha'])is str and re.fullmatch('[a-f0-9]{40}',record['failed_sha'])
         and type(record['parent_attempt'])is str and re.fullmatch('[a-f0-9]{32}',record['parent_attempt'])
@@ -65,6 +70,21 @@ def parent_binding(record):
 def parent_proposal(raw,binding,record):
     record=checked(record);require(sha256(raw).hexdigest()==record['parent_sha256'])
     require(binding==parent_binding(record))
+    chain=record.get('bank_chain')
+    anchor=raw if chain is None else bank_chain.anchor(chain)
+    verify_failed_boundary(anchor,binding,record)
+    if chain is not None:
+        bank_chain.verify_chain(chain,raw,binding)
+    class Memory:
+        def __init__(self):self.raw=raw
+        def read(self):return self.raw
+        def write(self,value):self.raw=value
+    memory=Memory();ProductionLedger(memory,binding).release_after_reconciliation('receipts',
+        observed_digest=record['parent_sha256'],evidence_reference=record['evidence_reference'])
+    return memory.raw
+
+
+def verify_failed_boundary(raw,binding,record):
     value=validate_ledger(raw,binding);initial=validate_ledger(base64.b64decode(record['initial_parent_exact_b64']),binding)
     require(all(v['phase']=='ready'and not v['attempt']and not v['error']for v in initial['sources'].values()))
     expected=deepcopy(initial['sources']['receipts']);expected.update(phase='pending',attempt=record['parent_attempt'],error='source_execution_failed')
@@ -79,13 +99,6 @@ def parent_proposal(raw,binding,record):
     # Each source is executed at most once by the existing orchestrator. Pin
     # the actual unrelated completions; never discard or auto-refresh them.
     require(value['generation']==initial['generation']+2*(changed+1))
-    class Memory:
-        def __init__(self):self.raw=raw
-        def read(self):return self.raw
-        def write(self,value):self.raw=value
-    memory=Memory();ProductionLedger(memory,binding).release_after_reconciliation('receipts',
-        observed_digest=record['parent_sha256'],evidence_reference=record['evidence_reference'])
-    return memory.raw
 
 
 def preflight(native,record):
@@ -140,7 +153,7 @@ def archive_checked(archive,record):
     record=checked(record)
     require(type(archive)is dict and set(archive)=={'schema','record','original_parent_exact_b64',
         'expected_parent_after_sha256','operator','history_previously_present','financial_write_reached','automatic_resume'}
-        and archive['schema']==SCHEMA and archive['record']==record and archive['financial_write_reached']is False
+        and archive['schema']==record['schema'] and archive['record']==record and archive['financial_write_reached']is False
         and archive['automatic_resume']is False and type(archive['history_previously_present'])is bool)
     operator_check(archive['operator'])
     require(type(archive['original_parent_exact_b64'])is str and len(archive['original_parent_exact_b64'])<=88000)
@@ -213,7 +226,7 @@ def single_dispatch(env,record,github):
         and type(newer[0]['run_attempt'])is int and newer[0]['run_attempt']==1)
 
 
-def reconcile(*,record,native,parent,binding,observe,guard,apply,operator,before_send=None):
+def reconcile(*,record,native,parent,binding,observe,guard,apply,operator,before_send=None,verify_bank_runs=None):
     from .bank_pending_recovery import ReleaseOnlyTransport
     record=checked(record);require(type(apply)is bool and record['mode']==('apply'if apply else'preview'));operator_check(operator);guard()
     key=record['evidence_reference'];history=native.value.get(HISTORY,{})
@@ -221,7 +234,10 @@ def reconcile(*,record,native,parent,binding,observe,guard,apply,operator,before
     existing=history.get(key)
     if existing is None:
         preflight(native,record);raw=parent.read();proposed=parent_proposal(raw,binding,record)
-        archive=dict(schema=SCHEMA,record=record,original_parent_exact_b64=base64.b64encode(raw).decode(),
+        if 'bank_chain' in record:
+            require(callable(verify_bank_runs))
+            verify_bank_runs(record['bank_chain'],binding)
+        archive=dict(schema=record['schema'],record=record,original_parent_exact_b64=base64.b64encode(raw).decode(),
             expected_parent_after_sha256=sha256(proposed).hexdigest(),operator=deepcopy(operator),
             history_previously_present=HISTORY in native.value,financial_write_reached=False,automatic_resume=False)
         replacement=deepcopy(native.value);replacement.setdefault(HISTORY,{})[key]=archive
@@ -241,6 +257,7 @@ def reconcile(*,record,native,parent,binding,observe,guard,apply,operator,before
         return dict(success=True,mode='verified_read_only'if existing else'preview',parent_write_requests=0,
             native_archive_write_requests=0,financial_write_requests=0,AI_requests=0,receiver_stopped=True,automatic_resume=False)
     require(callable(before_send));before_send()
+    require(parent.read()==raw and native.transport.read()==native.payload)
     from .receipt_posted_completion import root_write_transport
     native.transport=root_write_transport(native.transport,wire)
     native.save(replacement,preserve_hosted=True)
@@ -319,4 +336,11 @@ def run_from_environment(env,*,apply):
         native=ReimportStore(DriveStateTransport(writer,native.transport.binding),native.expected_digest,settings.spreadsheet_id)
     return reconcile(record=record,native=native,parent=parent,binding=binding,observe=view['observe'],guard=guard,apply=apply,
         operator=dict(run_id=int(env['GITHUB_RUN_ID']),sha=env['GITHUB_SHA'],attempt=1),
-        before_send=lambda:single_dispatch(env,record,github))
+        before_send=lambda:single_dispatch(env,record,github),
+        verify_bank_runs=lambda chain,binding:verify_scheduled_bank_runs(github,record,chain,binding))
+
+
+def verify_scheduled_bank_runs(github,record,chain,binding):
+    failed=github.get(f'actions/runs/{record["failed_run"]}')
+    require(bank_chain.timestamp(failed['updated_at']) <= bank_chain.timestamp(chain['anchor_at']))
+    bank_chain.verify_runs(chain,binding,github)
