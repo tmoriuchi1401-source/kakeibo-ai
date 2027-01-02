@@ -551,11 +551,12 @@ def test_existing_storage_preserves_capacity_boundary_and_large_retained_history
     assert len(encoded(current.value))<1000000 and len(current.payload)<1000000
     if not active:
         before=current.payload
-        with pytest.raises(StateError,match='receipt_pdf_posting_changed'):posting.post(runtime,scope,**args)
+        with pytest.raises(StateError,match='receipt_pdf_posting_root_capacity'):posting.post(runtime,scope,**args)
         assert current.payload==before and current.value==root and not db.writes
         return
     assert posting.post(runtime,scope,**args)['written']==1
-    assert len(encoded(current.value))>1000000 and len(current.payload)<1000000
+    assert len(encoded(current.value))>1000000 and len(current.payload)>1000000
+    assert storage.text_units(current.payload)<=storage.MAX_TEXT_UNITS
     assert current.value['retained_synthetic_history']==root['retained_synthetic_history']
     assert encoded(storage.decode_root(json.loads(current.payload)))==encoded(current.value)
     assert runtime.owner.read()['requests'][entry['request_id']]['posting']['phase']=='complete'

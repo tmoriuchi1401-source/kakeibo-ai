@@ -43,12 +43,16 @@ def test_last_oversize_projection_stops_before_any_durable_or_financial_change(m
     before = deepcopy((native.payload, bridge.state, service.store.load(), db.data, parent.payload))
     prepare = native.prepare_payload
     stages = []
+    edge_intents = []
 
     def last_too_large(value, **kwargs):
         phase = value['receipt_hosted_v1']['requests'][entry['request_id']]['posting']['phase']
         stages.append(phase)
         payload = prepare(value, **kwargs)
-        return payload+b' '*(1_000_001-len(payload)) if phase=='complete' else payload
+        if phase!='complete':
+            return payload
+        edge_intents.append(value['receipt_hosted_v1']['requests'][entry['request_id']]['posting'])
+        return payload+b' '*(1_000_001-len(payload))
 
     monkeypatch.setattr(native,'prepare_payload',last_too_large)
     with pytest.raises(StateError,match='^receipt_pdf_posting_root_capacity$'):
@@ -56,6 +60,24 @@ def test_last_oversize_projection_stops_before_any_durable_or_financial_change(m
     assert stages==['writer_started','writer_started','publishing','complete']
     assert (native.payload, bridge.state, service.store.load(), db.data, parent.payload)==before
     assert not db.writes
+    final_intent, = edge_intents
+
+    def exactly_at_legacy_limit(value, **kwargs):
+        payload = prepare(value, **kwargs)
+        return payload+b' '*(1_000_000-len(payload))
+
+    monkeypatch.setattr(native,'prepare_payload',exactly_at_legacy_limit)
+    _, payload, size = posting.intent_payload(native,entry['request_id'],final_intent)
+    assert len(payload)==size[0]==1_000_000
+
+
+def test_invalid_request_is_distinct_from_root_capacity():
+    value = logical()
+    requests = value['receipt_hosted_v1']['requests']
+    rid = next(iter(requests))
+    requests[rid]['state']=None
+    with pytest.raises(StateError,match='^receipt_storage_invalid$'):
+        storage.encode_root(value,sized_request=rid)
 
 
 def test_drive_transport_accepts_root_over_a_million_bytes_without_upload_retry():
