@@ -16,12 +16,16 @@ from .receipt_reimport_production import encoded
 from . import receipt_review_purposes as p
 from .receipt_review_layout import MAX_ITEMS
 from .receipt_execution_diagnostics import mark
+from .receipt_storage import MAX_TEXT_UNITS, text_units
 
 SCHEMA='receipt-pdf-posting-plan-v1'
 INTENT='receipt-pdf-posting-intent-v1'
 BUNDLE='receipt-pdf-native-plan-v1'
 LINK_BUNDLE='receipt-pdf-registered-purchase-link-v1'
 PREVIEW_TRACE='KAKEIBO_RECEIPT_PDF_PREVIEW '
+CAPACITY_TRACE='KAKEIBO_RECEIPT_PDF_ROOT_CAPACITY '
+LEGACY_MAX_BYTES=1_000_000
+TIMESTAMP_SAMPLE='2000-01-01T00:00:00.000Z'
 
 
 def require(value):
@@ -193,11 +197,44 @@ def check_intent(value,request,rid):
         row=value['finished_row'];require(row[:7]==value['before_row'][:7] and row[7]=='記帳済み' and json.loads(row[8])==value['result'])
 
 
-def save_intent(native,rid,intent):
-    from .receipt_storage import encode_root
+def intent_payload(native,rid,intent):
     value=deepcopy(native.value);value['receipt_hosted_v1']['requests'][rid]['posting']=deepcopy(intent)
     check_intent(intent,value['receipt_hosted_v1']['requests'][rid],rid)
-    require(len(encoded(encode_root(value)))<=1000000);native.save(value)
+    try:
+        payload=native.prepare_payload(value,sized_request=rid)
+    except StateError as exc:
+        if str(exc)!='receipt_storage_invalid':
+            raise
+        raise StateError('receipt_pdf_posting_root_capacity') from None
+    size=(len(payload),text_units(payload))
+    if size[1]>MAX_TEXT_UNITS or (not native.storage_enabled and size[0]>LEGACY_MAX_BYTES):
+        raise StateError('receipt_pdf_posting_root_capacity')
+    return value,payload,size
+
+
+def save_intent(native,rid,intent,expected_size):
+    value,payload,size=intent_payload(native,rid,intent)
+    if size!=expected_size:
+        raise StateError('receipt_pdf_posting_root_capacity_changed')
+    native._write(value,payload)
+
+
+def expected_row(before,result):
+    return [*before[:7],result['state'],encoded(result).decode('utf-8'),TIMESTAMP_SAMPLE]
+
+
+def check_posting_row(actual,expected):
+    require(type(actual) is list and len(actual)==10 and actual[:9]==expected[:9] and
+        type(actual[9]) is str and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z',actual[9]))
+
+
+def projected_intents(intent,rid,row,plan,write_count):
+    writing=dict(intent,writing_row=expected_row(row,writing_result(rid,row[6],plan)))
+    readback=dict(plan_digest=plan['digest'],native_plan_digest=plan['native_plan']['digest'],ledger_digest='0'*64,
+        registry_digest='0'*64,exact_readback=True,write_count=write_count)
+    publishing=dict(writing,phase='publishing',readback=readback,result=posted_result(rid,row[6],plan,readback))
+    finished=dict(publishing,phase='complete',finished_row=expected_row(row,publishing['result']))
+    return intent,writing,publishing,finished
 
 
 def preflight(native,scope):
@@ -360,6 +397,14 @@ def post(runtime,scope,*,db,authority,runner,observe_financial,apply):
     require(port.post_validated('inspect',rid,scope['native_file_id'],sha256(native.payload).hexdigest())==
         dict(request_id=rid,verified=True,financial_write_count=0))
     authority.check();execution_request(authority.env,scope,apply=apply)
+    intent=dict(schema=INTENT,phase='writer_started',approval_digest=digest(scope),native_file_id=scope['native_file_id'],
+        before_request=deepcopy(scope['request']),before_row=deepcopy(row),plan=plan,
+        plan_json=json.dumps({k:v for k,v in plan.items() if k!='digest'},ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False))
+    write_count=scope['effect']['expense_rows']+2
+    projections=projected_intents(intent,rid,row,plan,write_count)
+    sizes=[intent_payload(native,rid,state)[2] for state in projections]
+    print(CAPACITY_TRACE+json.dumps(dict(stages=[dict(bytes=raw,utf16_units=units) for raw,units in sizes]),
+        separators=(',',':')),file=sys.stderr,flush=True)
     if not apply:
         after=observe_financial()
         require(digest(after['values'])==after['financial_sha256']==plan['before_financial_digest']
@@ -370,27 +415,26 @@ def post(runtime,scope,*,db,authority,runner,observe_financial,apply):
         evidence=dict(scope_digest=digest(scope),financial_write_count=0,**scope['effect'])
         print(PREVIEW_TRACE+json.dumps(evidence,separators=(',',':')),file=sys.stderr,flush=True)
         return dict(found=1,written=0,needs_review=1,unchanged=0,failure=0)
-    intent=dict(schema=INTENT,phase='writer_started',approval_digest=digest(scope),native_file_id=scope['native_file_id'],
-        before_request=deepcopy(scope['request']),before_row=deepcopy(row),plan=plan,
-        plan_json=json.dumps({k:v for k,v in plan.items() if k!='digest'},ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False))
-    mark('state_install');save_intent(native,rid,intent)
+    authority.check();execution_request(authority.env,scope,apply=apply)
+    mark('state_install');save_intent(native,rid,intent,sizes[0])
     answer=port.post_validated('begin',rid,scope['native_file_id'],sha256(native.payload).hexdigest())
-    require(answer['financial_write_count']==0 and answer['row'][:7]==row[:7])
-    intent['writing_row']=answer['row'];save_intent(native,rid,intent)
+    require(answer['financial_write_count']==0);check_posting_row(answer['row'],projections[1]['writing_row'])
+    intent['writing_row']=answer['row'];save_intent(native,rid,intent,sizes[1])
     execution=RegisteredPDFExecution(native,scope,plan,port=port,bound=runtime.purpose_services._get('pdf').shared_sources,authority=authority)
     mark('native');result=runner.post_registered(execution,apply=True)
     require(result==dict(status='imported',write=1,items=scope['effect']['expense_rows'],total=scope['effect']['total']))
     mark('readback');execution.guard();verify_financial(plan,observe_financial())
     require(exact_readback(db,plan['native_plan'],plan['before_ledger_digest'])=='complete')
     readback=dict(plan_digest=plan['digest'],native_plan_digest=plan['native_plan']['digest'],ledger_digest=digest(ledger_snapshot(db)),
-        registry_digest=digest(runner.store.load()),exact_readback=True,write_count=scope['effect']['expense_rows']+2)
-    intent.update(phase='publishing',readback=readback,result=posted_result(rid,row[6],plan,readback));save_intent(native,rid,intent)
+        registry_digest=digest(runner.store.load()),exact_readback=True,write_count=write_count)
+    intent.update(phase='publishing',readback=readback,result=posted_result(rid,row[6],plan,readback));save_intent(native,rid,intent,sizes[2])
     answer=port.post_validated('finish',rid,scope['native_file_id'],sha256(native.payload).hexdigest());finished=answer['row']
+    check_posting_row(finished,projections[3]['finished_row'])
     require(answer['financial_write_count']==0 and port.read(rid)==dict(entry=entry,row=finished))
     authority.check();require(native.transport.read()==native.payload and digest(runner.store.load())==readback['registry_digest']
         and exact_readback(db,plan['native_plan'],plan['before_ledger_digest'])=='complete')
     verify_financial(plan,observe_financial())
-    intent.update(phase='complete',finished_row=finished);save_intent(native,rid,intent)
+    intent.update(phase='complete',finished_row=finished);save_intent(native,rid,intent,sizes[3])
     return dict(found=1,written=1,needs_review=0,unchanged=0,failure=0)
 
 

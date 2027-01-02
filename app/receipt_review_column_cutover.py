@@ -24,9 +24,9 @@ HISTORY='receipt_review_column_cutover_history'
 SCHEMA='receipt-review-column-cutover-v1'
 
 
-def pack_archive(archive):
+def pack_archive(archive, *, compresslevel=9):
     raw=encoded(archive);require(len(raw)<=600000)
-    packed=gzip.compress(raw,compresslevel=9,mtime=0);require(len(packed)<=200000)
+    packed=gzip.compress(raw,compresslevel=compresslevel,mtime=0);require(len(packed)<=200000)
     return dict(schema='receipt-column-ui-archive-gzip-v1',bytes=len(raw),sha256=sha256(raw).hexdigest(),
         data_b64=base64.b64encode(packed).decode('ascii'))
 
