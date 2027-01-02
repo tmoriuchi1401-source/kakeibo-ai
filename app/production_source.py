@@ -73,8 +73,9 @@ def receipts(settings, *, apply: bool) -> dict:
     from .receipt_pdf_posting import configuration as pdf_configuration
     pdf_scope=pdf_configuration(dict(os.environ))
     scan_file=os.environ.get('RECEIPT_SCAN_PLAN');selected_scan=json.loads(Path(scan_file).read_bytes()) if scan_file and Path(scan_file).exists() else {}
-    from .receipt_pending_only import FLAG, MARKER, run as process_existing_review
-    if os.environ.get(FLAG) not in (None, '', 'false') or MARKER in selected_scan:
+    from .receipt_pending_only import FLAG, MARKER, PDF_TARGET, run as process_existing_review
+    if (os.environ.get(FLAG) not in (None, '', 'false') or MARKER in selected_scan
+            or isinstance(owner, dict) and PDF_TARGET in owner):
         # Reject a missing/changed plan before constructing ordinary clients or
         # reaching any inbox, AI, archive or legacy receipt path.
         return process_existing_review(settings, dict(os.environ), selected_scan, apply=apply)

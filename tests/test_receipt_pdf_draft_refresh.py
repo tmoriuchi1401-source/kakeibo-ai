@@ -126,7 +126,7 @@ def test_actual_unanswered_source_cannot_be_treated_as_a_stale_label(monkeypatch
     assert service.store.load()==before and other['status']=='analysis_started'and not db.writes
 
 
-@pytest.mark.parametrize('fault',[None,'missing','unconfirmed','wrong_record','restore','extra'])
+@pytest.mark.parametrize('fault',[None,'target','invalid_target','missing','unconfirmed','wrong_record','restore','extra'])
 def test_refresh_selection_is_explicit_bound_and_separate_from_restoration(monkeypatch,fault):
     from test_receipt_capacity_cutover import rig as capacity_rig
     _,config,*_=capacity_rig(monkeypatch)
@@ -137,8 +137,10 @@ def test_refresh_selection_is_explicit_bound_and_separate_from_restoration(monke
     elif fault=='wrong_record':selected['record_digest']='f'*64
     elif fault=='restore':info['review_column_restore']={}
     elif fault=='extra':selected['allow_financial']=True
+    elif fault=='target':selected['target_request_id']='11111111-1111-4111-8111-111111111111'
+    elif fault=='invalid_target':selected['target_request_id']='not-an-existing-uuid-format'
     env=dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps(info))
-    if fault in {None,'missing'}:assert refresh.selection(env,config)==(None if fault=='missing'else selected)
+    if fault in {None,'missing','target'}:assert refresh.selection(env,config)==(None if fault=='missing'else selected)
     else:
         with pytest.raises(StateError):refresh.selection(env,config)
 

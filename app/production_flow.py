@@ -120,6 +120,11 @@ def invoke(source: str, *, apply: bool, env: dict, canary_target: str = "", mone
     from .receipt_normal_cutover import selected_configuration as normal_configuration
     normal_preview=source=='receipts' and not apply and normal_configuration(env) is not None
     if source == 'receipts':
+        from .receipt_pending_only import requested as existing_requested, target_configuration
+        if target_configuration(env) is not None:
+            if (not apply or not existing_requested(env) or not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256')
+                    or env.get('GEMINI_API_KEY')):
+                raise StateError('receipt_existing_review_scope_invalid')
         from .receipt_manual_posting import configuration as manual_posting, preview_from_environment, scoped_environment
         from .receipt_pdf_posting import configuration as pdf_posting, preview_from_environment as preview_pdf
         if pdf_posting(env) is not None:
@@ -461,6 +466,27 @@ def assemble(env: dict, directory: Path, *, apply: bool, bank_apply: bool,
         if ledger is None:
             raise StateError("production_ledger_required")
         if source=='receipts':
+            from .receipt_pending_only import requested as existing_requested, target_configuration
+            target = target_configuration(env)
+            if target is not None:
+                if not apply or not existing_requested(env):
+                    raise StateError('receipt_existing_review_scope_invalid')
+                from hashlib import sha256
+                from .receipt_confirmation_production import open_context
+                from .receipt_hosted import ReceiptOwner
+                from .receipt_hosted_writer import ReviewOnlyReceiptAuthority
+                _, native, _, _ = open_context(env, False)
+                state = ReceiptOwner(native).read()
+                if ('review_only_plan' in state or sha256(native.payload).hexdigest() != target['native_before_sha256']
+                        or native.transport.read() != native.payload):
+                    raise StateError('receipt_existing_review_target_changed')
+                prepared = dict(env, RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())
+                prepared.pop('GEMINI_API_KEY', None)
+                authority = ReviewOnlyReceiptAuthority(prepared, ledger)
+                authority.check()
+                result = invoke(source, apply=True, env=prepared)
+                authority.check()
+                return result
             from .receipt_purpose_owner import review_only_configuration
             if normal_configuration(env) is not None and review_only_configuration(env) is None:
                 raise StateError('receipt_review_metadata_authority_required')
@@ -592,14 +618,19 @@ def finish_ledger_updates(env, result, *, apply):
     return result
 
 
-def needs_ledger_order(scope: str, report: dict, *, bank_apply: bool) -> bool:
+def needs_ledger_order(scope: str, report: dict, *, bank_apply: bool, env: dict | None = None) -> bool:
     """Only accounting writes from an isolated Drive run need the final sort."""
     if scope in {"drive_paypay", "amazon_catchup", "card_expenses"}:
         return False  # Intake rows are handled by the next existing core run.
     if scope == "drive_bank":
         return bank_apply and report["sources"]["bank"]["counts"].get("written", 0) > 0
     if scope == "drive_receipts":
-        return report["sources"]["receipts"]["counts"].get("written", 0) > 0
+        if report["sources"]["receipts"]["counts"].get("written", 0) <= 0:
+            return False
+        from .receipt_pdf_posting import configuration as pdf_posting
+        # A fixed PDF apply owns its new rows only. The writer still records
+        # the pending append for the usual projection maintenance.
+        return pdf_posting(env or {}) is None
     return True
 
 
@@ -755,7 +786,7 @@ def main():
                 bank_stage = 'bank_parent_authority'
                 report["authority"] = preview_authority_summary(Path(directory), report["sources"], env)
         if report["success"] and args.mode == "apply" and needs_ledger_order(
-                args.scope, report, bank_apply=args.bank_apply):
+                args.scope, report, bank_apply=args.bank_apply, env=env):
             report["ledger_order"] = finish_ledger_updates(env, {}, apply=True)
         # Re-read after ambiguous responses instead of reporting stale in-memory
         # markers. This is inspection only, never a retry of a source/write.

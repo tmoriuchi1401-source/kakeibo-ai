@@ -537,7 +537,7 @@ def stage(runtime, entry, *, ordinary_question=False,selected_correction=False,s
     return dict(case_id=entry['case_id'],financial_write_count=0,status='held' if entry['hold_reason'] else 'needs_review')
 
 
-def register(runtime, rid, state, frozen):
+def register(runtime, rid, state, frozen, *, rearm_on_validation_failure=True):
     entry=frozen['entry'];row=frozen['row']
     p.check_case(entry)
     request=state['requests'].get(rid)
@@ -629,7 +629,7 @@ def register(runtime, rid, state, frozen):
     if 'application' in request:
         from .receipt_intake_application import stage_followups
         stage_followups(runtime)
-    if result['issues']==['native_validation_required']:
+    if rearm_on_validation_failure and result['issues']==['native_validation_required']:
         # Definite, validation-only rejection. No native intent was installed.
         # Preserve the old result/UUID and all live drafts; issue only the next
         # nonce for the SAME immutable native snapshot, as ordinary review does.

@@ -68,6 +68,84 @@ def test_isolated_empty_drive_runs_do_not_sort_other_ledgers():
     assert flow.needs_ledger_order("core", {}, bank_apply=False)
 
 
+@pytest.mark.parametrize("fixed_pdf", [False, True])
+def test_drive_receipt_main_keeps_append_notice_and_only_ordinarily_orders(monkeypatch, capsys, fixed_pdf):
+    import json
+    import socket
+    from unittest.mock import Mock
+
+    from app import receipt_pdf_posting
+    from app.sheets import SheetsDB
+
+    monkeypatch.setattr(socket.socket, "connect", Mock(side_effect=AssertionError("offline only")))
+    for key, value in valid_env().items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("SPREADSHEET_ID", "synthetic-sheet")
+    monkeypatch.setenv("KAKEIBO_STATE_FOLDER_ID", "synthetic-folder")
+    monkeypatch.setenv("KAKEIBO_RUN_LEDGER_FILE_ID", "synthetic-ledger")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GOOGLE_RECEIPT_OWNER_TOKEN_JSON", raising=False)
+    if fixed_pdf:
+        from test_receipt_pdf_posting import prepared
+
+        *_, scope = prepared(monkeypatch, 1)
+        monkeypatch.setenv("GOOGLE_RECEIPT_OWNER_TOKEN_JSON", json.dumps({
+            "review_pdf_posting": receipt_pdf_posting.pack_plan(scope),
+        }))
+    monkeypatch.setattr("sys.argv", ["production_flow", "--mode", "apply", "--scope", "drive_receipts"])
+    monkeypatch.setattr(flow.subprocess, "check_output", lambda *a, **kw: "a" * 40)
+    monkeypatch.setattr("app.private_state_bindings.decode_environment", lambda env, **kw: (env, ""))
+    monkeypatch.setattr("app.google_clients.drive_service", lambda: object())
+    monkeypatch.setattr(flow, "verify_source_readiness", lambda *a: None)
+    history = {source: {"phase": "ready", "last_success": None} for source in flow.DEPENDENCIES}
+    ledger = SimpleNamespace(value={"sources": history}, transport=object())
+    monkeypatch.setattr(flow, "ProductionLedger", lambda *a: ledger)
+    service = Mock()
+    journal = Mock()
+    db = SheetsDB("synthetic-sheet", service=service, projection_journal=journal)
+    monkeypatch.setattr(db, "_restore_expense_category_validation_for_append", Mock())
+    rows = [["synthetic-retained", "2026-01-01"]]
+    income = [["synthetic-income", "2026-01-02"], ["synthetic-deposit", "2026-01-03"]]
+    inserted = ["synthetic-new", "2026-01-04"]
+
+    def append(**kwargs):
+        assert kwargs["body"] == {"values": [inserted]}
+        journal.mark.assert_called_once_with((), append=True)
+        return SimpleNamespace(execute=lambda: rows.append(inserted))
+
+    service.spreadsheets.return_value.values.return_value.append.side_effect = append
+
+    def receipt():
+        db.append_raw("支出明細", [inserted])
+        return {"written": 1}
+
+    monkeypatch.setattr(flow, "assemble", lambda *a, **kw: {"receipts": receipt})
+
+    def order(env, *, apply):
+        assert apply
+        rows.reverse()
+        income.reverse()
+        return {"ledger_order_sheets": 2}
+
+    sorter = Mock(side_effect=order)
+    monkeypatch.setattr("app.ledger_order.run_ledger_order", sorter)
+    capsys.readouterr()
+    flow.main()
+    report = json.loads(capsys.readouterr().out)
+    assert report["success"] and report["sources"]["receipts"]["counts"]["written"] == 1
+    journal.mark.assert_called_once_with((), append=True)
+    if fixed_pdf:
+        sorter.assert_not_called()
+        assert "ledger_order" not in report
+        assert [row[0] for row in rows] == ["synthetic-retained", "synthetic-new"]
+        assert [row[0] for row in income] == ["synthetic-income", "synthetic-deposit"]
+    else:
+        sorter.assert_called_once()
+        assert report["ledger_order"]["ledger_order_sheets"] == 2
+        assert [row[0] for row in rows] == ["synthetic-new", "synthetic-retained"]
+
+
 def test_legacy_output_is_captured_and_ai_key_only_goes_to_receipt_apply(monkeypatch):
     seen = []
     def subprocess_run(args, **kwargs):

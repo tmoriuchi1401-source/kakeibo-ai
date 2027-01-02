@@ -6,6 +6,7 @@ readers reject the physical schema rather than silently dropping record bodies.
 """
 from copy import deepcopy
 import json
+import re
 
 from .drive_run_state import StateError
 
@@ -23,13 +24,26 @@ FRAGMENT=300000
 REQUEST_INDEX=('schema','state','phase','kind','purpose','case_id','source_id','snapshot_digest')
 
 
+class StorageCapacityError(StateError):
+    """Valid data exceeds a physical storage limit."""
+
+
 def require(value):
     if not value:raise StateError('receipt_storage_invalid')
+
+
+def require_capacity(value):
+    if not value:
+        raise StorageCapacityError('receipt_storage_invalid_capacity')
 
 
 def encoded(value):
     try:return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8')
     except (TypeError,ValueError,UnicodeError,RecursionError):raise StateError('receipt_storage_invalid') from None
+
+
+def text_units(payload):
+    return len(payload.decode('utf-8').encode('utf-16-le'))//2
 
 
 def _ascii(value):
@@ -72,7 +86,30 @@ def _request_index(requests):
     return result
 
 
-def encode_root(value):
+def _sized_request_parts(pairs,sized_request,fixed_fields):
+    position=next((i for i,pair in enumerate(pairs) if pair[:2]==['requests',sized_request]),None)
+    require(position is not None)
+    pair=deepcopy(pairs[position]);request=json.loads(pair[2]);original=_ascii(pair)
+    replacements={}
+    for index,(path,width) in enumerate(fixed_fields):
+        field=request
+        for key in path[:-1]:
+            field=field[key]
+        actual=field[path[-1]]
+        require(type(actual) is str and len(actual)==width and re.fullmatch('[a-zA-Z0-9.:-]+',actual))
+        marker=f'KAKEIBO_ROOT_WIDTH_{index}_'.ljust(width,'X')
+        require(len(marker)==width and marker not in original)
+        replacements[marker]=actual;field[path[-1]]=marker
+    pair[2]=_ascii(request);marked=_ascii(pair)
+    require(all(marked.count(marker)==1 for marker in replacements))
+    tokens=re.split('('+ '|'.join(replacements)+')',marked)
+    require(''.join(replacements.get(token,token) for token in tokens)==original)
+    tokens[0]=_ascii(pairs[:position])[:-1]+(',' if position else '')+tokens[0]
+    tokens[-1]+=(',' if position+1<len(pairs) else '')+_ascii(pairs[position+1:])[1:]
+    return [(replacements.get(token,token),0 if token in replacements else 9) for token in tokens]
+
+
+def encode_root(value, *, sized_request=None,fixed_fields=()):
     """Pure encoding; preserving a marker is not permission to install it."""
     require(type(value) is dict and value.get('schema')==LOGICAL_SCHEMA)
     if not enabled(value):return deepcopy(value)
@@ -83,22 +120,32 @@ def encode_root(value):
     index=_index(records);request_index=_request_index(requests)
     pairs=[[kind,key,_ascii(record)] for kind,collection in [('records',records),('requests',requests)]
         for key,record in sorted(collection.items())]
-    text=_ascii(pairs)
-    require(len(text)<=MAX_RECORD_TEXT)
     archives=[]
-    def pack(fragment):
-        try:packed=pack_archive(dict(hosted_fragment=fragment))
+    def pack(fragment, compresslevel=9):
+        try:packed=pack_archive(dict(hosted_fragment=fragment),compresslevel=compresslevel)
         except StateError:
             require(len(fragment)>1);middle=len(fragment)//2
-            pack(fragment[:middle]);pack(fragment[middle:]);return
-        archives.append(packed);require(len(archives)<=MAX_CHUNKS)
-    for start in range(0,len(text),FRAGMENT):pack(text[start:start+FRAGMENT])
+            pack(fragment[:middle],compresslevel);pack(fragment[middle:],compresslevel);return
+        archives.append(packed);require_capacity(len(archives)<=MAX_CHUNKS)
+
+    if not fixed_fields:
+        parts=[(_ascii(pairs),9)]
+    else:
+        require(type(sized_request) is str and sized_request in requests)
+        # Only the future timestamp and digest values use level 0. The fixed
+        # part of the request and the rest of the Root still use gzip level 9.
+        parts=_sized_request_parts(pairs,sized_request,fixed_fields)
+    text_length=sum(len(text) for text,_ in parts)
+    require_capacity(text_length<=MAX_RECORD_TEXT)
+    for text,compresslevel in parts:
+        for start in range(0,len(text),FRAGMENT):
+            pack(text[start:start+FRAGMENT],compresslevel)
     result['receipt_hosted_v1']['records']=index
     result['receipt_hosted_v1']['requests']=request_index
     result['receipt_hosted_v1']['schema']=PHYSICAL_HOSTED
     result['schema']=PHYSICAL_SCHEMA
-    result[MARKER]=dict(schema=SCHEMA,record_count=len(records),request_count=len(requests),text_length=len(text),archives=archives)
-    require(len(encoded(result).decode('utf-8').encode('utf-16-le'))//2<=MAX_TEXT_UNITS)
+    result[MARKER]=dict(schema=SCHEMA,record_count=len(records),request_count=len(requests),text_length=text_length,archives=archives)
+    require_capacity(text_units(encoded(result))<=MAX_TEXT_UNITS)
     return result
 
 
@@ -126,7 +173,7 @@ def decode_root(value):
         return deepcopy(value)
     require(value.get('schema')==PHYSICAL_SCHEMA and type(value.get('receipt_hosted_v1')) is dict
         and value['receipt_hosted_v1'].get('schema')==PHYSICAL_HOSTED)
-    require(len(encoded(value).decode('utf-8').encode('utf-16-le'))//2<=MAX_TEXT_UNITS)
+    require(text_units(encoded(value))<=MAX_TEXT_UNITS)
     from .receipt_review_column_cutover import unpack_archive
     marker=value.get(MARKER)
     require(type(marker) is dict and set(marker)=={'schema','record_count','request_count','text_length','archives'}

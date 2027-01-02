@@ -170,6 +170,21 @@ def without_incident_receipt_delta(path,source):
     The fixture captures the public reviewed main before this incident change.
     Unknown changes, including inside a declared block, fail this comparison.
     """
+    if path == 'app/production_flow.py' and 'target = target_configuration(env)' in source:
+        pinned = json.loads((ROOT/'tests/fixtures/receipt_pinned_pdf_review_shared_delta.json').read_text(encoding='utf-8'))
+        ordering = pinned['ledger_order']
+        assert ordering['after_sha256'] == 'b17c2f5a5bcfc3b834d2a079bb1b72de4c63a1d4fdd120604614ddc2151bb5a4'
+        assert len(ordering['blocks']) == 3 and sha(source) == ordering['after_sha256']
+        for block in ordering['blocks']:
+            assert source.count(block['after']) == 1
+            source = source.replace(block['after'], block['before'], 1)
+        assert pinned['base_sha256'] == '0299e617ae96bba75d833d96a8f6c62ad65887c0177a16526f768dd4a89e3a05'
+        assert pinned['after_sha256'] == '61480531d1a47a47a1ee2386deccf0540c38eede7855f2cbb9d15f5fd45c76d6'
+        assert len(pinned['inserted_blocks']) == 2 and sha(source) == pinned['after_sha256']
+        for block in pinned['inserted_blocks']:
+            assert source.count(block) == 1
+            source = source.replace(block, '', 1)
+        assert sha(source) == pinned['base_sha256']
     source=without_all_inbox_delta(path,source)
     if path=='app/production_run.py':
         before='COUNT_KEYS = frozenset({\n'
@@ -292,6 +307,18 @@ def test_bank_branch_or_shared_source_change_cannot_hide_in_receipt_delta():
     assert changed != source and flow_without_receipt_delta(changed) != BASE_FLOW_AST
     changed = source.replace("source != 'receipts' or not apply", "source == 'bank' or not apply")
     with pytest.raises(AssertionError): flow_without_receipt_delta(changed)
+
+
+@pytest.mark.parametrize('before,after', [
+    ('return pdf_posting(env or {}) is None', 'return False'),
+    ('bank_apply=args.bank_apply, env=env):', 'bank_apply=args.bank_apply):'),
+])
+def test_fixed_posting_order_delta_cannot_disable_ordinary_ordering(before, after):
+    path = 'app/production_flow.py'
+    source = (ROOT/path).read_text(encoding='utf-8')
+    assert source.count(before) == 1
+    with pytest.raises(AssertionError):
+        without_incident_receipt_delta(path, source.replace(before, after))
 
 
 @pytest.mark.parametrize('old,new',[

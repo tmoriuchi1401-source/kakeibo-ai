@@ -8,13 +8,17 @@ from .receipt_review_capacity_restore import current,source_digest
 def run(settings,env,native,config,selected,*,authority,observer,port,observe,verify_source,apply):
     p.preflight(native,config,selected);authority.check()
     before,catalog,history=current(observer,after=True)
+    target = selected.get('target_request_id')
+    entries = [json.loads(row[4]) for row in catalog[1:]]
+    if target is not None:
+        entries = [entry for entry in entries if entry.get('request_id') == target]
+        p.require(len(entries) == 1)
     from .receipt_purpose_owner import open_services
     service=open_services(settings,native,verify_source,env)._get('pdf')
     from .receipt_pdf_review import PDFReviews
     p.require(type(service)is PDFReviews);service.item_capacity=p.layout.MAX_ITEMS
     targets=[];owned=edited=deferred=0
-    for row in catalog[1:]:
-        entry=json.loads(row[4])
+    for entry in entries:
         if entry.get('kind')!='pdf_accounting'or entry.get('hold_reason')not in p.TECHNICAL:continue
         request=native.value['receipt_hosted_v1']['requests'].get(entry['request_id'])
         if type(request)is not dict or request.get('state')!='draft'or request.get('phase')!='intake':
@@ -34,6 +38,7 @@ def run(settings,env,native,config,selected,*,authority,observer,port,observe,ve
         if len(targets)>=32:deferred+=1;continue
         targets.append(p.prepare(service,entry,request,observed,capacity=p.layout.MAX_ITEMS))
     if not targets:
+        p.require(target is None)
         return dict(found=0,written=0,needs_review=owned+edited+deferred,review_rows=0,unchanged=0,failure=0)
     batch=p.bundle(targets,config,selected,catalog_rows=catalog,request_rows=history,
         source_digest=source_digest(capacity.source_guard(before)))

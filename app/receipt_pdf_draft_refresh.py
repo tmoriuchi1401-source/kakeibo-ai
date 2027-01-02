@@ -129,6 +129,9 @@ def bundle(plans,config,selected,*,catalog_rows,request_rows,source_digest):
         and type(source_digest)is str and re.fullmatch('[a-f0-9]{64}',source_digest)
         and selection(dict(GOOGLE_RECEIPT_OWNER_TOKEN_JSON=json.dumps({SELECTION:selected})),config)==selected)
     for plan in plans:validate(plan)
+    target = selected.get('target_request_id')
+    if target is not None:
+        require([plan['entry']['request_id'] for plan in plans] == [target])
     for field in ('case_id','request_id'):
         require(len({p['entry'][field]for p in plans})==len(plans))
     require(len({(p['registry_file_id'],p['registry_payload_sha256'])for p in plans})==1)
@@ -138,7 +141,10 @@ def bundle(plans,config,selected,*,catalog_rows,request_rows,source_digest):
         require(len(matches)==1 and after[matches[0]]==case_row(old)
             and not any(row[0]==old['request_id']or row[1]==old['case_id']for row in request_rows[1:]))
         after[matches[0]]=case_row(plan['entry'])
-    value=dict(schema=BATCH_SCHEMA,config=deepcopy(config),selection=deepcopy(selected),plans_packed=[pack_archive(p)for p in plans],
+    # The deployed Script binds the exact packed plans, including the UUID.
+    # Its wire schema stays compatible with existing journals and Script v34.
+    wire_selection = {key: value for key, value in selected.items() if key != 'target_request_id'}
+    value=dict(schema=BATCH_SCHEMA,config=deepcopy(config),selection=wire_selection,plans_packed=[pack_archive(p)for p in plans],
         before_catalog_digest=signature(catalog_rows),catalog_digest=signature(after),requests_digest=signature(request_rows),
         before_source_digest=source_digest,new_uuids=0,posting_authority=False,financial_write_count=0)
     value['digest']=signature(value)
@@ -151,11 +157,18 @@ def selection(env,config):
     value=info.get(SELECTION)if type(info)is dict else None
     if value is None:return None
     validate_configuration(config)
-    require(type(value)is dict and set(value)=={'record_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle'}
+    fields = {'record_digest','approval_reference','owner_quiescence_confirmed','receiver_lifecycle'}
+    require(type(value)is dict and set(value) in (fields, fields | {'target_request_id'})
         and value['record_digest']==digest(config)and value['owner_quiescence_confirmed']is True
         and value['receiver_lifecycle']in {'already_off','pause_and_resume'}
         and type(value['approval_reference'])is str and 1<=len(value['approval_reference'])<=1000
         and not any(name in info for name in ('review_column_restore','review_column_reconciliation','review_draft_reconciliation')))
+    if 'target_request_id' in value:
+        from .receipt_review_cases import request_id
+        try:
+            request_id(value['target_request_id'])
+        except ValueError:
+            raise StateError('receipt_pdf_draft_refresh_changed') from None
     return deepcopy(value)
 
 

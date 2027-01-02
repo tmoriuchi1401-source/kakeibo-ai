@@ -68,24 +68,28 @@ class ReimportStore:
         self.expected_digest=expected_digest
         self.spreadsheet_id=spreadsheet_id
         self.payload=transport.read()
-        from .receipt_storage import decode_root,PHYSICAL_SCHEMA,MARKER,MAX_TEXT_UNITS
+        from .receipt_storage import decode_root,PHYSICAL_SCHEMA,MARKER,MAX_TEXT_UNITS,text_units
         wire=json.loads(self.payload)
         self.storage_enabled=isinstance(wire,dict) and wire.get('schema')==PHYSICAL_SCHEMA
-        if self.storage_enabled and len(self.payload.decode('utf-8').encode('utf-16-le'))//2>MAX_TEXT_UNITS:
+        if self.storage_enabled and text_units(self.payload)>MAX_TEXT_UNITS:
             raise StateError('receipt_storage_invalid')
         decoded=decode_root(wire) if isinstance(wire,dict) and (self.storage_enabled or MARKER in wire) else wire
         self.value=validate_store(decoded,expected_digest,spreadsheet_id)
 
-    def save(self, value, *, preserve_hosted=False):
+    def prepare_payload(self, value, *, preserve_hosted=False, sized_request=None, fixed_fields=()):
         validate_store(value,self.expected_digest,self.spreadsheet_id)
         from .receipt_storage import encode_root,enabled
         if enabled(value)!=self.storage_enabled:
             raise StateError('receipt_storage_migration_required')
         if preserve_hosted:
+            if sized_request is not None or fixed_fields:
+                raise StateError('receipt_storage_invalid')
             from .receipt_storage import metadata_wire
-            proposed=metadata_wire(value,self.payload)
-        else:proposed=encoded(encode_root(value) if self.storage_enabled else value)
-        self._write(value,proposed)
+            return metadata_wire(value,self.payload)
+        return encoded(encode_root(value,sized_request=sized_request,fixed_fields=fixed_fields) if self.storage_enabled else value)
+
+    def save(self, value, *, preserve_hosted=False):
+        self._write(value,self.prepare_payload(value,preserve_hosted=preserve_hosted))
 
     def migrate_storage(self):
         """One format transition, only inside an already fenced normal cutover.
