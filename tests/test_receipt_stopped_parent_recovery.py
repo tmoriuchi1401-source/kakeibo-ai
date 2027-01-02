@@ -15,6 +15,101 @@ from app.receipt_reimport_production import ReimportStore
 from test_receipt_reimport_production import MemoryTransport
 
 
+def historical_original(sid):
+    mail = 'owner@example.test'
+    metadata = dict(id=sid, mimeType='application/pdf', parents=['synthetic-historical-folder'],
+                    version='17', trashed=False, size='1024', sha256Checksum='a'*64,
+                    headRevisionId='synthetic-revision', owners=[dict(emailAddress=mail)],
+                    permissions=[dict(id='owner-permission', type='user', role='owner', emailAddress=mail)],
+                    permissionIds=['owner-permission'], ownedByMe=True, capabilities=dict(canShare=True))
+    source = dict(source_id=sid, mime_type=metadata['mimeType'], version=metadata['version'],
+                  sha256=metadata['sha256Checksum'])
+    return metadata, source, mail
+
+
+@pytest.mark.parametrize('fault', [None, 'missing_acl', 'foreign_owner', 'not_owned', 'no_share_capability',
+                                   'hidden_permission', 'other_role', 'public_acl', 'duplicated_catalog',
+                                   'other_id', 'other_mime', 'other_version', 'other_content'])
+def test_owner_only_maintenance_requires_authoritative_acl_and_exact_catalog_identity(fault):
+    from app import receipt_source_identity as identity
+    value, source, mail = historical_original('synthetic-legacy-file')
+    expected = [source]
+    with pytest.raises(StateError, match='review_source_identity_changed'):
+        identity.observation(value)
+    if fault == 'missing_acl': value.pop('permissions')
+    elif fault == 'foreign_owner': mail = 'other@example.test'
+    elif fault == 'not_owned': value['ownedByMe'] = False
+    elif fault == 'no_share_capability': value['capabilities'] = {}
+    elif fault == 'hidden_permission': value['permissionIds'].append('unobserved-permission')
+    elif fault == 'other_role': value['permissions'][0]['role'] = 'writer'
+    elif fault == 'public_acl': value['permissions'].append(dict(id='public', type='anyone', role='reader'))
+    elif fault == 'duplicated_catalog': expected.append(source)
+    elif fault == 'other_id': source['source_id'] = 'synthetic-other-file'
+    elif fault == 'other_mime': source['mime_type'] = 'image/png'
+    elif fault == 'other_version': source['version'] = '18'
+    elif fault == 'other_content': source['sha256'] = 'b'*64
+    if fault:
+        with pytest.raises(StateError, match='review_source_identity_changed'):
+            identity.historical_maintenance_observation(value, owner_email=mail, catalog_sources=expected)
+    else:
+        full = identity.historical_maintenance_observation(value, owner_email=mail, catalog_sources=expected)
+        assert {k: full[k] for k in value} == value
+        current = dict(value, properties={'added': 'property'})
+        assert digest(identity.historical_maintenance_observation(current, owner_email=mail,
+                                                                 catalog_sources=expected)) != digest(full)
+
+
+def test_parent_observer_requests_and_pins_full_acl_with_shared_metadata_compatibility(monkeypatch):
+    from app import (google_clients, pdf_intake_production, receipt_hosted_review, receipt_purpose_owner,
+                     receipt_review_capacity_restore, receipt_review_column_cutover, receipt_source_identity as identity)
+    first = 'synthetic-legacy-file'
+    second = 'synthetic-shared-file'
+    original, source, mail = historical_original(first)
+    shared, shared_source, _ = historical_original(second)
+    shared['permissions'].append(dict(id='reader-permission', type='user', role='reader', emailAddress='reader@example.test'))
+    shared['permissionIds'].append('reader-permission')
+    entries = [dict(request_id=f'synthetic-request-{i}', source=row) for i, row in enumerate([source, shared_source])]
+    cases = [['header'], *[['', '', '', '', json.dumps(entry)] for entry in entries]]
+    catalog = dict(valueRanges=[dict(values=cases), dict(values=[])])
+    plan = dict(cases=[dict(entry=entry) for entry in entries], catalog_rows=cases, request_rows=[])
+    operation = dict(config=dict(backup={}, spreadsheet_id='synthetic-review-sheet'), readback={'verified': True})
+    status = dict(stopped=True, registration_enabled=False, backend_enabled=False)
+    owner = SimpleNamespace(catalog=Mock(return_value=catalog), registration_status=Mock(return_value=status))
+    originals = {first: original, second: shared}
+    session = Mock(spec=['get'])
+    session.get.side_effect = lambda url, **_: SimpleNamespace(status_code=200,
+        json=lambda: deepcopy(originals[url.rsplit('/', 1)[1]]))
+    manifest = dict(owner_email=mail, sa_email='sa@example.test')
+    native = SimpleNamespace(value=dict(manifest=manifest))
+    settings = SimpleNamespace(spreadsheet_id='synthetic-accounting-sheet')
+    monkeypatch.setattr(receipt_purpose_owner, 'review_source_folder', lambda *_: 'synthetic-active-folder')
+    monkeypatch.setattr(receipt_hosted_review, 'open_registration_observer', lambda *_: owner)
+    monkeypatch.setattr(receipt_hosted_review, '_open_port', lambda *_: (
+        SimpleNamespace(session=session), dict(spreadsheet_id=operation['config']['spreadsheet_id'])))
+    monkeypatch.setattr(steps.c.backup, 'load', Mock())
+    monkeypatch.setattr(steps.c, 'check_plan', Mock())
+    monkeypatch.setattr(steps.c, 'independent_readback', lambda *_: operation['readback'])
+    monkeypatch.setattr(receipt_review_capacity_restore, 'archive_plan', lambda *_: plan)
+    monkeypatch.setattr(receipt_review_column_cutover, 'read_grid', lambda *_: ({}, {}))
+    monkeypatch.setattr(google_clients, 'read_only_sheets_service', Mock())
+    monkeypatch.setattr(pdf_intake_production, 'open_ownership_registry', lambda *_: SimpleNamespace(load=dict))
+    monkeypatch.setattr(p, 'financial_observation', lambda *_: dict(financial_sha256='b'*64, financial_metadata_sha256='c'*64))
+    view = p.open_observation(dict(KAKEIBO_STATE_FOLDER_ID='synthetic-state-folder'), settings, native,
+                              operation, len(entries), keep_stopped=True)
+    expected_owner = identity.historical_maintenance_observation(original, owner_email=mail, catalog_sources=[source])
+    assert identity.historical_maintenance_observation(shared, owner_email=mail, catalog_sources=[shared_source]) == identity.observation(shared)
+    expected_sources = {first: expected_owner, second: identity.observation(shared)}
+    observed = view['observe']()
+    assert observed['sources_sha256'] == digest(expected_sources)
+    assert set(observed) == set(p.OBS)
+    assert session.get.call_count == 2
+    for call in session.get.call_args_list:
+        assert call.kwargs == dict(params=dict(fields=identity.HISTORICAL_MAINTENANCE_FIELDS),
+                                   timeout=35, allow_redirects=False)
+    original['parents'] = ['synthetic-moved-folder']
+    assert view['observe']()['sources_sha256'] != observed['sources_sha256']
+
+
 @pytest.fixture(scope='module')
 def completed():
     from app import receipt_storage as storage

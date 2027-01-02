@@ -14,6 +14,7 @@ KEY = 'receipt_source_identity_baselines_v1'
 SCHEMA = 'receipt-source-identity-v1'
 OWNER_POLICY = 'receipt_normal_source_owners_v1'
 FIELDS = 'id,mimeType,parents,version,trashed,size,sha256Checksum,headRevisionId,owners(emailAddress),permissions,properties,appProperties,inheritedPermissionsDisabled'
+HISTORICAL_MAINTENANCE_FIELDS = FIELDS + ',ownedByMe,capabilities(canShare),permissionIds'
 LEGACY = ('id','mimeType','parents','version','trashed','size','sha256Checksum','owners','permissions')
 PERMISSION = {'id','type','emailAddress','domain','role','deleted','allowFileDiscovery','expirationTime',
               'pendingOwner','permissionDetails','teamDrivePermissionDetails','view','inheritedPermissionsDisabled'}
@@ -29,6 +30,10 @@ def observation(value):
 Keep every returned security attribute, including permission expiry/inheritance.
 Display names/photos are not security identity. Unsupported/public roles refuse.
 """
+    return _observation(value, minimum_permissions=2)
+
+
+def _observation(value, *, minimum_permissions):
     try:
         require(type(value) is dict and set(LEGACY) <= value.keys()
                 and value['trashed'] is False and re.fullmatch('[A-Za-z0-9_-]{10,150}',value['id'])
@@ -42,7 +47,7 @@ Display names/photos are not security identity. Unsupported/public roles refuse.
                 and type(value['owners']) is list and len(value['owners']) == 1
                 and set(value['owners'][0]) == {'emailAddress'})
         permissions = value['permissions']
-        require(type(permissions) is list and 2 <= len(permissions) <= 20)
+        require(type(permissions) is list and minimum_permissions <= len(permissions) <= 20)
         cleaned = []
         for p in permissions:
             require(type(p) is dict and p.get('type') == 'user' and p.get('deleted',False) is False
@@ -66,6 +71,27 @@ Display names/photos are not security identity. Unsupported/public roles refuse.
             result[k] = deepcopy(v)
         return result
     except (KeyError,TypeError,ValueError): raise StateError('review_source_identity_changed') from None
+
+
+def historical_maintenance_observation(value, *, owner_email, catalog_sources):
+    """Read a fixed historical original through the existing bound owner."""
+    permissions = value.get('permissions') if type(value) is dict else None
+    if type(permissions) is not list or len(permissions) != 1:
+        return observation(value)
+    current = _observation(value, minimum_permissions=1)
+    permission, = current['permissions']
+    capability = value.get('capabilities')
+    require(value.get('ownedByMe') is True and type(capability) is dict
+            and capability.get('canShare') is True
+            and current['owners'] == [{'emailAddress': owner_email}]
+            and permission['role'] == 'owner' and permission['emailAddress'] == owner_email
+            and value.get('permissionIds') == [permission['id']]
+            and len(catalog_sources) == 1)
+    source, = catalog_sources
+    require(type(source) is dict and (source.get('source_id'), source.get('version'),
+            source.get('sha256'), source.get('mime_type')) == (current['id'], current['version'],
+            current['sha256Checksum'], current['mimeType']))
+    return dict(current, ownedByMe=True, capabilities={'canShare': True}, permissionIds=[permission['id']])
 
 
 def without_version(value): return {k:v for k,v in value.items() if k != 'version'}

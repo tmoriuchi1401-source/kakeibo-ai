@@ -288,7 +288,7 @@ def open_observation(env,settings,native,operation,case_count,*,keep_stopped):
     from . import receipt_review_capacity_cutover as capacity,receipt_review_column_cutover as columns
     from .google_clients import read_only_sheets_service
     from .pdf_intake_production import open_ownership_registry
-    from .receipt_source_identity import FIELDS,observation
+    from .receipt_source_identity import HISTORICAL_MAINTENANCE_FIELDS,historical_maintenance_observation
     folder=review_source_folder(settings,native,env);owner=open_registration_observer(env,native.value['manifest'],settings.spreadsheet_id,folder)
     port,binding=_open_port(env,native.value['manifest'],settings.spreadsheet_id,folder)
     config=operation['config'];archive=capacity.backup.load(config['backup'],owner=native.value['manifest']['owner_email'],
@@ -305,10 +305,17 @@ def open_observation(env,settings,native,operation,case_count,*,keep_stopped):
         if keep_stopped:require(status['stopped']and not status['registration_enabled']and not status['backend_enabled'])
         proof=capacity.independent_readback(owner,plan,status['registration_enabled'],status['stopped'])
         require(proof==operation['readback'])
-        book,grid=columns.read_grid(owner);metadata={}
-        for sid in sorted({e['source']['source_id']for e in entries if e.get('source')}):
-            response=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,params=dict(fields=FIELDS),timeout=35,allow_redirects=False)
-            require(response.status_code==200);metadata[sid]=observation(response.json())
+        book,grid=columns.read_grid(owner);metadata={};sources={}
+        for entry in entries:
+            source=entry.get('source')
+            if source:sources.setdefault(source['source_id'],[]).append(source)
+        for sid,catalog_sources in sorted(sources.items()):
+            response=port.session.get('https://www.googleapis.com/drive/v3/files/'+sid,
+                params=dict(fields=HISTORICAL_MAINTENANCE_FIELDS),timeout=35,allow_redirects=False)
+            require(response.status_code==200)
+            current=historical_maintenance_observation(response.json(),
+                owner_email=native.value['manifest']['owner_email'],catalog_sources=catalog_sources)
+            require(current['id']==sid);metadata[sid]=current
         require(owner.catalog()==before)
         return dict(financial_observation(settings,sheets),registry_sha256=digest(open_ownership_registry(env,settings).load()),
             ui_sha256=digest(dict(book=book,grid=grid,catalog=before)),sources_sha256=digest(metadata),receiver_sha256=digest(status))
