@@ -1,4 +1,5 @@
 """Run the complete general selection on both hosted cores, without new jobs."""
+from hashlib import sha256
 from pathlib import Path
 import os,subprocess,sys,tempfile,time
 
@@ -6,6 +7,8 @@ GENERAL='not payroll and not medical'
 SENSITIVE='payroll or medical'
 BATCHES=16
 WORKERS=2
+TIMED_INVENTORY='7f476a0eaf646fd78c61bf4cf900c3a0a8487b7e58167cdbcd3bafa5a91a9b40'
+TIMED_ORDER=(11,16,13,2,9,12,14,1,8,15,3,10,5,7,6,4)
 
 
 def partition(files):
@@ -16,11 +19,23 @@ def partition(files):
     return [ordered[i::BATCHES]for i in range(min(BATCHES,len(ordered)))]
 
 
+def launch_order(files):
+    groups=list(enumerate(partition(files)))
+    # Measurements apply only to the same inventory and batch membership.
+    # Preserve each batch's ID and basetemp when changing its launch order.
+    normalized_groups=[[Path(path).as_posix() for path in group] for _,group in groups]
+    normalized=sorted(path for group in normalized_groups for path in group)
+    inventory=sha256('\n'.join(normalized).encode('utf-8')).hexdigest()
+    if inventory==TIMED_INVENTORY and normalized_groups==partition(normalized):
+        return [groups[number-1] for number in TIMED_ORDER]
+    return groups
+
+
 def run(selection,files):
     if selection not in {GENERAL,SENSITIVE}:raise ValueError('synthetic_test_selection_invalid')
     base=[sys.executable,'-m','pytest','-q','-x','--durations=25','--tb=short','-k',selection]
     if selection==SENSITIVE:return subprocess.run(base).returncode
-    groups=iter(enumerate(partition(files)));children=[];running=[];codes=[]
+    groups=iter(launch_order(files));children=[];running=[];codes=[]
     with tempfile.TemporaryDirectory(prefix='kakeibo-synthetic-shards-')as directory:
         try:
             exhausted=False
@@ -31,9 +46,14 @@ def run(selection,files):
                     number,group=following
                     print(f'Synthetic general batch {number+1}: {len(group)} files',flush=True)
                     child=subprocess.Popen([*base,'--basetemp',str(Path(directory)/str(number)),*group])
-                    children.append(child);running.append(child)
-                finished=[child for child in running if child.poll()is not None]
-                for child in finished:codes.append(child.wait());running.remove(child)
+                    children.append(child);running.append((number,child,time.monotonic()))
+                finished=[batch for batch in running if batch[1].poll()is not None]
+                for batch in finished:
+                    number,child,started=batch
+                    code=child.wait()
+                    print(f'Synthetic general batch {number+1} finished: code={code}, '
+                          f'seconds={time.monotonic()-started:.2f}',flush=True)
+                    codes.append(code);running.remove(batch)
                 if running and not finished:time.sleep(.1)
             # A batch can contain only tests excluded by the unchanged -k
             # privacy selection. Pytest's 5 is then empty, never a test pass.
