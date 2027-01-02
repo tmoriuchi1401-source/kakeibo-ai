@@ -4,5 +4,22 @@
   "inserted_blocks": [
     "        from .receipt_pending_only import requested as existing_requested, target_configuration\n        if target_configuration(env) is not None:\n            if (not apply or not existing_requested(env) or not env.get('RECEIPT_REVIEW_ONLY_PARENT_SHA256')\n                    or env.get('GEMINI_API_KEY')):\n                raise StateError('receipt_existing_review_scope_invalid')\n",
     "            from .receipt_pending_only import requested as existing_requested, target_configuration\n            target = target_configuration(env)\n            if target is not None:\n                if not apply or not existing_requested(env):\n                    raise StateError('receipt_existing_review_scope_invalid')\n                from hashlib import sha256\n                from .receipt_confirmation_production import open_context\n                from .receipt_hosted import ReceiptOwner\n                from .receipt_hosted_writer import ReviewOnlyReceiptAuthority\n                _, native, _, _ = open_context(env, False)\n                state = ReceiptOwner(native).read()\n                if ('review_only_plan' in state or sha256(native.payload).hexdigest() != target['native_before_sha256']\n                        or native.transport.read() != native.payload):\n                    raise StateError('receipt_existing_review_target_changed')\n                prepared = dict(env, RECEIPT_REVIEW_ONLY_PARENT_SHA256=sha256(ledger.payload).hexdigest())\n                prepared.pop('GEMINI_API_KEY', None)\n                authority = ReviewOnlyReceiptAuthority(prepared, ledger)\n                authority.check()\n                result = invoke(source, apply=True, env=prepared)\n                authority.check()\n                return result\n"
-  ]
+  ],
+  "ledger_order": {
+    "after_sha256": "b17c2f5a5bcfc3b834d2a079bb1b72de4c63a1d4fdd120604614ddc2151bb5a4",
+    "blocks": [
+      {
+        "before": "def needs_ledger_order(scope: str, report: dict, *, bank_apply: bool) -> bool:",
+        "after": "def needs_ledger_order(scope: str, report: dict, *, bank_apply: bool, env: dict | None = None) -> bool:"
+      },
+      {
+        "before": "    if scope == \"drive_receipts\":\n        return report[\"sources\"][\"receipts\"][\"counts\"].get(\"written\", 0) > 0\n",
+        "after": "    if scope == \"drive_receipts\":\n        if report[\"sources\"][\"receipts\"][\"counts\"].get(\"written\", 0) <= 0:\n            return False\n        from .receipt_pdf_posting import configuration as pdf_posting\n        # A fixed PDF apply owns its new rows only. The writer still records\n        # the pending append for the usual projection maintenance.\n        return pdf_posting(env or {}) is None\n"
+      },
+      {
+        "before": "                args.scope, report, bank_apply=args.bank_apply):",
+        "after": "                args.scope, report, bank_apply=args.bank_apply, env=env):"
+      }
+    ]
+  }
 }

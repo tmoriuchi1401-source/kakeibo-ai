@@ -618,14 +618,19 @@ def finish_ledger_updates(env, result, *, apply):
     return result
 
 
-def needs_ledger_order(scope: str, report: dict, *, bank_apply: bool) -> bool:
+def needs_ledger_order(scope: str, report: dict, *, bank_apply: bool, env: dict | None = None) -> bool:
     """Only accounting writes from an isolated Drive run need the final sort."""
     if scope in {"drive_paypay", "amazon_catchup", "card_expenses"}:
         return False  # Intake rows are handled by the next existing core run.
     if scope == "drive_bank":
         return bank_apply and report["sources"]["bank"]["counts"].get("written", 0) > 0
     if scope == "drive_receipts":
-        return report["sources"]["receipts"]["counts"].get("written", 0) > 0
+        if report["sources"]["receipts"]["counts"].get("written", 0) <= 0:
+            return False
+        from .receipt_pdf_posting import configuration as pdf_posting
+        # A fixed PDF apply owns its new rows only. The writer still records
+        # the pending append for the usual projection maintenance.
+        return pdf_posting(env or {}) is None
     return True
 
 
@@ -781,7 +786,7 @@ def main():
                 bank_stage = 'bank_parent_authority'
                 report["authority"] = preview_authority_summary(Path(directory), report["sources"], env)
         if report["success"] and args.mode == "apply" and needs_ledger_order(
-                args.scope, report, bank_apply=args.bank_apply):
+                args.scope, report, bank_apply=args.bank_apply, env=env):
             report["ledger_order"] = finish_ledger_updates(env, {}, apply=True)
         # Re-read after ambiguous responses instead of reporting stale in-memory
         # markers. This is inspection only, never a retry of a source/write.
